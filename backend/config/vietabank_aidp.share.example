@@ -1,0 +1,6 @@
+{
+  "shareCredentialsVersion": 1,
+  "endpoint": "https://<aidp-region-endpoint>/delta-sharing/",
+  "bearerToken": "<PASTE_YOUR_90_DAY_BEARER_TOKEN_FROM_AIDP_RECIPIENT_ACTIVATION>",
+  "expirationTime": "2027-02-27T00:00:00Z"
+}
