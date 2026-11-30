@@ -4,8 +4,8 @@
 Xem đầy đủ kết quả chạy thực tế hệ thống (AIDP Delta Sharing Live + OCI Generative AI Live + 3 kịch bản `200001`/`200002`/`200003` + RLS & Che PII) tại Google Drive:
 
 - **Thư mục kết quả (`vietabank_c360`):** [Mở Google Drive](https://drive.google.com/drive/folders/1aZBaNvbVD7WA3Cze3ziLB60ewYuhQrjl)
-- **Video Demo toàn luồng:** [2026-11-30 14-13-40.mov](https://drive.google.com/file/d/1UvPafKDMmZtldlMXvrWAPkpEOYyoQyDm/view)
-- **Ảnh chụp màn hình kết quả:** 5 ảnh (`Screenshot 2026-11-30 at 14.05.13.png` → `14.07.22.png`) nằm trực tiếp trong thư mục Drive trên.
+- **Video Demo toàn luồng:** [2026-11-30 14-29-43.mov](https://drive.google.com/file/d/1hTMe0aW_ALu7lqfa1kOW8txRPmvZeMPG/view)
+- **Ảnh chụp màn hình kết quả:** 8 ảnh (`Screenshot 2026-11-30 at 14.05.13.png` → `14.25.08.png`) nằm trực tiếp trong thư mục Drive trên.
 
 ---
 
