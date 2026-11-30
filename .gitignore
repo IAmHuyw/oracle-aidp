@@ -1,0 +1,31 @@
+# Environment & Secrets (NEVER commit!)
+.env
+.env.*
+!.env.example
+*.share
+!*.share.example
+*.pem
+*.key
+*wallet*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+*.log
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Heavy reference dumps downloaded from Google Drive
+reference_drive/
