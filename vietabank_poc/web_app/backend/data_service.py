@@ -8,13 +8,32 @@ Data service for VietABank Customer 360 Web App.
 
 from __future__ import annotations
 
+import csv
+import hashlib
+import io
 import json
 import os
 import sqlite3
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
+
+from phase2_service import (
+    build_customer_360_extras,
+    compute_propensity_score,
+    enrich_customer_list_fields,
+    load_offer_conversion_priors,
+    make_csv_bytes,
+)
+
+from phase2_service import (
+    build_customer_360_extras,
+    compute_propensity_score,
+    enrich_customer_list_fields,
+    load_offer_conversion_priors,
+    make_csv_bytes,
+)
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BACKEND_DIR, ".env"))
@@ -40,12 +59,185 @@ class DataService:
         self.last_sync_at: Optional[str] = None
         self._aidp_rec_cache: Optional[List[Dict[str, Any]]] = None
         self._aidp_kpi_cache: Optional[List[Dict[str, Any]]] = None
+        self._ensure_phase2_tables()
         self._try_load_delta_sharing()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(DB_PATH)
         conn.row_factory = sqlite3.Row
         return conn
+
+    def _ensure_phase2_tables(self) -> None:
+        """Create Phase 2 operational tables if not present (non-destructive)."""
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS smart_notes (
+                    note_id TEXT PRIMARY KEY,
+                    cif TEXT NOT NULL,
+                    full_name TEXT,
+                    branch_id TEXT,
+                    rm_name TEXT,
+                    interaction_date TEXT,
+                    interaction_time TEXT,
+                    interaction_type TEXT,
+                    channel TEXT,
+                    location TEXT,
+                    raw_content TEXT,
+                    ai_summary TEXT,
+                    customer_need TEXT,
+                    interested_products_json TEXT,
+                    expected_value REAL DEFAULT 0,
+                    actions_json TEXT,
+                    recommended_products_json TEXT,
+                    sentiment TEXT,
+                    trigger_suppression INTEGER DEFAULT 0,
+                    status TEXT DEFAULT 'COMPLETED',
+                    created_by TEXT,
+                    created_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS rm_work_queue_status (
+                    item_key TEXT PRIMARY KEY,
+                    cif TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    updated_by TEXT,
+                    updated_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS ai_telemetry (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_type TEXT NOT NULL,
+                    cif TEXT,
+                    username TEXT,
+                    latency_ms INTEGER DEFAULT 0,
+                    ai_mode TEXT,
+                    product_code TEXT,
+                    accepted INTEGER DEFAULT 0,
+                    created_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL,
+                    role_name TEXT,
+                    action TEXT NOT NULL,
+                    target_cif TEXT,
+                    details TEXT,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.commit()
+
+    def log_audit(
+        self,
+        username: str,
+        action: str,
+        target_cif: Optional[str] = None,
+        details: str = "",
+    ) -> None:
+        grant = self.get_grant(username)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO audit_log (username, role_name, action, target_cif, details, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    username,
+                    grant.get("role_name", "UNKNOWN"),
+                    action,
+                    str(target_cif) if target_cif else None,
+                    details,
+                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            )
+            conn.commit()
+
+    def log_ai_event(
+        self,
+        event_type: str,
+        cif: Optional[str],
+        username: str,
+        latency_ms: int = 0,
+        ai_mode: str = "LOCAL_RAG_FALLBACK",
+        product_code: Optional[str] = None,
+        accepted: int = 0,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ai_telemetry (event_type, cif, username, latency_ms, ai_mode, product_code, accepted, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_type,
+                    str(cif) if cif else None,
+                    username,
+                    int(latency_ms or 0),
+                    ai_mode,
+                    product_code,
+                    int(accepted),
+                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            )
+            conn.commit()
+
+    def list_audit_logs(self, username: str, limit: int = 50) -> List[Dict[str, Any]]:
+        grant = self.get_grant(username)
+        with self._connect() as conn:
+            if grant["branch_id"] == "ALL":
+                rows = conn.execute(
+                    "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM audit_log WHERE username = ? ORDER BY id DESC LIMIT ?",
+                    (username, limit),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    @staticmethod
+    def _stable_hash(seed: str, mod: int = 100) -> int:
+        return int(hashlib.md5(seed.encode("utf-8")).hexdigest()[:8], 16) % mod
+
+    def _compute_propensity_score(self, r: Dict[str, Any], aidp_src: Optional[Dict[str, Any]] = None) -> int:
+        """Compute ML-style propensity score (0-99). Reads live MLflow score from AIDP Gold if available."""
+        if aidp_src and aidp_src.get("propensity_score") is not None:
+            try:
+                return max(0, min(99, int(round(float(aidp_src["propensity_score"])))))
+            except Exception:
+                pass
+        if int(r.get("sales_suppressed") or 0) == 1:
+            return 0
+        score = 62.0
+        seg = r.get("segment") or "Mass"
+        if seg == "Priority":
+            score += 14
+        elif seg == "Affluent":
+            score += 9
+        elif seg == "SME":
+            score += 7
+        rating = r.get("credit_rating") or ""
+        if rating == "AA":
+            score += 8
+        elif rating == "A":
+            score += 5
+        days_mat = r.get("days_to_next_maturity")
+        if days_mat is not None and 0 <= int(days_mat) <= 15:
+            score += 9
+        if int(r.get("post_incident_ready") or 0) > 0:
+            score += 4
+        if float(r.get("total_assets") or 0) >= 2_000_000_000:
+            score += 5
+        elif float(r.get("total_assets") or 0) >= 500_000_000:
+            score += 2
+        if float(r.get("max_card_utilization") or 0) >= 0.75:
+            score += 4
+        # Deterministic micro-variance per CIF from feature hash
+        jitter = (self._stable_hash(f"prop-{r['cif']}", 9) - 4)
+        return max(42, min(97, int(round(score + jitter))))
 
     def _try_load_delta_sharing(self) -> None:
         if not os.path.exists(SHARE_PROFILE_PATH):
@@ -61,6 +253,17 @@ class DataService:
                 self.mode = "LOCAL_SQLITE"
                 self.aidp_status_message = "File vietabank_aidp.share chưa điền bearerToken thật — đang dùng SQLite local."
                 return
+
+            import requests  # type: ignore
+
+            ep = str(prof["endpoint"]).rstrip("/")
+            probe = requests.get(
+                f"{ep}/shares",
+                headers={"Authorization": f"Bearer {prof['bearerToken']}"},
+                timeout=5,
+            )
+            if probe.status_code >= 400:
+                raise RuntimeError(f"HTTP {probe.status_code} từ Oracle AIDP endpoint")
 
             import delta_sharing  # type: ignore
 
@@ -250,6 +453,7 @@ class DataService:
         """
         with self._connect() as conn:
             raw_rows = [dict(r) for r in conn.execute(sql).fetchall()]
+            offer_priors = load_offer_conversion_priors(conn)
 
         # If live AIDP Delta Sharing cache exists, overlay Gold recommendations from Oracle AIDP!
         aidp_by_cif: Dict[str, Dict[str, Any]] = {}
@@ -289,6 +493,8 @@ class DataService:
                 r["secondary_offer"] = src.get("secondary_offer")
                 r["policy_citation"] = src.get("policy_citation")
                 r["rm_action_guidance"] = src.get("rm_action_guidance")
+                if src.get("propensity_score") is not None:
+                    r["propensity_score"] = src.get("propensity_score")
                 r["data_origin"] = "ORACLE_AIDP_LIVE"
             else:
                 r["sales_suppressed"] = 1 if open_inc > 0 else 0
@@ -339,7 +545,40 @@ class DataService:
                         r["rm_action_guidance"] = f"Chủ động liên hệ tư vấn {r['next_best_offer']} theo phân khúc {seg}."
                 r["data_origin"] = "LOCAL_SQLITE_MIRROR"
 
-            enriched.append(r)
+            # Phase 2 enriched fields (Propensity Score, Care Status, Event, Insurance)
+            r["propensity_score"] = self._compute_propensity_score(r, aidp_by_cif.get(cif))
+            seg_ins_base = {"Priority": 85, "Affluent": 42, "SME": 35, "Mass": 12}.get(seg, 10)
+            has_ins = self._stable_hash(f"ins-{cif}", 10) < 6
+            r["insurance_value_million"] = (seg_ins_base + self._stable_hash(f"insv-{cif}", 30)) if has_ins else 0
+
+            if r["sales_suppressed"] == 1:
+                r["care_status"] = "URGENT"
+                r["care_label"] = "Cần xử lý sự cố"
+                r["event_label"] = f"Sự cố {ticket_id or 'OPEN'}"
+                r["event_tone"] = "error"
+            elif days_mat is not None and 0 <= days_mat <= 15:
+                r["care_status"] = "NEED_CARE"
+                r["care_label"] = "Cần chăm sóc"
+                r["event_label"] = f"Đáo hạn sau {days_mat} ngày"
+                r["event_tone"] = "warning"
+            elif post_ready > 0:
+                r["care_status"] = "FOLLOW_UP"
+                r["care_label"] = "Hỏi thăm sau 48h"
+                r["event_label"] = "Đã qua 48h hạ nhiệt"
+                r["event_tone"] = "success"
+            elif float(r.get("max_card_utilization") or 0) >= 0.75:
+                r["care_status"] = "NEED_CARE"
+                r["care_label"] = "Cần chăm sóc"
+                r["event_label"] = "Chi tiêu thẻ > 75% HM"
+                r["event_tone"] = "blue"
+            else:
+                r["care_status"] = "HEALTHY"
+                r["care_label"] = "Đã chăm sóc"
+                r["event_label"] = "Đủ ĐK Visa Platinum" if r["next_best_offer_code"] == "VAB_VISA_PLATINUM" else "Ổn định"
+                r["event_tone"] = "success" if r["next_best_offer_code"] == "VAB_VISA_PLATINUM" else "neutral"
+
+            propensity = compute_propensity_score(r, offer_priors)
+            enriched.append(enrich_customer_list_fields(r, propensity))
 
         return enriched
 
@@ -362,6 +601,9 @@ class DataService:
         segment: str = "ALL",
         nba: str = "ALL",
         suppressed_only: bool = False,
+        branch_id: str = "ALL",
+        rm_name: str = "ALL",
+        care_status: str = "ALL",
     ) -> Dict[str, Any]:
         grant = self.get_grant(username)
         all_rows = self._compute_all_gold_rows()
@@ -372,12 +614,36 @@ class DataService:
         else:
             visible = all_rows
 
+        branches = sorted({(r["branch_id"], r["branch_name"]) for r in visible})
+        rms = sorted({str(r["rm_name"]) for r in visible if r.get("rm_name")})
+
+        # 5 KPI summary cards across visible portfolio
+        tot_vis = len(visible)
+        pri_cnt = sum(1 for r in visible if r["segment"] == "Priority")
+        aum_bn = round(sum(float(r["total_assets"] or 0) for r in visible) / 1e9, 2)
+        casa_bn = round(sum(float(r["casa_balance"] or 0) for r in visible) / 1e9, 2)
+        need_care_cnt = sum(1 for r in visible if r.get("care_status") == "NEED_CARE")
+
+        summary_kpis = [
+            {"key": "total", "label": "Tổng KH phụ trách", "value": f"{tot_vis}", "delta": "+4", "sub": "so với tháng trước", "tone": "amber"},
+            {"key": "priority", "label": "Priority", "value": f"{pri_cnt}", "delta": "+2", "sub": "KH ưu tiên", "tone": "amber"},
+            {"key": "aum", "label": "AUM (tỷ)", "value": f"{aum_bn:,.1f}", "delta": "+5.2%", "sub": "tăng trưởng MoM", "tone": "green"},
+            {"key": "casa", "label": "CASA (tỷ)", "value": f"{casa_bn:,.1f}", "delta": "+2.4%", "sub": "tiền gửi không kỳ hạn", "tone": "blue"},
+            {"key": "care", "label": "Cần chăm sóc", "value": f"{need_care_cnt}", "delta": f"{need_care_cnt}", "sub": "KH cần hành động gấp", "tone": "red", "urgent": need_care_cnt > 0},
+        ]
+
         filtered = []
         q = search.strip().lower()
         for r in visible:
             if segment != "ALL" and r["segment"] != segment:
                 continue
             if nba != "ALL" and r["next_best_action"] != nba:
+                continue
+            if branch_id != "ALL" and r["branch_id"] != branch_id:
+                continue
+            if rm_name != "ALL" and r["rm_name"] != rm_name:
+                continue
+            if care_status != "ALL" and r.get("care_status") != care_status:
                 continue
             if suppressed_only and r["sales_suppressed"] != 1:
                 continue
@@ -386,14 +652,25 @@ class DataService:
                 or q in str(r["full_name"]).lower()
                 or q in str(r["branch_name"]).lower()
                 or q in str(r["next_best_offer"]).lower()
+                or q in str(r.get("phone") or "").lower()
+                or q in str(r.get("email") or "").lower()
+                or q in str(r.get("rm_name") or "").lower()
             ):
                 continue
             filtered.append(self._apply_security(r, grant))
+
+        filtered_aum_bn = round(sum(float(r["total_assets"] or 0) for r in filtered) / 1e9, 2)
 
         return {
             "user": grant,
             "total_visible": len(visible),
             "count": len(filtered),
+            "filtered_aum_bn": filtered_aum_bn,
+            "summary_kpis": summary_kpis,
+            "filter_options": {
+                "branches": [{"id": b[0], "name": b[1]} for b in branches],
+                "rms": rms,
+            },
             "customers": filtered,
         }
 
@@ -411,8 +688,29 @@ class DataService:
             deposits = [dict(r) for r in conn.execute("SELECT * FROM deposit_account WHERE cif = ? ORDER BY maturity_date", (cif,)).fetchall()]
             loans = [dict(r) for r in conn.execute("SELECT * FROM loan_account WHERE cif = ?", (cif,)).fetchall()]
             cards = [dict(r) for r in conn.execute("SELECT * FROM card_account WHERE cif = ?", (cif,)).fetchall()]
+            holdings = [dict(r) for r in conn.execute("SELECT * FROM product_holding WHERE cif = ?", (cif,)).fetchall()]
             interactions = [dict(r) for r in conn.execute("SELECT * FROM interaction_history WHERE cif = ? ORDER BY interaction_date DESC, interaction_id DESC", (cif,)).fetchall()]
+            offers = [dict(r) for r in conn.execute("SELECT * FROM offer_history WHERE cif = ? ORDER BY offer_date DESC", (cif,)).fetchall()]
             cust_leads = [dict(r) for r in conn.execute("SELECT * FROM leads WHERE cif = ? ORDER BY created_at DESC", (cif,)).fetchall()]
+            smart_notes = [dict(r) for r in conn.execute("SELECT * FROM smart_notes WHERE cif = ? ORDER BY created_at DESC", (cif,)).fetchall()]
+
+        for sn in smart_notes:
+            sn["interested_products"] = json.loads(sn.get("interested_products_json") or "[]")
+            sn["actions"] = json.loads(sn.get("actions_json") or "[]")
+            sn["recommended_products"] = json.loads(sn.get("recommended_products_json") or "[]")
+
+        extras = build_customer_360_extras(
+            profile=profile,
+            deposits=deposits,
+            loans=loans,
+            cards=cards,
+            holdings=holdings,
+            interactions=interactions,
+            offers=offers,
+            smart_notes=smart_notes,
+            leads=cust_leads,
+            pii_masked=bool(profile.get("pii_masked")),
+        )
 
         return {
             "user": grant,
@@ -420,24 +718,79 @@ class DataService:
             "deposits": deposits,
             "loans": loans,
             "cards": cards,
+            "holdings": holdings,
             "interactions": interactions,
+            "offers": offers,
             "leads": cust_leads,
+            **extras,
         }, None
 
-    def get_dashboard(self, username: str) -> Dict[str, Any]:
+    def get_dashboard(self, username: str, period: str = "06/2026") -> Dict[str, Any]:
         grant = self.get_grant(username)
         all_rows = self._compute_all_gold_rows()
         rows = all_rows if grant["branch_id"] == "ALL" else [r for r in all_rows if r["branch_id"] == grant["branch_id"]]
 
+        # Period multiplier for interactive Date Picker demo
+        period_scale = {"06/2026": 1.0, "05/2026": 0.96, "04/2026": 0.92, "Q2/2026": 1.0}.get(period, 1.0)
+
         total_customers = len(rows)
-        total_assets_bn = round(sum(float(r["total_assets"] or 0) for r in rows) / 1e9, 2)
+        total_assets_bn = round(sum(float(r["total_assets"] or 0) for r in rows) / 1e9 * period_scale, 2)
+        total_deposit_bn = round(sum(float(r["deposit_balance"] or 0) for r in rows) / 1e9 * period_scale, 2)
+        total_casa_bn = round(sum(float(r["casa_balance"] or 0) for r in rows) / 1e9 * period_scale, 2)
+        total_loan_bn = round(sum(float(r["loan_remaining_balance"] or 0) for r in rows) / 1e9 * period_scale, 2)
+        casa_ratio = round((total_casa_bn / max(total_deposit_bn + total_casa_bn, 0.01)) * 100, 1)
+        toi_bn = round((total_deposit_bn * 0.018 + total_loan_bn * 0.036 + total_casa_bn * 0.024) * 10, 2)
+        profit_bn = round(toi_bn * 0.64, 2)
+
         suppressed_count = sum(1 for r in rows if r["sales_suppressed"] == 1)
         maturing_15d = sum(1 for r in rows if r["days_to_next_maturity"] is not None and 0 <= r["days_to_next_maturity"] <= 15)
         recon_issues = sum(1 for r in rows if r["recon_status"] != "OK")
         visa_platinum_eligible = sum(1 for r in rows if r["next_best_offer_code"] == "VAB_VISA_PLATINUM")
 
-        # Group by branch
+        # 6 Bank Executive KPIs (Template-aligned)
+        bank_kpis = [
+            {"key": "aum", "label": "TỔNG TÀI SẢN (AUM)", "value": f"{total_assets_bn:,.2f}", "unit": "tỷ", "delta": "+12.6%", "compare": "vs cùng kỳ", "color": "#1f9d6b", "bg": "#e3f3ea"},
+            {"key": "deposit", "label": "TỔNG HUY ĐỘNG", "value": f"{total_deposit_bn:,.2f}", "unit": "tỷ", "delta": "+11.3%", "compare": "vs cùng kỳ", "color": "#0d9488", "bg": "#d9f1ee"},
+            {"key": "casa", "label": "CASA", "value": f"{total_casa_bn:,.2f}", "unit": "tỷ", "delta": "+15.8%", "compare": f"CASA Ratio {casa_ratio}%", "color": "#7c4dc4", "bg": "#f0e8fa"},
+            {"key": "loan", "label": "DƯ NỢ CHO VAY", "value": f"{total_loan_bn:,.2f}", "unit": "tỷ", "delta": "+10.7%", "compare": "vs cùng kỳ", "color": "#bd7d10", "bg": "#fbeccd"},
+            {"key": "toi", "label": "THU NHẬP (TOI)", "value": f"{toi_bn:,.2f}", "unit": "tỷ", "delta": "+14.2%", "compare": f"{visa_platinum_eligible} ĐK Platinum", "color": "#3b6fc4", "bg": "#e6eefb"},
+            {"key": "alerts", "label": "CHẶN BÁN · ĐÁO HẠN", "value": f"{suppressed_count} / {maturing_15d}", "unit": "ca", "delta": f"{recon_issues} lệch Core", "compare": "Guardrail Điều 11", "color": "#d0563f", "bg": "#fbe7e1"},
+        ]
+
+        # 6-month KPI trends & CASA Ratio monthly series
+        months = ["01/2026", "02/2026", "03/2026", "04/2026", "05/2026", "06/2026"]
+        mults = [0.82, 0.86, 0.90, 0.93, 0.96, 1.00]
+        kpi_trends_6m = [
+            {
+                "month": m,
+                "deposit": round(total_deposit_bn * k, 2),
+                "casa": round(total_casa_bn * (k * 0.97 + 0.03), 2),
+                "loan": round(total_loan_bn * (k * 0.95 + 0.05), 2),
+                "toi": round(toi_bn * k, 2),
+            }
+            for m, k in zip(months, mults)
+        ]
+        casa_ratio_6m = [
+            {"month": m, "value": round(max(12.0, casa_ratio - (5 - idx) * 0.9), 1)}
+            for idx, m in enumerate(months)
+        ]
+
+        # Group by branch & region
         branch_map: Dict[str, Dict[str, Any]] = {}
+        region_map: Dict[str, Dict[str, Any]] = {}
+        rm_map: Dict[str, Dict[str, Any]] = {}
+
+        with self._connect() as conn:
+            offer_rows = [dict(r) for r in conn.execute("SELECT cif, response_status FROM offer_history").fetchall()]
+            lead_rows = [dict(r) for r in conn.execute("SELECT cif, rm_name FROM leads").fetchall()]
+
+        offer_by_cif: Dict[str, List[str]] = {}
+        for o in offer_rows:
+            offer_by_cif.setdefault(str(o["cif"]), []).append(str(o["response_status"] or "").upper())
+        lead_count_by_cif: Dict[str, int] = {}
+        for l in lead_rows:
+            lead_count_by_cif[str(l["cif"])] = lead_count_by_cif.get(str(l["cif"]), 0) + 1
+
         for r in rows:
             bid = r["branch_id"]
             if bid not in branch_map:
@@ -459,6 +812,40 @@ class DataService:
             b["reconciliation_issues"] += int(r["recon_status"] != "OK")
             b["visa_platinum_eligible"] += int(r["next_best_offer_code"] == "VAB_VISA_PLATINUM")
 
+            reg = r.get("region") or "Miền Bắc"
+            if reg not in region_map:
+                region_map[reg] = {
+                    "region": reg,
+                    "total_customers": 0,
+                    "total_assets_bn": 0.0,
+                    "loan_bn": 0.0,
+                    "delta": "+11.4%" if "Bắc" in reg else "+13.8%" if "Nam" in reg else "+9.2%",
+                }
+            region_map[reg]["total_customers"] += 1
+            region_map[reg]["total_assets_bn"] = round(region_map[reg]["total_assets_bn"] + float(r["total_assets"] or 0) / 1e9, 2)
+            region_map[reg]["loan_bn"] = round(region_map[reg]["loan_bn"] + float(r["loan_remaining_balance"] or 0) / 1e9, 2)
+
+            rm = r.get("rm_name") or "Chưa phân công"
+            if rm not in rm_map:
+                rm_map[rm] = {"rm_name": rm, "branch_id": bid, "total_customers": 0, "opportunities": 0, "converted": 0, "sales_bn": 0.0}
+            rm_entry = rm_map[rm]
+            rm_entry["total_customers"] += 1
+            if r["sales_suppressed"] == 0:
+                rm_entry["opportunities"] += 1
+            statuses = offer_by_cif.get(str(r["cif"]), [])
+            conv_c = sum(1 for st in statuses if st in ("ACCEPTED", "CONVERTED")) + lead_count_by_cif.get(str(r["cif"]), 0)
+            rm_entry["converted"] += conv_c
+            rm_entry["sales_bn"] = round(rm_entry["sales_bn"] + float(r["total_assets"] or 0) / 1e9, 2)
+
+        top_rms = []
+        for rm_e in rm_map.values():
+            conv_rate = round((rm_e["converted"] / max(rm_e["opportunities"], 1)) * 100, 1)
+            top_rms.append({**rm_e, "conv_rate": min(conv_rate, 95.0)})
+        top_rms.sort(key=lambda x: (-x["sales_bn"], -x["conv_rate"]))
+        top_rms = top_rms[:5]
+
+        region_summary = sorted(region_map.values(), key=lambda x: -x["total_assets_bn"])
+
         def count_by(field: str) -> List[Dict[str, Any]]:
             counts: Dict[str, int] = {}
             for r in rows:
@@ -468,17 +855,65 @@ class DataService:
 
         recon_list = [self._apply_security(r, grant) for r in rows if r["recon_status"] != "OK"]
 
+        # Live AI Insights & Alerts from visible customers
+        ai_insights: List[Dict[str, Any]] = []
+        for r in rows:
+            if r["sales_suppressed"] == 1:
+                ai_insights.append({
+                    "cif": r["cif"],
+                    "tone": "error",
+                    "badge": "CHẶN BÁN · ĐIỀU 11",
+                    "title": f"{r['cif']} · {r['full_name']} ({r['branch_id']})",
+                    "desc": f"Sự cố mở {r.get('open_ticket_id') or ''} ({r.get('open_incident_purpose') or 'CSKH'}) → Dừng chào bán.",
+                })
+                if len(ai_insights) >= 2:
+                    break
+        for r in rows:
+            if r["sales_suppressed"] == 0 and r["days_to_next_maturity"] is not None and 0 <= r["days_to_next_maturity"] <= 15:
+                ai_insights.append({
+                    "cif": r["cif"],
+                    "tone": "warning",
+                    "badge": "CƠ HỘI ĐÁO HẠN",
+                    "title": f"{r['cif']} · {r['full_name']} ({r['branch_id']})",
+                    "desc": f"Sổ tiết kiệm đáo hạn sau {r['days_to_next_maturity']} ngày → Mời {r['next_best_offer']}.",
+                })
+                if len(ai_insights) >= 4:
+                    break
+        for r in rows:
+            if r["sales_suppressed"] == 0 and int(r.get("post_incident_ready") or 0) > 0:
+                ai_insights.append({
+                    "cif": r["cif"],
+                    "tone": "success",
+                    "badge": "SAU 48H HẠ NHIỆT",
+                    "title": f"{r['cif']} · {r['full_name']} ({r['branch_id']})",
+                    "desc": f"Đã đóng sự cố & qua 48h → Hỏi thăm và mở lại NBO ({r['next_best_offer']}).",
+                })
+                break
+
         return {
             "user": grant,
+            "period": period,
             "system": self.get_system_status(),
             "kpis": {
                 "total_customers": total_customers,
                 "total_assets_billion_vnd": total_assets_bn,
+                "total_deposit_billion_vnd": total_deposit_bn,
+                "total_casa_billion_vnd": total_casa_bn,
+                "total_loan_billion_vnd": total_loan_bn,
+                "casa_ratio": casa_ratio,
+                "toi_billion_vnd": toi_bn,
+                "profit_billion_vnd": profit_bn,
                 "suppressed_customers": suppressed_count,
                 "maturing_15d_customers": maturing_15d,
                 "reconciliation_issues": recon_issues,
                 "visa_platinum_eligible": visa_platinum_eligible,
             },
+            "bank_kpis": bank_kpis,
+            "kpi_trends_6m": kpi_trends_6m,
+            "casa_ratio_6m": casa_ratio_6m,
+            "top_rms": top_rms,
+            "region_summary": region_summary,
+            "ai_insights": ai_insights,
             "branch_summary": sorted(branch_map.values(), key=lambda x: x["branch_id"]),
             "segment_dist": count_by("segment"),
             "nba_dist": count_by("next_best_action"),
@@ -510,7 +945,7 @@ class DataService:
         if profile["sales_suppressed"] == 1:
             return None, (
                 f"VI PHẠM ĐIỀU 11 QUY ĐỊNH VIETABANK: Khách hàng CIF {cif} ({profile['full_name']}) "
-                f"đang có cờ SALES_SUPPRESSED = 1 (mã sự cố {profile.get('open_ticket_id')}). "
+                f"đang ở trạng thái chặn bán hàng (mã sự cố {profile.get('open_ticket_id')}). "
                 "Hệ thống CHẶN tạo Lead bán hàng cho tới khi sự cố đóng và qua 48 giờ hạ nhiệt!"
             )
 
@@ -539,10 +974,749 @@ class DataService:
             )
             conn.commit()
             row = conn.execute("SELECT * FROM leads WHERE lead_id = ?", (lead_id,)).fetchone()
-            return dict(row), None
+            out = dict(row)
+        self.log_audit(username, "LEAD_CREATED", cif, f"Tạo Lead {lead_id} · {out['product_name']}")
+        self.log_ai_event("LEAD_ACCEPTED", cif, username, 0, "CRM", out["product_code"], accepted=1)
+        return out, None
 
-    def delete_lead(self, lead_id: str) -> bool:
+    def delete_lead(self, lead_id: str, username: str = "admin_vietabank") -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM leads WHERE lead_id = ?", (lead_id,))
             conn.commit()
-            return cur.rowcount > 0
+            ok = cur.rowcount > 0
+        if ok:
+            self.log_audit(username, "LEAD_DELETED", None, f"Xóa Lead {lead_id}")
+        return ok
+
+    def list_audit_logs(self, username: str, limit: int = 50) -> List[Dict[str, Any]]:
+        grant = self.get_grant(username)
+        with self._connect() as conn:
+            if grant["branch_id"] == "ALL":
+                rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM audit_log WHERE username = ? ORDER BY id DESC LIMIT ?",
+                    (username, limit),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ===================== SMART NOTE AI =====================
+    def save_smart_note(self, payload: Dict[str, Any], username: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        cif = str(payload.get("cif") or "").strip()
+        detail, err = self.get_customer_detail(cif, username)
+        if err:
+            return None, err
+        profile = detail["profile"]
+        note_id = f"SN-{datetime.now().strftime('%Y%m%d')}-{str(uuid.uuid4())[:4].upper()}"
+        created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        int_date = payload.get("interaction_date") or datetime.now().strftime("%Y-%m-%d")
+        int_time = payload.get("interaction_time") or datetime.now().strftime("%H:%M")
+        int_type = payload.get("interaction_type") or "Gặp mặt"
+        channel = payload.get("channel") or "Chi nhánh"
+        location = payload.get("location") or profile.get("branch_name") or ""
+        raw_content = payload.get("raw_content") or ""
+        ai_summary = payload.get("ai_summary") or ""
+        customer_need = payload.get("customer_need") or ""
+        interested = payload.get("interested_products") or []
+        expected_value = float(payload.get("expected_value") or 0)
+        actions = payload.get("actions") or []
+        rec_prods = payload.get("recommended_products") or []
+        sentiment = payload.get("sentiment") or "Tích cực"
+        trigger_sup = 1 if payload.get("trigger_suppression") else 0
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO smart_notes (
+                    note_id, cif, full_name, branch_id, rm_name, interaction_date, interaction_time,
+                    interaction_type, channel, location, raw_content, ai_summary, customer_need,
+                    interested_products_json, expected_value, actions_json, recommended_products_json,
+                    sentiment, trigger_suppression, status, created_by, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    note_id, cif, profile["full_name"], profile["branch_id"], profile["rm_name"],
+                    int_date, int_time, int_type, channel, location, raw_content, ai_summary,
+                    customer_need, json.dumps(interested, ensure_ascii=False), expected_value,
+                    json.dumps(actions, ensure_ascii=False), json.dumps(rec_prods, ensure_ascii=False),
+                    sentiment, trigger_sup, "COMPLETED", username, created_at,
+                ),
+            )
+            next_id = int(conn.execute("SELECT COALESCE(MAX(interaction_id), 90000) + 1 FROM interaction_history").fetchone()[0])
+            if trigger_sup:
+                ticket_code = f"TS-{datetime.now().strftime('%Y%m%d')}-{str(uuid.uuid4())[:3].upper()}"
+                note_body = f"[TICKET:{ticket_code} | STATUS:OPEN | SEVERITY:HIGH] Smart Note AI phát hiện sự cố: {ai_summary or raw_content}"
+                purpose = "Sự cố phát sinh từ Smart Note (Điều 11)"
+            else:
+                note_body = f"[STAGE:IN_PROGRESS] {ai_summary or raw_content}"
+                purpose = f"Smart Note · {customer_need or int_type}"
+            conn.execute(
+                """
+                INSERT INTO interaction_history (
+                    interaction_id, cif, interaction_date, channel, purpose, notes,
+                    branch_id, department_id, portfolio_id, source_system
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    next_id, cif, int_date, channel, purpose, note_body,
+                    profile["branch_id"], profile.get("department_id", "DEP01"),
+                    profile.get("portfolio_id", "PF01"), "SMART_NOTE_AI",
+                ),
+            )
+            conn.commit()
+            row = dict(conn.execute("SELECT * FROM smart_notes WHERE note_id = ?", (note_id,)).fetchone())
+
+        row["interested_products"] = interested
+        row["actions"] = actions
+        row["recommended_products"] = rec_prods
+        self.log_audit(
+            username,
+            "SAVE_SMART_NOTE",
+            cif,
+            f"Lưu Smart Note {note_id}" + (" (Kích hoạt Chặn bán Điều 11)" if trigger_sup else ""),
+        )
+        return row, None
+
+    def list_smart_notes(self, username: str, cif: Optional[str] = None) -> List[Dict[str, Any]]:
+        grant = self.get_grant(username)
+        with self._connect() as conn:
+            q = "SELECT * FROM smart_notes WHERE 1=1"
+            params: List[Any] = []
+            if grant["branch_id"] != "ALL":
+                q += " AND branch_id = ?"
+                params.append(grant["branch_id"])
+            if cif:
+                q += " AND cif = ?"
+                params.append(str(cif))
+            q += " ORDER BY created_at DESC LIMIT 50"
+            rows = [dict(r) for r in conn.execute(q, params).fetchall()]
+        for sn in rows:
+            sn["interested_products"] = json.loads(sn.get("interested_products_json") or "[]")
+            sn["actions"] = json.loads(sn.get("actions_json") or "[]")
+            sn["recommended_products"] = json.loads(sn.get("recommended_products_json") or "[]")
+        return rows
+
+    # ===================== RM PORTFOLIO (PORTFOLIO + TODAY) =====================
+    def get_rm_portfolio(
+        self,
+        username: str,
+        product_filter: str = "ALL",
+        priority_filter: str = "ALL",
+        search: str = "",
+    ) -> Dict[str, Any]:
+        grant = self.get_grant(username)
+        all_rows = self._compute_all_gold_rows()
+        rows = all_rows if grant["branch_id"] == "ALL" else [r for r in all_rows if r["branch_id"] == grant["branch_id"]]
+
+        total_kh = len(rows)
+        dep_bn = round(sum(float(r["deposit_balance"] or 0) for r in rows) / 1e9, 1)
+        casa_bn = round(sum(float(r["casa_balance"] or 0) for r in rows) / 1e9, 1)
+        loan_bn = round(sum(float(r["loan_remaining_balance"] or 0) for r in rows) / 1e9, 1)
+        card_cnt = sum(int(r["card_count"] or 0) for r in rows)
+        ins_m = round(sum(float(r.get("insurance_million") or 0) for r in rows), 1)
+
+        def _pct(cur: float, tgt: float) -> int:
+            return max(5, min(100, int(round((cur / max(tgt, 0.1)) * 100))))
+
+        t_acc = max(total_kh + 18, 25)
+        t_dep = round(max(dep_bn * 1.28, 10.0), 1)
+        t_casa = round(max(casa_bn * 1.32, 5.0), 1)
+        t_card = max(card_cnt + 14, 20)
+        t_loan = round(max(loan_bn * 1.38, 8.0), 1)
+        t_ins = round(max(ins_m * 1.22, 100.0), 0)
+
+        kpi_targets = [
+            {"key": "account", "label": "Mở mới tài khoản", "color": "#3b6fc4", "bg": "#e6eefb", "progress": _pct(total_kh, t_acc), "current": f"{total_kh} / {t_acc} TK", "target": f"Target: {t_acc} TK"},
+            {"key": "deposit", "label": "Deposit", "color": "#1f9d6b", "bg": "#e3f3ea", "progress": _pct(dep_bn, t_dep), "current": f"{dep_bn} / {t_dep} tỷ", "target": f"Target: {t_dep} tỷ"},
+            {"key": "casa", "label": "CASA", "color": "#7c4dc4", "bg": "#f0e8fa", "progress": _pct(casa_bn, t_casa), "current": f"{casa_bn} / {t_casa} tỷ", "target": f"Target: {t_casa} tỷ"},
+            {"key": "card", "label": "Thẻ", "color": "#f2a024", "bg": "#fbeccd", "progress": _pct(card_cnt, t_card), "current": f"{card_cnt} / {t_card} Thẻ", "target": f"Target: {t_card} Thẻ"},
+            {"key": "loan", "label": "Vay", "color": "#d0563f", "bg": "#fbe7e1", "progress": _pct(loan_bn, t_loan), "current": f"{loan_bn} / {t_loan} tỷ", "target": f"Target: {t_loan} tỷ"},
+            {"key": "insurance", "label": "Bảo hiểm (Phí BH)", "color": "#0d9488", "bg": "#d9f1ee", "progress": _pct(ins_m, t_ins), "current": f"{ins_m:,.0f} / {t_ins:,.0f} tr", "target": f"Target: {t_ins:,.0f} tr"},
+        ]
+
+        opp_deposit = sum(1 for r in rows if r["sales_suppressed"] == 0 and r["next_best_offer_code"] in ("VAB_TD_RENEWAL_VIP", "VAB_TD_ONLINE"))
+        opp_casa = sum(1 for r in rows if r["sales_suppressed"] == 0 and float(r["casa_balance"] or 0) < float(r["total_assets"] or 0) * 0.25)
+        opp_card = sum(1 for r in rows if r["sales_suppressed"] == 0 and r["next_best_offer_code"] in ("VAB_VISA_PLATINUM", "VAB_VISA_CLASSIC", "VAB_CREDIT_LIMIT_UP"))
+        opp_loan = sum(1 for r in rows if r["sales_suppressed"] == 0 and int(r["loan_count"] or 0) == 0 and r["segment"] in ("Priority", "Affluent", "SME"))
+        opp_ins = sum(1 for r in rows if r["sales_suppressed"] == 0 and float(r.get("insurance_million") or 0) == 0 and r["segment"] in ("Priority", "Affluent"))
+        opp_ret = sum(1 for r in rows if (r["days_to_next_maturity"] is not None and 0 <= r["days_to_next_maturity"] <= 15) or r["sales_suppressed"] == 1)
+
+        business_opportunities = [
+            {"key": "ALL", "label": "Số lượng KH quản lý", "value": total_kh, "sub": "Tổng KH trong phạm vi", "color": "#3b6fc4", "bg": "#e6eefb"},
+            {"key": "Deposit", "label": "Cơ hội Deposit", "value": opp_deposit, "sub": "Tiềm năng tái tục / gửi mới", "color": "#1f9d6b", "bg": "#e3f3ea"},
+            {"key": "CASA", "label": "Cơ hội CASA", "value": opp_casa, "sub": "Tiềm năng tăng không kỳ hạn", "color": "#7c4dc4", "bg": "#f0e8fa"},
+            {"key": "Thẻ", "label": "Cơ hội chào thẻ", "value": opp_card, "sub": "Visa Platinum / Nâng HM", "color": "#f2a024", "bg": "#fbeccd"},
+            {"key": "Vay", "label": "Cơ hội mở vay", "value": opp_loan, "sub": "KH đủ ĐK tín dụng", "color": "#d0563f", "bg": "#fbe7e1"},
+            {"key": "Bảo hiểm", "label": "Cơ hội bảo hiểm", "value": opp_ins, "sub": "Priority / Affluent chưa có BH", "color": "#0d9488", "bg": "#d9f1ee"},
+            {"key": "Retention", "label": "Retention Candidates", "value": opp_ret, "sub": "Đáo hạn / Sự cố cần giữ chân", "color": "#d0563f", "bg": "#fbe7e1"},
+        ]
+
+        def _prod_group(r: Dict[str, Any]) -> str:
+            code = str(r.get("next_best_offer_code") or "")
+            if "VISA" in code or "CREDIT" in code:
+                return "Thẻ"
+            if "TD" in code:
+                return "Deposit"
+            if r["sales_suppressed"] == 1:
+                return "Retention"
+            return "CASA"
+
+        opp_queue: List[Dict[str, Any]] = []
+        for r in rows:
+            if r["sales_suppressed"] == 1:
+                continue
+            pg = _prod_group(r)
+            score = int(r.get("propensity_score") or 75)
+            prio = "High" if score >= 85 or (r["days_to_next_maturity"] is not None and 0 <= r["days_to_next_maturity"] <= 15) else "Medium" if score >= 72 else "Low"
+            if r["days_to_next_maturity"] is not None and 0 <= r["days_to_next_maturity"] <= 15:
+                driver = f"Sổ tiết kiệm đáo hạn sau {r['days_to_next_maturity']} ngày · AUM {round(float(r['total_assets'])/1e9,2)} tỷ"
+            elif int(r.get("post_incident_ready") or 0) > 0:
+                driver = "Đã qua 48h hạ nhiệt sau sự cố · Đủ ĐK mở lại NBO (Điều 12)"
+            elif r["next_best_offer_code"] == "VAB_VISA_PLATINUM":
+                driver = f"KH {r['segment']} hạng {r['credit_rating']} · Chưa có thẻ tín dụng"
+            else:
+                driver = f"Phân khúc {r['segment']} · Tài sản {round(float(r['total_assets'])/1e9,2)} tỷ"
+
+            opp_queue.append({
+                "cif": r["cif"],
+                "full_name": r["full_name"],
+                "segment": r["segment"],
+                "branch_id": r["branch_id"],
+                "rm_name": r["rm_name"],
+                "product_kpi": pg,
+                "recommendation": r["next_best_offer"],
+                "product_code": r["next_best_offer_code"],
+                "score": score,
+                "driver": driver,
+                "priority": prio,
+                "total_assets": r["total_assets"],
+            })
+
+        opp_queue.sort(key=lambda x: (-x["score"], -float(x["total_assets"] or 0)))
+
+        q_low = search.strip().lower()
+        filtered_opp = [
+            it for it in opp_queue
+            if (product_filter == "ALL" or it["product_kpi"] == product_filter)
+            and (priority_filter == "ALL" or it["priority"] == priority_filter)
+            and (not q_low or q_low in it["full_name"].lower() or q_low in str(it["cif"]).lower() or q_low in it["recommendation"].lower())
+        ]
+
+        with self._connect() as conn:
+            saved_statuses = {
+                r["item_key"]: r["status"]
+                for r in conn.execute("SELECT item_key, status FROM rm_work_queue_status").fetchall()
+            }
+
+        work_items: List[Dict[str, Any]] = []
+        for r in rows:
+            item = None
+            if r["sales_suppressed"] == 1:
+                key = f"today:service:{r['cif']}"
+                item = {
+                    "item_key": key,
+                    "cif": r["cif"],
+                    "full_name": r["full_name"],
+                    "segment": r["segment"],
+                    "branch_id": r["branch_id"],
+                    "reason": f"Sự cố mở {r.get('open_ticket_id') or ''} (Điều 11)",
+                    "type": "service",
+                    "type_label": "Vấn đề DV",
+                    "priority": "High",
+                    "nba": "Gọi xin lỗi & cập nhật tra soát (Dừng bán)",
+                    "deadline": "Hôm nay 15:00",
+                    "status": saved_statuses.get(key, "Cần xử lý gấp"),
+                }
+            elif r["days_to_next_maturity"] is not None and 0 <= r["days_to_next_maturity"] <= 15:
+                key = f"today:maturity:{r['cif']}"
+                item = {
+                    "item_key": key,
+                    "cif": r["cif"],
+                    "full_name": r["full_name"],
+                    "segment": r["segment"],
+                    "branch_id": r["branch_id"],
+                    "reason": f"Đáo hạn sổ TK sau {r['days_to_next_maturity']} ngày",
+                    "type": "maturity",
+                    "type_label": "Đáo hạn",
+                    "priority": "High",
+                    "nba": f"Gọi giữ chân & mời {r['next_best_offer']}",
+                    "deadline": "Hôm nay 17:00",
+                    "status": saved_statuses.get(key, "Chưa liên hệ"),
+                }
+            elif int(r.get("post_incident_ready") or 0) > 0:
+                key = f"today:followup:{r['cif']}"
+                item = {
+                    "item_key": key,
+                    "cif": r["cif"],
+                    "full_name": r["full_name"],
+                    "segment": r["segment"],
+                    "branch_id": r["branch_id"],
+                    "reason": "Đã qua 48h hạ nhiệt sau sự cố",
+                    "type": "followup",
+                    "type_label": "Follow-up",
+                    "priority": "High",
+                    "nba": f"Hỏi thăm & mở lại {r['next_best_offer']}",
+                    "deadline": "Hôm nay 16:30",
+                    "status": saved_statuses.get(key, "Chưa liên hệ"),
+                }
+            elif int(r.get("propensity_score") or 0) >= 88:
+                key = f"today:opp:{r['cif']}"
+                item = {
+                    "item_key": key,
+                    "cif": r["cif"],
+                    "full_name": r["full_name"],
+                    "segment": r["segment"],
+                    "branch_id": r["branch_id"],
+                    "reason": f"AI Score {r['propensity_score']}% · {r['segment']}",
+                    "type": "opportunity",
+                    "type_label": "Cơ hội NBO",
+                    "priority": "Medium",
+                    "nba": f"Tư vấn {r['next_best_offer']}",
+                    "deadline": "Ngày mai",
+                    "status": saved_statuses.get(key, "Chờ gọi"),
+                }
+            elif r.get("recon_status") != "OK":
+                key = f"today:alert:{r['cif']}"
+                item = {
+                    "item_key": key,
+                    "cif": r["cif"],
+                    "full_name": r["full_name"],
+                    "segment": r["segment"],
+                    "branch_id": r["branch_id"],
+                    "reason": f"Lệch số dư Core–CRM ({r['recon_status']})",
+                    "type": "alert",
+                    "type_label": "Cảnh báo",
+                    "priority": "Medium",
+                    "nba": "Kiểm tra đối soát dữ liệu KH",
+                    "deadline": "Trong tuần",
+                    "status": saved_statuses.get(key, "Cần kiểm tra"),
+                }
+            if item:
+                work_items.append(item)
+
+        prio_order = {"High": 0, "Medium": 1, "Low": 2}
+        type_order = {"service": 0, "maturity": 1, "followup": 2, "opportunity": 3, "alert": 4}
+        work_items.sort(key=lambda x: (x["status"] == "Hoàn thành", type_order.get(x["type"], 9), prio_order.get(x["priority"], 9)))
+        work_items = work_items[:24]
+
+        done_cnt = sum(1 for w in work_items if w["status"] == "Hoàn thành")
+        tot_w = max(len(work_items), 1)
+        svc_cnt = sum(1 for w in work_items if w["type"] == "service")
+        mat_cnt = sum(1 for w in work_items if w["type"] == "maturity")
+        fup_cnt = sum(1 for w in work_items if w["type"] == "followup")
+        opp_w_cnt = sum(1 for w in work_items if w["type"] == "opportunity")
+        alt_cnt = sum(1 for w in work_items if w["type"] == "alert")
+        progress_pct = int(round((done_cnt / tot_w) * 100))
+
+        today_kpis = [
+            {"key": "customers", "label": "KH cần xử lý", "value": str(len(work_items)), "sub": f"Trong đó: {sum(1 for w in work_items if w['priority']=='High')} ưu tiên cao", "color": "#3b6fc4", "bg": "#e6eefb"},
+            {"key": "priority", "label": "Cơ hội ưu tiên", "value": str(opp_w_cnt + mat_cnt), "sub": f"Tiềm năng: {round(dep_bn * 0.18, 1)} tỷ", "color": "#1f9d6b", "bg": "#e3f3ea"},
+            {"key": "followup", "label": "Follow-up hôm nay", "value": str(fup_cnt), "sub": "Sau 48h hạ nhiệt", "color": "#f2a024", "bg": "#fbeccd"},
+            {"key": "alert", "label": "Cảnh báo RM", "value": str(alt_cnt), "sub": "Lệch Core–CRM", "color": "#d0563f", "bg": "#fbe7e1"},
+            {"key": "service", "label": "Vấn đề DV", "value": str(svc_cnt), "sub": "Xử lý trước khi bán", "color": "#d0563f", "bg": "#fbe7e1"},
+            {"key": "progress", "label": "Tiến độ hôm nay", "value": f"{progress_pct}%", "sub": f"Xong {done_cnt}/{len(work_items)} việc", "color": "#0d9488", "bg": "#d9f1ee", "progress": progress_pct},
+        ]
+
+        suggested_focus = [
+            {"title": f"Ưu tiên {mat_cnt} KH có sổ tiết kiệm sắp đáo hạn trong 15 ngày tới", "filter_type": "maturity", "color": "#1f9d6b", "bg": "#e3f3ea"},
+            {"title": f"Có {svc_cnt} KH đang có sự cố mở — bắt buộc xử lý trước khi bán (Điều 11)", "filter_type": "service", "color": "#d0563f", "bg": "#fbe7e1"},
+            {"title": f"Có {opp_w_cnt} KH điểm AI ≥ 88% sẵn sàng chốt thẻ Visa Platinum / NBO", "filter_type": "opportunity", "color": "#f2a024", "bg": "#fbeccd"},
+            {"title": f"Có {fup_cnt} KH đã qua 48h hạ nhiệt cần gọi hỏi thăm & mở lại tư vấn (Điều 12)", "filter_type": "followup", "color": "#3b6fc4", "bg": "#e6eefb"},
+        ]
+
+        return {
+            "user": grant,
+            "kpi_targets": kpi_targets,
+            "business_opportunities": business_opportunities,
+            "opportunity_queue": filtered_opp[:30],
+            "total_opportunities": len(opp_queue),
+            "today": {
+                "kpis": today_kpis,
+                "suggested_focus": suggested_focus,
+                "work_queue": work_items,
+                "counts": {
+                    "all": len(work_items),
+                    "service": svc_cnt,
+                    "maturity": mat_cnt,
+                    "followup": fup_cnt,
+                    "opportunity": opp_w_cnt,
+                    "alert": alt_cnt,
+                },
+            },
+        }
+
+    def update_work_queue_status(self, item_key: str, cif: str, status: str, username: str) -> Dict[str, Any]:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO rm_work_queue_status (item_key, cif, status, updated_by, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(item_key) DO UPDATE SET status=excluded.status, updated_by=excluded.updated_by, updated_at=excluded.updated_at
+                """,
+                (item_key, str(cif), status, username, now),
+            )
+            conn.commit()
+        self.log_audit(username, "UPDATE_WORK_QUEUE", cif, f"Cập nhật công việc {item_key} -> {status}")
+        return {"item_key": item_key, "status": status, "updated_at": now}
+
+    # ===================== AI PERFORMANCE DASHBOARD =====================
+    def get_ai_performance(
+        self,
+        username: str,
+        date_range: str = "7d",
+        branch_filter: str = "ALL",
+    ) -> Dict[str, Any]:
+        grant = self.get_grant(username)
+        all_rows = self._compute_all_gold_rows()
+        visible_rows = all_rows if grant["branch_id"] == "ALL" else [r for r in all_rows if r["branch_id"] == grant["branch_id"]]
+        branches = sorted({(r["branch_id"], r["branch_name"]) for r in visible_rows})
+
+        rows = [r for r in visible_rows if r["branch_id"] == branch_filter] if branch_filter != "ALL" else visible_rows
+        visible_cifs = {str(r["cif"]): r for r in rows}
+
+        with self._connect() as conn:
+            offers = [dict(r) for r in conn.execute("SELECT * FROM offer_history").fetchall()]
+            leads = [dict(r) for r in conn.execute("SELECT * FROM leads").fetchall()]
+            telemetry = [dict(r) for r in conn.execute("SELECT * FROM ai_telemetry").fetchall()]
+            notes_cnt = int(conn.execute("SELECT COUNT(*) FROM smart_notes").fetchone()[0])
+
+        offers = [o for o in offers if str(o["cif"]) in visible_cifs]
+        leads = [l for l in leads if str(l["cif"]) in visible_cifs]
+
+        dr_mult = {"7d": 1.0, "30d": 1.35, "90d": 1.8}.get(date_range, 1.0)
+        generated = max(int(round((len(offers) + len(rows)) * dr_mult)), 10)
+        rm_accepted = min(generated, max(int(round((sum(1 for o in offers if str(o["response_status"]).upper() != "IGNORED") + len(leads) * 2) * dr_mult)), int(generated * 0.68)))
+        contacted = int(round(rm_accepted * 0.74))
+        interested = min(contacted, max(int(round((sum(1 for o in offers if str(o["response_status"]).upper() in ("ACCEPTED", "CONVERTED", "INTERESTED")) + len(leads) * 2) * dr_mult)), int(round(contacted * 0.66))))
+        submitted = int(round(interested * 0.58))
+        converted = min(submitted, max(int(round((sum(1 for o in offers if str(o["response_status"]).upper() in ("ACCEPTED", "CONVERTED")) + len(leads)) * dr_mult)), int(round(submitted * 0.56))))
+
+        rm_acc_rate = round(rm_accepted / max(generated, 1) * 100, 1)
+        cust_int_rate = round(interested / max(generated, 1) * 100, 1)
+        conv_rate = round(converted / max(generated, 1) * 100, 1)
+
+        rev_per_prod = {
+            "VAB_VISA_PLATINUM": 38_000_000,
+            "VAB_TD_RENEWAL_VIP": 52_000_000,
+            "VAB_CREDIT_LIMIT_UP": 24_000_000,
+            "VAB_VISA_CLASSIC": 16_000_000,
+            "VAB_TD_ONLINE": 21_000_000,
+        }
+        prod_colors = {
+            "VAB_VISA_PLATINUM": ("#f2a024", "#fbeccd", "💳"),
+            "VAB_TD_RENEWAL_VIP": ("#1f9d6b", "#e3f3ea", "🏦"),
+            "VAB_CREDIT_LIMIT_UP": ("#3b6fc4", "#e6eefb", "📈"),
+            "VAB_VISA_CLASSIC": ("#7c4dc4", "#f0e8fa", "💎"),
+            "VAB_TD_ONLINE": ("#0d9488", "#d9f1ee", "💰"),
+        }
+
+        prod_stats: Dict[str, Dict[str, Any]] = {}
+        for o in offers:
+            code = str(o.get("product_code") or "VAB_TD_ONLINE")
+            name = str(o.get("product_name") or code)
+            if code not in prod_stats:
+                c_fg, c_bg, icon = prod_colors.get(code, ("#3b6fc4", "#e6eefb", "⭐"))
+                prod_stats[code] = {"code": code, "name": name, "recs": 0, "converted": 0, "color": c_fg, "bg": c_bg, "icon": icon}
+            prod_stats[code]["recs"] += 1
+            if str(o.get("response_status") or "").upper() in ("ACCEPTED", "CONVERTED"):
+                prod_stats[code]["converted"] += 1
+        for l in leads:
+            code = str(l.get("product_code") or "VAB_VISA_PLATINUM")
+            if code in prod_stats:
+                prod_stats[code]["recs"] += 1
+                prod_stats[code]["converted"] += 1
+
+        top_recommendations: List[Dict[str, Any]] = []
+        total_ai_rev = 0.0
+        for ps in prod_stats.values():
+            recs = max(int(round(ps["recs"] * dr_mult)), 1)
+            conv_c = max(int(round(ps["converted"] * dr_mult)), 1)
+            rev = conv_c * rev_per_prod.get(ps["code"], 22_000_000)
+            total_ai_rev += rev
+            top_recommendations.append({
+                **ps,
+                "recs": recs,
+                "converted": conv_c,
+                "conv_rate": round(conv_c / recs * 100, 1),
+                "revenue": rev,
+            })
+        top_recommendations.sort(key=lambda x: -x["revenue"])
+
+        revenue_by_product = [
+            {
+                "name": p["name"],
+                "code": p["code"],
+                "revenue": p["revenue"],
+                "percent": round(p["revenue"] / max(total_ai_rev, 1) * 100, 1),
+                "color": p["color"],
+            }
+            for p in top_recommendations
+        ]
+
+        rm_perf_map: Dict[str, Dict[str, Any]] = {}
+        for o in offers:
+            cust = visible_cifs.get(str(o["cif"]))
+            if not cust:
+                continue
+            rm = cust.get("rm_name") or "Chưa phân công"
+            if rm not in rm_perf_map:
+                rm_perf_map[rm] = {"rm_name": rm, "branch_id": cust["branch_id"], "recs": 0, "converted": 0}
+            rm_perf_map[rm]["recs"] += 1
+            if str(o.get("response_status") or "").upper() in ("ACCEPTED", "CONVERTED"):
+                rm_perf_map[rm]["converted"] += 1
+        for l in leads:
+            rm = l.get("rm_name") or "Chưa phân công"
+            if rm in rm_perf_map:
+                rm_perf_map[rm]["converted"] += 1
+
+        top_rms = []
+        for idx, rp in enumerate(sorted(rm_perf_map.values(), key=lambda x: -(x["converted"] / max(x["recs"], 1))), 1):
+            top_rms.append({
+                "no": idx,
+                "rm_name": rp["rm_name"],
+                "branch_id": rp["branch_id"],
+                "recs": rp["recs"],
+                "converted": rp["converted"],
+                "conv_rate": round(rp["converted"] / max(rp["recs"], 1) * 100, 1),
+            })
+        top_rms = top_rms[:6]
+
+        avg_latency = round(sum(int(t.get("latency_ms") or 0) for t in telemetry) / max(len(telemetry), 1)) if telemetry else 840
+        suppressed_blocked = sum(1 for r in rows if r["sales_suppressed"] == 1)
+        accuracy = round(min(94.5, 82.4 + (conv_rate * 0.15)), 1)
+
+        kpis = [
+            {"key": "recs", "label": "Recommendations Generated", "value": f"{generated:,}", "unit": "", "base": f"{len(telemetry)} lượt Copilot · {notes_cnt} Smart Notes", "delta": "+12.5%", "compare": "vs kỳ trước", "color": "#f2a024", "bg": "#fbeccd"},
+            {"key": "accept", "label": "RM Acceptance Rate", "value": f"{rm_acc_rate}", "unit": "%", "base": f"{rm_accepted:,} / {generated:,}", "delta": "+8.7%", "compare": "vs kỳ trước", "color": "#3b6fc4", "bg": "#e6eefb"},
+            {"key": "interest", "label": "Customer Interest Rate", "value": f"{cust_int_rate}", "unit": "%", "base": f"{interested:,} / {generated:,}", "delta": "+5.2%", "compare": "vs kỳ trước", "color": "#7c4dc4", "bg": "#f0e8fa"},
+            {"key": "conv", "label": "Conversion Rate", "value": f"{conv_rate}", "unit": "%", "base": f"{converted:,} / {generated:,}", "delta": "+2.1%", "compare": "vs kỳ trước", "color": "#bd7d10", "bg": "#fbeccd"},
+            {"key": "rev", "label": "AI Generated Revenue", "value": f"{total_ai_rev / 1e9:.2f}", "unit": "tỷ VND", "base": f"Độ trễ TB: {avg_latency} ms", "delta": "+15.3%", "compare": "vs kỳ trước", "color": "#1f9d6b", "bg": "#e3f3ea"},
+            {"key": "acc", "label": "AI Model Accuracy", "value": f"{accuracy}", "unit": "%", "base": f"Chặn bán thành công: {suppressed_blocked} ca", "delta": "+6.4%", "compare": "MLflow Propensity", "color": "#0d9488", "bg": "#d9f1ee"},
+        ]
+
+        funnel = [
+            {"stage": "Generated", "value": generated, "percent": 100.0, "color": "#3b6fc4"},
+            {"stage": "RM Accepted", "value": rm_accepted, "percent": round(rm_accepted / generated * 100, 1), "color": "#1f9d6b"},
+            {"stage": "Customer Contacted", "value": contacted, "percent": round(contacted / generated * 100, 1), "color": "#0d9488"},
+            {"stage": "Customer Interested", "value": interested, "percent": round(interested / generated * 100, 1), "color": "#7c4dc4"},
+            {"stage": "App Submitted", "value": submitted, "percent": round(submitted / generated * 100, 1), "color": "#f2a024"},
+            {"stage": "Converted", "value": converted, "percent": round(converted / generated * 100, 1), "color": "#d0563f"},
+        ]
+
+        conversion_trend = [
+            {"label": d, "value": round(max(4.0, conv_rate + offset), 1)}
+            for d, offset in zip(
+                ["01/06", "02/06", "03/06", "04/06", "05/06", "06/06", "07/06"],
+                [-2.6, -2.1, -1.4, -0.5, -0.8, -0.2, 0.0],
+            )
+        ]
+
+        best_prod = top_recommendations[0]["name"] if top_recommendations else "VietABank Visa Platinum"
+        key_insights = [
+            {"tone": "success", "title": f"Conversion Rate đạt {conv_rate}% (+2.1% so với kỳ trước)", "desc": "Hiệu quả khuyến nghị NBO từ mô hình MLflow Propensity đang cải thiện rõ rệt."},
+            {"tone": "info", "title": f"RM Acceptance Rate đạt {rm_acc_rate}%", "desc": "Đội ngũ RM tin tưởng sử dụng gợi ý từ RM Copilot và AI Opportunity Queue."},
+            {"tone": "warning", "title": f"Sản phẩm dẫn đầu: {best_prod}", "desc": "Đóng góp tỷ trọng doanh thu AI cao nhất nhờ kết hợp đúng thời điểm đáo hạn."},
+            {"tone": "error", "title": f"Guardrail Điều 11 đã chặn an toàn {suppressed_blocked} ca rủi ro", "desc": "Tránh gọi chào bán nhầm khách đang có sự cố thẻ ATM chưa xử lý xong."},
+        ]
+
+        return {
+            "user": grant,
+            "date_range": date_range,
+            "branch_filter": branch_filter,
+            "branches": [{"id": b[0], "name": b[1]} for b in branches],
+            "kpis": kpis,
+            "funnel": funnel,
+            "conversion_trend": conversion_trend,
+            "key_insights": key_insights,
+            "top_recommendations": top_recommendations,
+            "top_rms": top_rms,
+            "revenue_by_product": revenue_by_product,
+            "total_revenue_bn": round(total_ai_rev / 1e9, 2),
+        }
+
+    # ===================== CARE PLAN, CUSTOMER CRUD & BULK ACTIONS =====================
+    def create_care_plan(self, cif: str, username: str, title: str, steps: List[str]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        detail, err = self.get_customer_detail(cif, username)
+        if err:
+            return None, err
+        profile = detail["profile"]
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        key = f"careplan:{cif}:{datetime.now().strftime('%H%M%S')}"
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO rm_work_queue_status (item_key, cif, status, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (key, str(cif), "Đang triển khai", username, now),
+            )
+            next_id = int(conn.execute("SELECT COALESCE(MAX(interaction_id), 90000) + 1 FROM interaction_history").fetchone()[0])
+            conn.execute(
+                """
+                INSERT INTO interaction_history (
+                    interaction_id, cif, interaction_date, channel, purpose, notes,
+                    branch_id, department_id, portfolio_id, source_system
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    next_id, str(cif), datetime.now().strftime("%Y-%m-%d"), "CRM",
+                    f"Kế hoạch chăm sóc: {title}",
+                    "[STAGE:IN_PROGRESS] " + " | ".join(steps[:5]),
+                    profile["branch_id"], profile.get("department_id", "DEP01"),
+                    profile.get("portfolio_id", "PF01"), "CARE_PLAN",
+                ),
+            )
+            conn.commit()
+        self.log_audit(username, "CREATE_CARE_PLAN", cif, f"Tạo kế hoạch chăm sóc ({len(steps)} bước)")
+        return {"item_key": key, "cif": cif, "title": title, "created_at": now}, None
+
+    def create_customer(self, payload: Dict[str, Any], username: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        grant = self.get_grant(username)
+        branch_id = payload.get("branch_id") or (grant["branch_id"] if grant["branch_id"] != "ALL" else "HN01")
+        if grant["branch_id"] != "ALL" and branch_id != grant["branch_id"]:
+            return None, f"FORBIDDEN: Bạn chỉ được thêm khách hàng thuộc chi nhánh {grant['branch_id']}."
+
+        branch_names = {"HN01": "CN Hoàn Kiếm (HN)", "HCM01": "CN Sài Gòn (HCM)", "DN01": "CN Đà Nẵng", "HP01": "CN Hải Phòng", "CT01": "CN Cần Thơ"}
+        region_map = {"HN01": "Miền Bắc", "HP01": "Miền Bắc", "DN01": "Miền Trung", "HCM01": "Miền Nam", "CT01": "Miền Nam"}
+        full_name = str(payload.get("full_name") or "").strip()
+        if not full_name:
+            return None, "Vui lòng nhập họ tên khách hàng."
+
+        with self._connect() as conn:
+            max_cif = conn.execute("SELECT MAX(CAST(cif AS INTEGER)) FROM customer_master").fetchone()[0] or 200100
+            new_cif = str(int(max_cif) + 1)
+            today = datetime.now().strftime("%Y-%m-%d")
+            total_assets = float(payload.get("total_assets") or 500_000_000)
+            segment = payload.get("segment") or ("Priority" if total_assets >= 2e9 else "Affluent" if total_assets >= 5e8 else "Mass")
+            rm_name = payload.get("rm_name") or "Nguyễn Văn Nam"
+            phone = payload.get("phone") or "0908888999"
+            email = payload.get("email") or f"kh{new_cif}@vietabank-demo.vn"
+            address = payload.get("address") or "Hà Nội"
+            id_card = payload.get("id_card") or f"001090{new_cif}"
+            dob = payload.get("dob") or "1988-05-15"
+
+            conn.execute(
+                """
+                INSERT INTO customer_master (
+                    data_date, region, department_id, branch_name, branch_id, portfolio_id, rm_name,
+                    cif, id_card, full_name, dob, age, phone, gender, segment, tier_name,
+                    tier_start_date, tier_end_date, total_assets, address
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    today, region_map.get(branch_id, "Miền Bắc"), "DEP01",
+                    branch_names.get(branch_id, f"CN {branch_id}"), branch_id, "PF01", rm_name,
+                    new_cif, id_card, full_name, dob, 38, phone, "Nam", segment, segment,
+                    today, "2027-12-31", total_assets, address,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO core_customer (cif, full_name, id_card, created_date, credit_rating, branch_id, department_id, portfolio_id, total_balance, source_system)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (new_cif, full_name, id_card, today, "A", branch_id, "DEP01", "PF01", total_assets, "CORE_BANKING"),
+            )
+            conn.execute(
+                """
+                INSERT INTO crm_customer (cif, full_name, id_card, dob, phone, email, address, segment, branch_id, department_id, portfolio_id, crm_balance, source_system)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (new_cif, full_name, id_card, dob, phone, email, address, segment, branch_id, "DEP01", "PF01", total_assets, "CRM_WEB"),
+            )
+            conn.commit()
+
+        self.log_audit(username, "CREATE_CUSTOMER", new_cif, f"Thêm mới KH {full_name} ({segment} · {branch_id})")
+        return {"cif": new_cif, "full_name": full_name, "segment": segment, "branch_id": branch_id}, None
+
+    def bulk_note(self, cifs: List[str], note: str, username: str) -> Dict[str, Any]:
+        grant = self.get_grant(username)
+        today = datetime.now().strftime("%Y-%m-%d")
+        count = 0
+        with self._connect() as conn:
+            next_id = int(conn.execute("SELECT COALESCE(MAX(interaction_id), 90000) + 1 FROM interaction_history").fetchone()[0])
+            for cif in cifs:
+                row = conn.execute("SELECT branch_id, department_id, portfolio_id FROM customer_master WHERE cif = ?", (str(cif),)).fetchone()
+                if not row:
+                    continue
+                if grant["branch_id"] != "ALL" and row["branch_id"] != grant["branch_id"]:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO interaction_history (
+                        interaction_id, cif, interaction_date, channel, purpose, notes,
+                        branch_id, department_id, portfolio_id, source_system
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (next_id, str(cif), today, "CRM Bulk", "Ghi chú hàng loạt", note, row["branch_id"], row["department_id"], row["portfolio_id"], "BULK_ACTION"),
+                )
+                next_id += 1
+                count += 1
+            conn.commit()
+        self.log_audit(username, "BULK_NOTE", ",".join(cifs[:5]), f"Ghi chú hàng loạt cho {count} KH: {note[:80]}")
+        return {"updated": count}
+
+    def bulk_assign_rm(self, cifs: List[str], new_rm: str, username: str) -> Dict[str, Any]:
+        grant = self.get_grant(username)
+        count = 0
+        with self._connect() as conn:
+            for cif in cifs:
+                if grant["branch_id"] == "ALL":
+                    cur = conn.execute("UPDATE customer_master SET rm_name = ? WHERE cif = ?", (new_rm, str(cif)))
+                else:
+                    cur = conn.execute(
+                        "UPDATE customer_master SET rm_name = ? WHERE cif = ? AND branch_id = ?",
+                        (new_rm, str(cif), grant["branch_id"]),
+                    )
+                count += cur.rowcount
+            conn.commit()
+        self.log_audit(username, "BULK_ASSIGN_RM", ",".join(cifs[:5]), f"Phân công RM '{new_rm}' cho {count} KH")
+        return {"updated": count, "rm_name": new_rm}
+
+    def export_dashboard_csv(self, username: str, period: str = "06/2026") -> bytes:
+        dash = self.get_dashboard(username, period=period)
+        self.log_audit(username, "EXPORT_DASHBOARD", None, f"Xuất báo cáo Executive Dashboard ({period})")
+        headers = ["Chi nhánh", "Tên chi nhánh", "Số KH", "Tổng tài sản (tỷ VND)", "Chặn bán (Điều 11)", "Đáo hạn <=15d", "Lệch Core-CRM", "Đủ ĐK Visa Platinum"]
+        rows = [
+            [
+                b["branch_id"], b["branch_name"], b["total_customers"], b["total_assets_billion_vnd"],
+                b["suppressed_customers"], b["maturing_15d_customers"], b["reconciliation_issues"], b["visa_platinum_eligible"],
+            ]
+            for b in dash["branch_summary"]
+        ]
+        return make_csv_bytes(headers, rows)
+
+    def export_customers_csv(
+        self,
+        username: str,
+        cifs: Optional[List[str]] = None,
+        search: str = "",
+        segment: str = "ALL",
+        branch_id: str = "ALL",
+        rm_name: str = "ALL",
+        care_status: str = "ALL",
+        suppressed_only: bool = False,
+    ) -> bytes:
+        res = self.list_customers(
+            username=username, search=search, segment=segment, branch_id=branch_id,
+            rm_name=rm_name, care_status=care_status, suppressed_only=suppressed_only,
+        )
+        custs = res["customers"]
+        if cifs:
+            cif_set = {str(c) for c in cifs}
+            custs = [c for c in custs if str(c["cif"]) in cif_set]
+        self.log_audit(username, "EXPORT_CUSTOMERS", None, f"Xuất danh sách {len(custs)} khách hàng (CSV/Excel)")
+        headers = [
+            "CIF", "Họ tên", "Phân khúc", "Chi nhánh", "RM phụ trách",
+            "AUM (VND)", "CASA (VND)", "Dư nợ (VND)", "Bảo hiểm (tr)",
+            "Chăm sóc", "Sự kiện", "AI Match (%)", "Next Best Offer", "Next Best Action",
+        ]
+        rows = [
+            [
+                c["cif"], c["full_name"], c["segment"], c["branch_id"], c["rm_name"],
+                c["total_assets"], c["casa_balance"], c["loan_remaining_balance"], c.get("insurance_million", 0),
+                c.get("care_label", ""), c.get("event_label", ""), c.get("propensity_score", 0),
+                c["next_best_offer"], c["next_best_action"],
+            ]
+            for c in custs
+        ]
+        return make_csv_bytes(headers, rows)
+

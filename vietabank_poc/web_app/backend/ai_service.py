@@ -8,9 +8,11 @@ RAG + AI Copilot service for VietABank Customer 360.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
+import time
 from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
@@ -196,17 +198,32 @@ class AICopilotService:
         interactions = customer_bundle.get("interactions", [])
 
         dep_lines = [
-            f"- {d.get('account_id')}: {d.get('account_type')} | Số dư {self._fmt_vnd(float(d.get('balance') or 0))} | Đáo hạn: {d.get('maturity_date') or 'Không kỳ hạn'}"
+            f"- {d.get('account_id')}: {d.get('product_name') or d.get('account_type') or 'Tiền gửi'} | Số dư {self._fmt_vnd(float(d.get('balance') or 0))} | Đáo hạn: {d.get('maturity_date') or 'Không kỳ hạn'}"
             for d in deposits[:5]
         ] or ["- Không có tài khoản tiền gửi"]
 
+        card_status_vn = {
+            "ACTIVE": "Đang hoạt động",
+            "LOCKED_ATM_RETAINED": "Tạm khóa do bị nuốt thẻ ATM",
+            "LOCKED": "Đã khóa",
+            "BLOCKED": "Đã khóa",
+            "CLOSED": "Đã đóng",
+        }
+        nba_vn = {
+            "SERVICE_RECOVERY": "Ưu tiên xử lý sự cố và chăm sóc khôi phục (Dừng bán hàng)",
+            "POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO": "Gọi hỏi thăm sau 48h hạ nhiệt và mở lại tư vấn",
+            "PROACTIVE_RETENTION_CALL": "Chủ động gọi giữ chân sổ tiết kiệm sắp đáo hạn và bán chéo",
+            "STANDARD_SALES_OUTREACH": "Liên hệ tư vấn bán chéo sản phẩm",
+        }
+
         card_lines = [
-            f"- {c.get('card_type')} ({c.get('status')}) | Hạn mức: {self._fmt_vnd(float(c.get('credit_limit') or 0))}"
+            f"- {c.get('card_type')} ({card_status_vn.get(c.get('status'), c.get('status'))}) | Hạn mức: {self._fmt_vnd(float(c.get('credit_limit') or 0))}"
             for c in cards[:5]
         ] or ["- Chưa có thẻ"]
 
+        tag_pat = re.compile(r"^\s*\[[^\]]+\]\s*")
         int_lines = [
-            f"- [{it.get('interaction_date')}] ({it.get('channel')} - {it.get('purpose')}): {it.get('notes')}"
+            f"- [{it.get('interaction_date')}] ({it.get('channel')} - {it.get('purpose')}): {tag_pat.sub('', str(it.get('notes') or ''))}"
             for it in interactions[:5]
         ] or ["- Chưa có lịch sử tương tác"]
 
@@ -218,21 +235,26 @@ class AICopilotService:
         system_prompt = (
             "Bạn là Trợ lý AI Customer 360 nội bộ của Ngân hàng Việt Á (VietABank), chạy trên Oracle AI Data Platform (AIDP) & OCI Generative AI.\n"
             "QUY TẮC BẮT BUỘC:\n"
-            "1. Chỉ sử dụng đúng dữ liệu Gold Customer 360 và trích đoạn Quy định VietABank được cung cấp bên dưới. Không bịa đặt số liệu hay biểu phí.\n"
-            "2. NẾU `sales_suppressed = 1`: BẮT BUỘC cảnh báo CHẶN BÁN HÀNG ngay dòng đầu, TUYỆT ĐỐI KHÔNG gợi ý bán sản phẩm, ưu tiên `SERVICE_RECOVERY`, trích dẫn Điều 11 & Điều 12 (48 giờ hạ nhiệt) và Hotline 1900 555 590.\n"
-            "3. Trả lời tiếng Việt chuyên nghiệp, ngắn gọn, rõ ý bằng gạch đầu dòng Markdown (in đậm con số, mã phiếu, tên sản phẩm, và số Điều khoản trích dẫn). Kèm 1 câu mở lời mẫu cho RM nếu phù hợp."
+            "1. Chỉ sử dụng đúng dữ liệu hồ sơ khách hàng và trích đoạn Quy định VietABank được cung cấp bên dưới. Không bịa đặt số liệu hay biểu phí.\n"
+            "2. NẾU khách hàng đang bị chặn bán hàng: BẮT BUỘC cảnh báo CHẶN BÁN HÀNG ngay dòng đầu, TUYỆT ĐỐI KHÔNG gợi ý bán sản phẩm, ưu tiên xử lý sự cố/xin lỗi khách hàng, trích dẫn Điều 11 & Điều 12 (48 giờ hạ nhiệt) và Hotline 1900 555 590.\n"
+            "3. Trả lời tiếng Việt chuyên nghiệp, ngắn gọn, rõ ý bằng gạch đầu dòng Markdown (in đậm con số, mã phiếu, tên sản phẩm, và số Điều khoản trích dẫn). Kèm 1 câu mở lời mẫu cho RM nếu phù hợp.\n"
+            "4. TUYỆT ĐỐI KHÔNG dùng tên biến hay mã kỹ thuật tiếng Anh (không viết chữ có dấu gạch dưới như sales_suppressed, post_incident_ready, SERVICE_RECOVERY...). Diễn đạt 100% bằng ngôn ngữ nghiệp vụ ngân hàng tiếng Việt tự nhiên."
         )
 
+        suppressed_txt = "ĐANG BỊ CHẶN BÁN HÀNG (có sự cố chưa xử lý xong)" if p.get("sales_suppressed") == 1 else "Đủ điều kiện tư vấn bình thường"
+        cooling_txt = "Đã xử lý xong sự cố và qua 48 giờ hạ nhiệt" if p.get("post_incident_ready", 0) > 0 else "Chưa qua 48 giờ hạ nhiệt (hoặc không có sự cố cũ)"
+        nba_label = nba_vn.get(p.get("next_best_action"), p.get("next_best_action") or "")
+
         user_prompt = (
-            f"=== HỒ SƠ CUSTOMER 360 (TỪ ORACLE AIDP GOLD) ===\n"
+            f"=== HỒ SƠ KHÁCH HÀNG VIETABANK ===\n"
             f"- CIF: {p.get('cif')} | Họ tên: {p.get('full_name')} | Phân khúc: {p.get('segment')} ({p.get('tier_name') or 'Chuẩn'})\n"
             f"- Chi nhánh: {p.get('branch_id')} ({p.get('branch_name')}) | RM phụ trách: {p.get('rm_name')}\n"
             f"- Tổng tài sản: {self._fmt_vnd(float(p.get('total_assets') or 0))} | Xếp hạng tín dụng: {p.get('credit_rating')}\n"
-            f"- Trạng thái chặn bán (`sales_suppressed`): {p.get('sales_suppressed')} | Sự cố đang mở: {p.get('open_incident_count')} (Mã phiếu: {p.get('open_ticket_id') or 'Không'}, Lý do: {p.get('open_incident_purpose') or 'Không'})\n"
-            f"- Đã qua 48h hạ nhiệt (`post_incident_ready`): {p.get('post_incident_ready', 0)}\n"
+            f"- Trạng thái bán hàng: {suppressed_txt} | Số sự cố đang mở: {p.get('open_incident_count')} (Mã phiếu: {p.get('open_ticket_id') or 'Không'}, Lý do: {p.get('open_incident_purpose') or 'Không'})\n"
+            f"- Tình trạng hạ nhiệt sau sự cố: {cooling_txt}\n"
             f"- Số ngày đến đáo hạn tiết kiệm gần nhất: {p.get('days_to_next_maturity')} (Ngày: {p.get('next_maturity_date') or 'Không'})\n"
-            f"- Next Best Offer (NBO): {p.get('next_best_offer')} | Ưu đãi phụ: {p.get('secondary_offer') or 'Không'}\n"
-            f"- Next Best Action (NBA): {p.get('next_best_action')} | Hướng dẫn RM: {p.get('rm_action_guidance')}\n\n"
+            f"- Sản phẩm khuyến nghị (NBO): {p.get('next_best_offer')} | Ưu đãi phụ: {p.get('secondary_offer') or 'Không'}\n"
+            f"- Hành động ưu tiên (NBA): {nba_label} | Hướng dẫn RM: {p.get('rm_action_guidance')}\n\n"
             f"Tài khoản / Tiền gửi:\n" + "\n".join(dep_lines) + "\n\n"
             f"Thẻ đang sở hữu:\n" + "\n".join(card_lines) + "\n\n"
             f"Lịch sử tương tác gần nhất:\n" + "\n".join(int_lines) + "\n\n"
@@ -292,7 +314,7 @@ class AICopilotService:
         # Enrich retrieval query with customer's real state from Gold
         rag_query = question
         if p["sales_suppressed"] == 1:
-            rag_query += " nuốt thẻ dừng bán tra soát"
+            rag_query += " nuốt thẻ dừng bán 48 hạ nhiệt tra soát"
         elif p.get("post_incident_ready", 0) > 0:
             rag_query += " 48 hạ nhiệt nuốt thẻ visa platinum"
         else:
@@ -301,7 +323,7 @@ class AICopilotService:
             if p.get("days_to_next_maturity") is not None and 0 <= p["days_to_next_maturity"] <= 15:
                 rag_query += " đáo hạn tiết kiệm tái tục"
 
-        citations = self.rag.retrieve(rag_query, top_k=3)
+        citations = self.rag.retrieve(rag_query, top_k=4)
         can_create_lead = p["sales_suppressed"] == 0
 
         suggested_lead = (
@@ -326,6 +348,7 @@ class AICopilotService:
         ]
 
         # Try LIVE OCI Generative AI first (with Gold + PDF RAG grounding)
+        t0 = time.perf_counter()
         if self.oci_client is not None and self.ai_mode == "OCI_GENAI_LIVE":
             try:
                 live_answer = self._call_oci_genai(question, customer_bundle, citations)
@@ -337,6 +360,7 @@ class AICopilotService:
                         "citations": citation_payload,
                         "engine": f"OCI Generative AI Live ({self.oci_model_id})",
                         "ai_mode": "OCI_GENAI_LIVE",
+                        "latency_ms": int((time.perf_counter() - t0) * 1000),
                     }
             except Exception as exc:
                 logger.warning("OCI GenAI call failed, falling back to Local RAG: %s", exc)
@@ -347,29 +371,29 @@ class AICopilotService:
 
         if p["sales_suppressed"] == 1:
             lines.append(
-                f"🚫 **CẢNH BÁO CHẶN BÁN HÀNG (`SALES_SUPPRESSED = 1`) — TUYỆT ĐỐI KHÔNG GỌI CHÀO BÁN SẢN PHẨM!**"
+                f"🚫 **CẢNH BÁO CHẶN BÁN HÀNG — TUYỆT ĐỐI KHÔNG GỌI CHÀO BÁN SẢN PHẨM!**"
             )
             lines.append(
-                f"- **Tình trạng hiện tại (`{p['cif']} — {p['full_name']}`):** Khách hàng phân khúc **{p['segment']}** (tổng tài sản **{self._fmt_vnd(p['total_assets'])}**) đang có **{p['open_incident_count']} sự cố mức độ cao ở trạng thái `OPEN`** — mã phiếu **`{p.get('open_ticket_id') or 'N/A'}`** ({p.get('open_incident_purpose') or 'Sự cố thẻ/giao dịch'})."
+                f"- **Tình trạng hiện tại (`{p['cif']} — {p['full_name']}`):** Khách hàng phân khúc **{p['segment']}** (tổng tài sản **{self._fmt_vnd(p['total_assets'])}**) đang có **{p['open_incident_count']} sự cố mức độ cao đang xử lý** — mã phiếu **`{p.get('open_ticket_id') or 'N/A'}`** ({p.get('open_incident_purpose') or 'Sự cố thẻ/giao dịch'})."
             )
             lines.append(
-                f"- **Next Best Action (NBA):** **`SERVICE_RECOVERY`** — Chủ động gọi xin lỗi, xác nhận thẻ đã được khóa khẩn cấp qua Tổng đài **1900 555 590**, cập nhật tiến độ trả/cấp lại thẻ (**3–5 ngày làm việc**, **miễn 100% phí** nếu do lỗi kỹ thuật cây ATM)."
+                f"- **Hành động ưu tiên (NBA):** **Xử lý sự cố & Chăm sóc khôi phục** — Chủ động gọi xin lỗi, xác nhận thẻ đã được khóa khẩn cấp qua Tổng đài **1900 555 590**, cập nhật tiến độ trả/cấp lại thẻ (**3–5 ngày làm việc**, **miễn 100% phí** nếu do lỗi kỹ thuật cây ATM)."
             )
             lines.append(
-                f"- **Next Best Offer (NBO):** **`TẠM DỪNG CHÀO BÁN`** *(theo **Điều 11** Quy định `VAB-CSKH-C360-2026-01`, kể cả khi trước đó RM đang tư vấn Visa Platinum)*. Chỉ được nối lại tư vấn sau khi sự cố đóng (`CLOSED/RESOLVED`) và qua tối thiểu **48 giờ hạ nhiệt** *(**Điều 12**)*."
+                f"- **Khuyến nghị sản phẩm (NBO):** **Tạm dừng chào bán** *(theo **Điều 11** Quy định `VAB-CSKH-C360-2026-01`, kể cả khi trước đó RM đang tư vấn Visa Platinum)*. Chỉ được nối lại tư vấn sau khi sự cố xử lý xong và qua tối thiểu **48 giờ hạ nhiệt** *(**Điều 12**)*."
             )
             lines.append(
                 f"- **Gợi ý câu mở lời cho RM:** *\"Em chào anh {p['full_name'].split()[-1]}, em là {p['rm_name']} tại {p['branch_name']}. VietABank thành thật xin lỗi anh về sự cố nuốt thẻ ATM vừa qua. Em gọi cập nhật mã tra soát {p.get('open_ticket_id')} đã được khóa an toàn và đang ưu tiên cấp lại thẻ miễn phí cho anh trong 3–5 ngày làm việc ạ.\"*"
             )
         elif p.get("post_incident_ready", 0) > 0:
             lines.append(
-                f"✅ **ĐỦ ĐIỀU KIỆN MỞ LẠI TƯ VẤN (`SALES_SUPPRESSED = 0`, ĐÃ QUA 48H HẠ NHIỆT)**"
+                f"✅ **ĐỦ ĐIỀU KIỆN MỞ LẠI TƯ VẤN (ĐÃ QUA 48 GIỜ HẠ NHIỆT)**"
             )
             lines.append(
                 f"- **Hồ sơ (`{p['cif']} — {p['full_name']}`):** Phân khúc **{p['segment']}**, tổng tài sản **{self._fmt_vnd(p['total_assets'])}**, xếp hạng **{p['credit_rating']}**. Sự cố nuốt thẻ ATM trước đây đã đóng hoàn tất và đã qua hơn **48 giờ hạ nhiệt**."
             )
             lines.append(
-                f"- **Next Best Action (NBA):** **`POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO`** *(theo **Điều 12**)* — Gọi hỏi thăm xác nhận thẻ mới hoạt động ổn định trước; khi khách hài lòng mới nối lại tư vấn sản phẩm."
+                f"- **Hành động ưu tiên (NBA):** **Hỏi thăm sau sự cố & Mở lại tư vấn** *(theo **Điều 12**)* — Gọi hỏi thăm xác nhận thẻ mới hoạt động ổn định trước; khi khách hài lòng mới nối lại tư vấn sản phẩm."
             )
             lines.append(
                 f"- **Next Best Offer (NBO):** **`{p['next_best_offer']}`** (phí phát hành thường **miễn phí**, phí thường niên 800.000 VND — có ưu đãi miễn năm đầu theo điều kiện tại **Điều 5**)."
@@ -426,4 +450,186 @@ class AICopilotService:
             "citations": citation_payload,
             "engine": "VietABank Gold + Policy PDF RAG Copilot (Local Fallback)",
             "ai_mode": "LOCAL_RAG_FALLBACK",
+            "latency_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    def analyze_smart_note(
+        self,
+        raw_content: str,
+        customer_bundle: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Extract structured Smart Note fields using OCI Generative AI (with deterministic Vietnamese fallback)."""
+        t0 = time.perf_counter()
+        p = customer_bundle["profile"]
+        text = (raw_content or "").strip()
+        text_lower = text.lower()
+
+        # Detect incident / complaint keywords (Điều 11 Guardrail)
+        incident_keywords = [
+            "nuốt thẻ", "mất tiền", "khiếu nại", "lỗi giao dịch", "lỗi thẻ",
+            "trừ tiền oan", "không rút được", "bức xúc", "khóa thẻ", "lừa đảo",
+            "gian lận", "chuyển nhầm", "tra soát", "phản ánh", "sự cố",
+        ]
+        matched_incidents = [kw for kw in incident_keywords if kw in text_lower]
+        incident_detected = len(matched_incidents) > 0 or int(p.get("sales_suppressed") or 0) == 1
+
+        # Try live OCI GenAI structured JSON extraction
+        if self.oci_client is not None and self.ai_mode == "OCI_GENAI_LIVE" and text:
+            try:
+                import oci
+
+                sys_prompt = (
+                    "Bạn là AI phân tích ghi chú tương tác RM (Smart Note) của VietABank.\n"
+                    "Hãy đọc nội dung cuộc gặp/cuộc gọi và CHỈ TRẢ VỀ ĐÚNG 1 ĐỐI TƯỢNG JSON hợp lệ (không thêm markdown, không giải thích ngoài JSON) theo schema:\n"
+                    "{\n"
+                    '  "summary": "Tóm tắt súc tích 2-3 câu bằng tiếng Việt",\n'
+                    '  "customer_need": "Nhu cầu chính của khách hàng (ngắn gọn)",\n'
+                    '  "interested_products": ["Tên SPDV 1", "Tên SPDV 2"],\n'
+                    '  "expected_value": 1500000000,\n'
+                    '  "actions": ["Bước hành động 1", "Bước hành động 2", "Bước hành động 3"],\n'
+                    '  "recommended_products": [{"icon": "💳", "title": "Tên sản phẩm gợi ý VietABank"}],\n'
+                    '  "sentiment": "Tích cực | Trung tính | Tiêu cực",\n'
+                    '  "incident_detected": false,\n'
+                    '  "incident_reason": ""\n'
+                    "}\n"
+                    "QUY TẮC:\n"
+                    "- Nếu nội dung có sự cố/khiếu nại (nuốt thẻ, lỗi giao dịch, mất tiền, khách bức xúc...), BẮT BUỘC đặt incident_detected=true, ghi rõ incident_reason theo Điều 11 (Chặn bán hàng), và các actions phải ưu tiên xử lý sự cố/tra soát trước, KHÔNG chào bán.\n"
+                    "- expected_value là số nguyên VND (0 nếu không đề cập số tiền)."
+                )
+                usr_prompt = (
+                    f"Khách hàng: {p.get('full_name')} (CIF {p.get('cif')}, Phân khúc {p.get('segment')}, "
+                    f"Tài sản {self._fmt_vnd(float(p.get('total_assets') or 0))}, NBO hiện tại: {p.get('next_best_offer')}).\n"
+                    f"Nội dung ghi chú của RM:\n{text}"
+                )
+                if self.oci_model_id.startswith("cohere."):
+                    chat_req = oci.generative_ai_inference.models.CohereChatRequest(
+                        preamble_override=sys_prompt,
+                        message=usr_prompt,
+                        max_tokens=700,
+                        temperature=0.1,
+                    )
+                else:
+                    chat_req = oci.generative_ai_inference.models.GenericChatRequest(
+                        messages=[
+                            oci.generative_ai_inference.models.SystemMessage(
+                                content=[oci.generative_ai_inference.models.TextContent(text=sys_prompt)]
+                            ),
+                            oci.generative_ai_inference.models.UserMessage(
+                                content=[oci.generative_ai_inference.models.TextContent(text=usr_prompt)]
+                            ),
+                        ],
+                        max_tokens=700,
+                        temperature=0.1,
+                    )
+                details = oci.generative_ai_inference.models.ChatDetails(
+                    compartment_id=self.oci_compartment_id,
+                    serving_mode=oci.generative_ai_inference.models.OnDemandServingMode(
+                        model_id=self.oci_model_id
+                    ),
+                    chat_request=chat_req,
+                )
+                resp = self.oci_client.chat(details)
+                cr = resp.data.chat_response
+                raw_out = cr.text.strip() if hasattr(cr, "text") and cr.text else cr.choices[0].message.content[0].text.strip()
+                m = re.search(r"\{.*\}", raw_out, re.S)
+                if m:
+                    parsed = json.loads(m.group(0))
+                    is_inc = bool(parsed.get("incident_detected")) or incident_detected
+                    return {
+                        "summary": str(parsed.get("summary") or text[:240]),
+                        "customer_need": str(parsed.get("customer_need") or ("Xử lý sự cố & CSKH khẩn cấp" if is_inc else "Tư vấn sản phẩm tài chính")),
+                        "interested_products": list(parsed.get("interested_products") or []),
+                        "expected_value": int(float(parsed.get("expected_value") or 0)),
+                        "actions": list(parsed.get("actions") or []),
+                        "recommended_products": list(parsed.get("recommended_products") or []),
+                        "sentiment": str(parsed.get("sentiment") or ("Tiêu cực" if is_inc else "Tích cực")),
+                        "incident_detected": is_inc,
+                        "incident_reason": str(
+                            parsed.get("incident_reason")
+                            or (f"Phát hiện dấu hiệu sự cố ({', '.join(matched_incidents)}) — Áp dụng Điều 11 tạm dừng chào bán." if is_inc else "")
+                        ),
+                        "ai_mode": "OCI_GENAI_LIVE",
+                        "engine": f"OCI Generative AI Live ({self.oci_model_id})",
+                        "latency_ms": int((time.perf_counter() - t0) * 1000),
+                    }
+            except Exception as exc:
+                logger.warning("OCI Smart Note analyze failed, using deterministic fallback: %s", exc)
+
+        # Deterministic smart fallback (rich Vietnamese extraction)
+        expected_value = 0
+        m_ty = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:tỷ|ty)", text_lower)
+        m_tr = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:triệu|trieu|tr\b)", text_lower)
+        if m_ty:
+            expected_value = int(float(m_ty.group(1).replace(",", ".")) * 1_000_000_000)
+        elif m_tr:
+            expected_value = int(float(m_tr.group(1).replace(",", ".")) * 1_000_000)
+
+        interested: List[str] = []
+        rec_products: List[Dict[str, str]] = []
+        if any(k in text_lower for k in ["vay", "mua nhà", "thế chấp", "tín chấp", "giải ngân"]):
+            interested.append("Vay mua nhà / Tín dụng")
+            rec_products.append({"icon": "🏠", "title": "Gói Vay mua nhà VietABank Ưu đãi lãi suất cố định"})
+        if any(k in text_lower for k in ["thẻ", "visa", "platinum", "hạn mức", "du lịch", "hoàn tiền"]):
+            interested.append("Thẻ tín dụng")
+            rec_products.append({"icon": "💳", "title": "Thẻ tín dụng Quốc tế VietABank Visa Platinum"})
+        if any(k in text_lower for k in ["tiết kiệm", "đáo hạn", "tái tục", "gửi tiền", "lãi suất", "casa"]):
+            interested.append("Tiền gửi & Tiết kiệm")
+            rec_products.append({"icon": "💰", "title": "Gói Tái tục Tiết kiệm Ưu đãi Priority"})
+        if any(k in text_lower for k in ["bảo hiểm", "banca", "sức khỏe", "nhân thọ"]):
+            interested.append("Bảo hiểm Bancassurance")
+            rec_products.append({"icon": "🛡️", "title": "Gói Bảo hiểm Bảo vệ Tài chính VietABank"})
+        if any(k in text_lower for k in ["đầu tư", "quỹ", "trái phiếu", "wealth"]):
+            interested.append("Đầu tư & Quản lý gia sản")
+            rec_products.append({"icon": "📈", "title": "Gói Quản lý Tài sản VietABank Priority"})
+
+        if not interested and not incident_detected:
+            interested = [p.get("next_best_offer") or "Thẻ tín dụng VietABank"]
+            rec_products = [{"icon": "⭐", "title": p.get("next_best_offer") or "Gói sản phẩm VietABank Priority"}]
+
+        if incident_detected:
+            customer_need = "Xử lý sự cố & Chăm sóc khôi phục (Điều 11)"
+            summary = (
+                f"Khách hàng {p['full_name']} (CIF {p['cif']}) phản ánh sự cố liên quan tới "
+                f"{', '.join(matched_incidents) if matched_incidents else 'dịch vụ ngân hàng'}. "
+                f"Hệ thống tự động khuyến nghị kích hoạt cơ chế Chặn bán hàng theo Điều 11 và ưu tiên giải quyết triệt để trước khi tư vấn sản phẩm."
+            )
+            actions = [
+                "Gọi xin lỗi khách hàng và xác nhận tiếp nhận phiếu tra soát ngay trong 2 giờ",
+                "Phối hợp Trung tâm Thẻ / Vận hành xử lý khẩn (miễn phí cấp lại nếu lỗi kỹ thuật theo Điều 8)",
+                "Bật cờ Chặn bán hàng (Điều 11) — chỉ nối lại tư vấn sau khi đóng sự cố và qua 48h hạ nhiệt (Điều 12)",
+            ]
+            rec_products = [{"icon": "🛡️", "title": "TẠM DỪNG CHÀO BÁN (Ưu tiên CSKH theo Điều 11)"}]
+            sentiment = "Tiêu cực"
+            incident_reason = (
+                f"Phát hiện từ khóa sự cố ({', '.join(matched_incidents) if matched_incidents else 'Sự cố mở'}) — "
+                "Đề xuất kích hoạt Chặn bán hàng theo Điều 11 Quy định VAB-CSKH-C360-2026-01."
+            )
+        else:
+            customer_need = ", ".join(interested[:2])
+            val_txt = f" với giá trị dự kiến {self._fmt_vnd(expected_value)}" if expected_value > 0 else ""
+            summary = (
+                f"Khách hàng {p['full_name']} ({p['segment']}) trao đổi nhu cầu về {customer_need.lower()}{val_txt}. "
+                f"Tâm lý tích cực, sẵn sàng nhận bảng minh họa chi tiết và lịch hẹn tư vấn trong tuần."
+            )
+            actions = [
+                f"Gửi email bảng minh họa ưu đãi {rec_products[0]['title']} trong 24 giờ",
+                "Đặt lịch hẹn tư vấn trực tiếp tại chi nhánh trong 3 ngày tới",
+                "Cập nhật tiến độ vào CRM & theo dõi biến động số dư CASA hàng tuần",
+            ]
+            sentiment = "Tích cực"
+            incident_reason = ""
+
+        return {
+            "summary": summary,
+            "customer_need": customer_need,
+            "interested_products": interested,
+            "expected_value": expected_value,
+            "actions": actions,
+            "recommended_products": rec_products,
+            "sentiment": sentiment,
+            "incident_detected": incident_detected,
+            "incident_reason": incident_reason,
+            "ai_mode": "LOCAL_RAG_FALLBACK",
+            "engine": "VietABank Smart Note AI (Deterministic Fallback)",
+            "latency_ms": int((time.perf_counter() - t0) * 1000),
         }
