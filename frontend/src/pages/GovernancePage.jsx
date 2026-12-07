@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { FileText, RefreshCw, Search, Shield, Trash2 } from 'lucide-react'
-import { fmtVnd, LEAD_STATUS_LABELS, RECON_LABELS, SectionCard, T } from '../theme'
+import { fmtVnd, LEAD_STATUS_LABELS, RECON_LABELS, SectionCard, T } from '../lib/theme'
 
 export default function GovernanceView({
   leads,
@@ -58,10 +58,10 @@ export default function GovernanceView({
               </thead>
               <tbody>
                 {leads.map((l) => (
-                  <tr key={l.lead_id} className="hover:bg-[#faf7f1] transition" style={{ borderBottom: `1px solid ${T.divider}` }}>
+                  <tr key={l.lead_id} className="hover:bg-[#f5f8fd] transition" style={{ borderBottom: `1px solid ${T.divider}` }}>
                     <td className="py-2.5 px-3 font-mono font-bold" style={{ color: T.primaryDark }}>{l.lead_id}</td>
                     <td className="py-2.5 px-3 font-semibold cursor-pointer" style={{ color: T.textHeading }} onClick={() => onOpenCustomer(l.cif)}>
-                      {l.full_name} <span className="font-mono font-normal text-[#8a8175]">({l.cif})</span>
+                      {l.full_name} <span className="font-mono font-normal text-[#6c7f9c]">({l.cif})</span>
                     </td>
                     <td className="py-2.5 px-3" style={{ color: T.textBody }}>{l.product_name}</td>
                     <td className="py-2.5 px-3">
@@ -74,7 +74,7 @@ export default function GovernanceView({
                       <button
                         type="button"
                         onClick={() => onDeleteLead(l.lead_id)}
-                        className="p-1 rounded-md hover:bg-[#fbe7e1] transition cursor-pointer"
+                        className="p-1 rounded-md hover:bg-[#fdecec] transition cursor-pointer"
                         style={{ color: T.error }}
                         title="Xóa Lead"
                       >
@@ -91,13 +91,12 @@ export default function GovernanceView({
 
       {/* Audit Log (Phase 2 Governance) */}
       <SectionCard
-        title={`Nhật ký Kiểm toán — Audit Log (${auditLogs.length})`}
-        subtitle="Ghi nhận thao tác tạo/xóa Lead, lưu Smart Note AI, Phân công RM, Export báo cáo"
+        title={`Audit Log (${auditLogs.length})`}
         bodyClassName="px-4 pb-4 pt-1"
       >
         {auditLogs.length === 0 ? (
           <div className="text-xs py-5 text-center rounded-xl border border-dashed" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textMuted }}>
-            Chưa có bản ghi kiểm toán nào trong phiên làm việc.
+            Chưa có lịch sử.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -156,7 +155,7 @@ export default function GovernanceView({
                   <tr
                     key={r.cif}
                     onClick={() => onOpenCustomer(r.cif)}
-                    className="cursor-pointer hover:bg-[#faf7f1] transition"
+                    className="cursor-pointer hover:bg-[#f5f8fd] transition"
                     style={{ borderBottom: `1px solid ${T.divider}` }}
                   >
                     <td className="py-2.5 px-3 font-mono font-bold" style={{ color: T.textHeading }}>{r.cif}</td>
@@ -194,7 +193,7 @@ export default function GovernanceView({
                 value={policySearch}
                 onChange={(e) => setPolicySearch(e.target.value)}
                 placeholder="Tìm điều khoản..."
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border bg-[#faf7f1] focus:bg-white focus:outline-none"
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border bg-[#f5f8fd] focus:bg-white focus:outline-none"
                 style={{ borderColor: T.cardBorder }}
               />
             </div>
@@ -225,7 +224,7 @@ export default function GovernanceView({
                   e.stopPropagation()
                   onOpenPdfPage(art.page || 1)
                 }}
-                className="text-[11px] font-semibold px-2 py-0.5 rounded-md border shrink-0 transition hover:bg-[#fbeccd] cursor-pointer"
+                className="text-[11px] font-semibold px-2 py-0.5 rounded-md border shrink-0 transition hover:bg-[#e8effa] cursor-pointer"
                 style={{ backgroundColor: '#ffffff', borderColor: T.cardBorder, color: T.primaryDark }}
               >
                 Trang {art.page}

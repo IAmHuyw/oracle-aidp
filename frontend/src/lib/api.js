@@ -1,12 +1,41 @@
 const BASE = '/api'
+const TOKEN_KEY = 'vab_auth_token'
+
+export function getAuthToken() {
+  if (typeof window === 'undefined') return ''
+  return window.localStorage.getItem(TOKEN_KEY) || ''
+}
+
+export function setAuthToken(token) {
+  if (typeof window === 'undefined') return
+  if (token) window.localStorage.setItem(TOKEN_KEY, token)
+  else window.localStorage.removeItem(TOKEN_KEY)
+}
+
+export function clearAuthToken() {
+  if (typeof window === 'undefined') return
+  window.localStorage.removeItem(TOKEN_KEY)
+}
 
 async function req(url, options = {}) {
+  const token = getAuthToken()
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(options.headers || {}),
+  }
   const res = await fetch(`${BASE}${url}`, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
+    headers,
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
+    if (res.status === 401 && !url.startsWith('/auth/login')) {
+      clearAuthToken()
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('vab:unauthorized'))
+      }
+    }
     const err = new Error(data.detail || `HTTP ${res.status}`)
     err.status = res.status
     throw err
@@ -14,7 +43,23 @@ async function req(url, options = {}) {
   return data
 }
 
+function withTokenQs(qs) {
+  const token = getAuthToken()
+  if (!token) return qs
+  return qs ? `${qs}&token=${encodeURIComponent(token)}` : `token=${encodeURIComponent(token)}`
+}
+
 export const api = {
+  // Authentication
+  login: (username, password) =>
+    req('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  getMe: () => req('/auth/me'),
+  logout: () => req('/auth/logout', { method: 'POST' }),
+  getAuthAccounts: () => req('/auth/accounts'),
+
   getStatus: () => req('/system/status'),
   connectAidp: (profile_json, share_name) =>
     req('/system/connect-aidp', {
@@ -26,9 +71,9 @@ export const api = {
   getDashboard: (username, period = '06/2026') =>
     req(`/dashboard?username=${encodeURIComponent(username)}&period=${encodeURIComponent(period)}`),
   getDashboardExportUrl: (username, period = '06/2026') =>
-    `${BASE}/dashboard/export?username=${encodeURIComponent(username)}&period=${encodeURIComponent(period)}`,
+    `${BASE}/dashboard/export?${withTokenQs(`username=${encodeURIComponent(username)}&period=${encodeURIComponent(period)}`)}`,
   exportDashboardUrl: (username, period = '06/2026') =>
-    `${BASE}/dashboard/export?username=${encodeURIComponent(username)}&period=${encodeURIComponent(period)}`,
+    `${BASE}/dashboard/export?${withTokenQs(`username=${encodeURIComponent(username)}&period=${encodeURIComponent(period)}`)}`,
 
   listCustomers: (params) => {
     const qs = new URLSearchParams(params).toString()
@@ -36,11 +81,11 @@ export const api = {
   },
   getCustomersExportUrl: (params) => {
     const qs = new URLSearchParams(params).toString()
-    return `${BASE}/customers/export?${qs}`
+    return `${BASE}/customers/export?${withTokenQs(qs)}`
   },
   exportCustomersUrl: (params) => {
     const qs = new URLSearchParams(params).toString()
-    return `${BASE}/customers/export?${qs}`
+    return `${BASE}/customers/export?${withTokenQs(qs)}`
   },
   createCustomer: (payload) =>
     req('/customers', {
@@ -70,6 +115,19 @@ export const api = {
     req('/chat', {
       method: 'POST',
       body: JSON.stringify({ cif, question, username }),
+    }),
+
+  getAgentCatalog: (username) =>
+    req(`/agent/catalog?username=${encodeURIComponent(username)}`),
+  agentChat: (payload) =>
+    req('/agent/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  sendAgentFeedback: (payload) =>
+    req('/agent/feedback', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   analyzeSmartNote: (arg1, raw_content, username) => {

@@ -21,8 +21,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { api } from '../api'
-import { avatarColor, fmtVnd, getInitials, SectionCard, SvgDonut, T } from '../theme'
+import { api } from '../lib/api'
+import { avatarColor, fmtVnd, getInitials, SectionCard, SvgDonut, T } from '../lib/theme'
 
 const KPI_ICONS = {
   recs: Zap,
@@ -58,7 +58,7 @@ export default function AiPerformanceView({ username, showToast }) {
   if (!data) {
     return (
       <div className="py-16 text-center text-xs" style={{ color: T.textMuted }}>
-        Đang tải AI Performance Dashboard...
+        Đang tải Hiệu quả AI...
       </div>
     )
   }
@@ -76,40 +76,35 @@ export default function AiPerformanceView({ username, showToast }) {
   return (
     <div className="space-y-4 fade-up">
       {/* Header Filters */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="text-xs" style={{ color: T.textMuted }}>
-          Theo dõi hiệu quả khuyến nghị NBO/NBA của AI, tỷ lệ RM sử dụng và doanh thu quy đổi thực tế
+      <div className="flex items-center justify-end gap-2 flex-wrap">
+        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border text-xs font-semibold" style={{ borderColor: T.cardBorder }}>
+          <Calendar className="w-3.5 h-3.5" style={{ color: T.primary }} />
+          <select
+            value={dateRange}
+            onChange={(e) => setDateRange(e.target.value)}
+            className="bg-transparent font-bold focus:outline-none cursor-pointer"
+            style={{ color: T.textHeading }}
+          >
+            <option value="7d">01/06/2026 · 07/06/2026 (7 ngày)</option>
+            <option value="30d">Tháng 06/2026 (30 ngày)</option>
+            <option value="90d">Quý II / 2026 (90 ngày)</option>
+          </select>
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border text-xs font-semibold" style={{ borderColor: T.cardBorder }}>
-            <Calendar className="w-3.5 h-3.5" style={{ color: T.primary }} />
-            <select
-              value={dateRange}
-              onChange={(e) => setDateRange(e.target.value)}
-              className="bg-transparent font-bold focus:outline-none cursor-pointer"
-              style={{ color: T.textHeading }}
-            >
-              <option value="7d">01/06/2026 · 07/06/2026 (7 ngày)</option>
-              <option value="30d">Tháng 06/2026 (30 ngày)</option>
-              <option value="90d">Quý II / 2026 (90 ngày)</option>
-            </select>
-          </div>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border text-xs font-semibold" style={{ borderColor: T.cardBorder }}>
-            <Filter className="w-3.5 h-3.5" style={{ color: T.textMuted }} />
-            <select
-              value={branchId}
-              onChange={(e) => setBranchId(e.target.value)}
-              className="bg-transparent font-semibold focus:outline-none cursor-pointer"
-              style={{ color: T.textHeading }}
-            >
-              <option value="ALL">Tất cả chi nhánh</option>
-              {(data.branches || []).map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.id} · {b.name}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border text-xs font-semibold" style={{ borderColor: T.cardBorder }}>
+          <Filter className="w-3.5 h-3.5" style={{ color: T.textMuted }} />
+          <select
+            value={branchId}
+            onChange={(e) => setBranchId(e.target.value)}
+            className="bg-transparent font-semibold focus:outline-none cursor-pointer"
+            style={{ color: T.textHeading }}
+          >
+            <option value="ALL">Tất cả chi nhánh</option>
+            {(data.branches || []).map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.id} · {b.name}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -176,8 +171,7 @@ export default function AiPerformanceView({ username, showToast }) {
         {/* Recommendation Funnel (5 cols) */}
         <SectionCard
           className="lg:col-span-5"
-          title="Recommendation Funnel"
-          subtitle="Phễu chuyển đổi 6 tầng từ AI sinh gợi ý đến chốt đơn"
+          title="Phễu chuyển đổi đề xuất"
           bodyClassName="px-4 pb-4 pt-1"
         >
           <div className="space-y-2.5">
@@ -226,8 +220,7 @@ export default function AiPerformanceView({ username, showToast }) {
         {/* Conversion Rate Trend (4 cols) */}
         <SectionCard
           className="lg:col-span-4"
-          title="Conversion Rate Trend"
-          subtitle="Biến động tỷ lệ chuyển đổi (%)"
+          title="Xu hướng tỷ lệ chuyển đổi"
           bodyClassName="px-4 pb-4 pt-1"
         >
           <div className="h-[248px]">
@@ -239,11 +232,11 @@ export default function AiPerformanceView({ username, showToast }) {
                     <stop offset="100%" stopColor={T.primary} stopOpacity={0.02} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#efe8dc" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2eaf4" vertical={false} />
                 <XAxis dataKey="label" tick={{ fontSize: 11, fill: T.textMuted }} axisLine={{ stroke: T.cardBorder }} tickLine={false} />
                 <YAxis unit="%" tick={{ fontSize: 11, fill: T.textMuted }} axisLine={false} tickLine={false} />
                 <Tooltip
-                  formatter={(v) => [`${v}%`, 'Conversion Rate']}
+                  formatter={(v) => [`${v}%`, 'Tỷ lệ chuyển đổi']}
                   contentStyle={{ borderRadius: 12, border: `1px solid ${T.cardBorder}`, fontSize: 12 }}
                 />
                 <Area
@@ -262,8 +255,7 @@ export default function AiPerformanceView({ username, showToast }) {
         {/* Key Insights (3 cols) */}
         <SectionCard
           className="lg:col-span-3"
-          title="Key Insights"
-          subtitle="Nhận định tự động"
+          title="Nhận định nổi bật"
           bodyClassName="px-4 pb-4 pt-1 space-y-3"
         >
           {(data.key_insights || []).map((ins, i) => {
@@ -296,19 +288,18 @@ export default function AiPerformanceView({ username, showToast }) {
         {/* Top Performing Recommendations (5 cols) */}
         <SectionCard
           className="lg:col-span-5"
-          title="Top Performing Recommendations"
-          subtitle="Hiệu quả chuyển đổi & doanh thu theo sản phẩm AI đề xuất"
+          title="Sản phẩm đề xuất hiệu quả"
           bodyClassName="px-4 pb-4 pt-1"
         >
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left border-collapse">
               <thead>
                 <tr style={{ borderBottom: `1px solid ${T.cardBorder}`, backgroundColor: T.deepWarmBg }}>
-                  <th className="py-2 px-2 lbl">Recommendation</th>
-                  <th className="py-2 px-2 lbl text-right">Recs</th>
-                  <th className="py-2 px-2 lbl text-right">Conv %</th>
-                  <th className="py-2 px-2 lbl text-right">Conv.</th>
-                  <th className="py-2 px-2 lbl text-right">Revenue</th>
+                  <th className="py-2 px-2 lbl">Sản phẩm</th>
+                  <th className="py-2 px-2 lbl text-right">Đề xuất</th>
+                  <th className="py-2 px-2 lbl text-right">Tỷ lệ</th>
+                  <th className="py-2 px-2 lbl text-right">Chốt</th>
+                  <th className="py-2 px-2 lbl text-right">Doanh thu</th>
                 </tr>
               </thead>
               <tbody>
@@ -349,8 +340,7 @@ export default function AiPerformanceView({ username, showToast }) {
         {/* Top RM Performance (4 cols) */}
         <SectionCard
           className="lg:col-span-4"
-          title="Top RM Performance"
-          subtitle="Xếp hạng RM theo tỷ lệ chuyển đổi từ gợi ý AI"
+          title="Hiệu quả RM tiêu biểu"
           bodyClassName="px-4 pb-4 pt-1"
         >
           <div className="overflow-x-auto">
@@ -358,10 +348,10 @@ export default function AiPerformanceView({ username, showToast }) {
               <thead>
                 <tr style={{ borderBottom: `1px solid ${T.cardBorder}`, backgroundColor: T.deepWarmBg }}>
                   <th className="py-2 px-2 lbl">#</th>
-                  <th className="py-2 px-2 lbl">RM Name</th>
-                  <th className="py-2 px-2 lbl text-right">Recs</th>
-                  <th className="py-2 px-2 lbl text-right">Conv. Rate</th>
-                  <th className="py-2 px-2 lbl text-right">Conv.</th>
+                  <th className="py-2 px-2 lbl">Chuyên viên RM</th>
+                  <th className="py-2 px-2 lbl text-right">Đề xuất</th>
+                  <th className="py-2 px-2 lbl text-right">Tỷ lệ</th>
+                  <th className="py-2 px-2 lbl text-right">Chốt</th>
                 </tr>
               </thead>
               <tbody>
@@ -412,7 +402,7 @@ export default function AiPerformanceView({ username, showToast }) {
         {/* Revenue by Product (AI) (3 cols) */}
         <SectionCard
           className="lg:col-span-3"
-          title="Revenue by Product (AI)"
+          title="Doanh thu AI theo sản phẩm"
           bodyClassName="px-4 pb-4 pt-1 flex flex-col items-center"
         >
           <SvgDonut

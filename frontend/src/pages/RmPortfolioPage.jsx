@@ -19,10 +19,10 @@ import {
   Wallet,
   Zap,
 } from 'lucide-react'
-import { api } from '../api'
-import { avatarColor, fmtVnd, getInitials, SectionCard, SegmentPill, T } from '../theme'
-import RmCopilotPanel from './RmCopilotPanel'
-import SmartNoteWorkspace from './SmartNoteWorkspace'
+import { api } from '../lib/api'
+import { avatarColor, fmtVnd, getInitials, SectionCard, SegmentPill, T } from '../lib/theme'
+import RmCopilotPanel from '../components/RmCopilotPanel'
+import SmartNoteWorkspace from './SmartNotePage'
 
 export default function RmPortfolioView({
   username,
@@ -97,7 +97,7 @@ export default function RmPortfolioView({
   if (!data) {
     return (
       <div className="py-16 text-center text-xs" style={{ color: T.textMuted }}>
-        Đang tải RM Portfolio...
+        Đang tải Danh mục RM...
       </div>
     )
   }
@@ -114,8 +114,8 @@ export default function RmPortfolioView({
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2.5">
           {[
-            { key: 'portfolio', label: 'Portfolio', sub: 'All Customers' },
-            { key: 'today', label: 'Today', sub: 'My Day' },
+            { key: 'portfolio', label: 'Danh mục', sub: 'Tất cả KH' },
+            { key: 'today', label: 'Hôm nay', sub: 'Việc cần làm' },
           ].map((t) => {
             const active = subTab === t.key
             return (
@@ -151,7 +151,7 @@ export default function RmPortfolioView({
           <button
             type="button"
             onClick={loadPortfolio}
-            className="p-2 rounded-lg bg-white border hover:bg-[#faf7f1] cursor-pointer"
+            className="p-2 rounded-lg bg-white border hover:bg-[#f5f8fd] cursor-pointer"
             style={{ borderColor: T.cardBorder, color: T.textSecondary }}
             title="Làm mới"
           >
@@ -166,11 +166,10 @@ export default function RmPortfolioView({
           {/* 1. Sản phẩm chỉ tiêu (KPI) — 6 Progress Cards */}
           <SectionCard
             title="Sản phẩm chỉ tiêu (KPI)"
-            subtitle="Tiến độ tháng 06/2026 so với kế hoạch"
             action={
               <span
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold"
-                style={{ backgroundColor: T.warningBg, color: T.primaryDark }}
+                style={{ backgroundColor: T.primaryLight, color: T.primary }}
               >
                 <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: T.primary }} />
                 Đang theo dõi
@@ -211,7 +210,6 @@ export default function RmPortfolioView({
           {/* 2. Cơ hội kinh doanh — 7 Cards */}
           <SectionCard
             title="Cơ hội kinh doanh"
-            subtitle="Phân bổ theo nhóm sản phẩm — bấm vào từng nhóm để lọc AI Opportunity Queue"
             action={
               <span
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold"
@@ -253,8 +251,8 @@ export default function RmPortfolioView({
             </div>
           </SectionCard>
 
-          {/* 3. AI Opportunity Queue (TOP PRIORITY) */}
-          <div className="rounded-2xl border overflow-hidden" style={{ backgroundColor: '#fffaf0', borderColor: T.cardBorder }}>
+          {/* 3. AI Opportunity Queue */}
+          <div className="rounded-2xl border overflow-hidden" style={{ backgroundColor: '#f5f8fd', borderColor: T.cardBorder }}>
             <div className="p-4 flex items-center justify-between gap-3 flex-wrap" style={{ borderBottom: `1px solid ${T.divider}` }}>
               <div className="flex items-center gap-2.5">
                 <span
@@ -266,17 +264,14 @@ export default function RmPortfolioView({
                 <div>
                   <div className="flex items-center gap-2">
                     <h3 className="text-[15.5px] font-extrabold" style={{ color: T.textHeading }}>
-                      AI Opportunity Queue
+                      Danh sách cơ hội AI
                     </h3>
                     <span
                       className="text-[10px] font-extrabold px-2 py-0.5 rounded-full text-white"
-                      style={{ backgroundColor: T.primary }}
+                      style={{ backgroundColor: T.accent }}
                     >
-                      TOP PRIORITY
+                      ƯU TIÊN CAO
                     </span>
-                  </div>
-                  <div className="text-xs" style={{ color: T.textMuted }}>
-                    Danh sách khách hàng có điểm xác suất chốt đơn (MLflow) cao nhất giúp đạt KPI
                   </div>
                 </div>
               </div>
@@ -288,9 +283,9 @@ export default function RmPortfolioView({
                   className="text-xs px-3 py-1.5 rounded-xl border bg-white font-semibold"
                   style={{ borderColor: T.cardBorder }}
                 >
-                  <option value="ALL">All Products</option>
+                  <option value="ALL">Tất cả sản phẩm</option>
                   <option value="Thẻ">Thẻ</option>
-                  <option value="Deposit">Deposit</option>
+                  <option value="Deposit">Tiền gửi</option>
                   <option value="CASA">CASA</option>
                 </select>
                 <select
@@ -299,10 +294,10 @@ export default function RmPortfolioView({
                   className="text-xs px-3 py-1.5 rounded-xl border bg-white font-semibold"
                   style={{ borderColor: T.cardBorder }}
                 >
-                  <option value="ALL">All Priority</option>
-                  <option value="High">High</option>
-                  <option value="Medium">Medium</option>
-                  <option value="Low">Low</option>
+                  <option value="ALL">Mọi mức ưu tiên</option>
+                  <option value="High">Cao</option>
+                  <option value="Medium">Trung bình</option>
+                  <option value="Low">Thấp</option>
                 </select>
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 absolute left-2.5 top-2" style={{ color: T.textLight }} />
@@ -310,7 +305,7 @@ export default function RmPortfolioView({
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="Tìm khách hàng..."
-                    className="pl-8 pr-3 py-1.5 text-xs rounded-xl border bg-white focus:outline-none focus:border-[#f2a024]"
+                    className="pl-8 pr-3 py-1.5 text-xs rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
                     style={{ borderColor: T.cardBorder }}
                   />
                 </div>
@@ -321,13 +316,13 @@ export default function RmPortfolioView({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr style={{ borderBottom: `1px solid ${T.cardBorder}`, backgroundColor: T.deepWarmBg }}>
-                    <th className="py-2.5 px-4 lbl">Customer</th>
-                    <th className="py-2.5 px-3 lbl">Tier</th>
-                    <th className="py-2.5 px-3 lbl">Product KPI</th>
-                    <th className="py-2.5 px-3 lbl">Recommendation (NBO)</th>
-                    <th className="py-2.5 px-3 lbl text-center">AI Score</th>
-                    <th className="py-2.5 px-3 lbl">Key Driver</th>
-                    <th className="py-2.5 px-3 lbl">Priority</th>
+                    <th className="py-2.5 px-4 lbl">Khách hàng</th>
+                    <th className="py-2.5 px-3 lbl">Phân khúc</th>
+                    <th className="py-2.5 px-3 lbl">Nhóm SP</th>
+                    <th className="py-2.5 px-3 lbl">Gợi ý (NBO)</th>
+                    <th className="py-2.5 px-3 lbl text-center">Điểm AI</th>
+                    <th className="py-2.5 px-3 lbl">Lý do chính</th>
+                    <th className="py-2.5 px-3 lbl">Ưu tiên</th>
                     <th className="py-2.5 px-4 lbl text-right">Thao tác</th>
                   </tr>
                 </thead>
@@ -335,7 +330,7 @@ export default function RmPortfolioView({
                   {data.opportunity_queue.map((row) => (
                     <tr
                       key={row.cif}
-                      className="hover:bg-[#faf7f1] transition"
+                      className="hover:bg-[#f5f8fd] transition"
                       style={{ borderBottom: `1px solid ${T.divider}` }}
                     >
                       <td className="py-3 px-4">
@@ -427,7 +422,7 @@ export default function RmPortfolioView({
                           <button
                             type="button"
                             onClick={() => onOpenCustomer(row.cif)}
-                            className="p-1.5 rounded-lg border bg-white hover:bg-[#faf7f1] cursor-pointer"
+                            className="p-1.5 rounded-lg border bg-white hover:bg-[#f5f8fd] cursor-pointer"
                             style={{ borderColor: T.cardBorder, color: T.textSecondary }}
                             title="Mở Customer 360"
                           >
@@ -451,7 +446,7 @@ export default function RmPortfolioView({
           <div className="xl:col-span-8 space-y-4">
             {/* 6 Today KPIs */}
             <div className="bg-white rounded-2xl border p-4" style={{ borderColor: T.cardBorder }}>
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                 {data.today.kpis.map((k, idx) => (
                   <div
                     key={k.key}
@@ -481,18 +476,13 @@ export default function RmPortfolioView({
             </div>
 
             {/* AI Suggested Focus (4 cards) */}
-            <div className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: '#fffaf0', borderColor: '#f0b357' }}>
+            <div className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: '#f5f8fd', borderColor: '#c3d6f5' }}>
               <div className="flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="w-1 h-4.5 rounded-xs" style={{ backgroundColor: T.primary }} />
-                    <h3 className="text-[15px] font-extrabold" style={{ color: T.textHeading }}>
-                      AI Suggested Focus
-                    </h3>
-                  </div>
-                  <div className="text-xs font-semibold pl-3 mt-0.5" style={{ color: T.primaryDark }}>
-                    4 gợi ý ưu tiên cho hôm nay
-                  </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-1 h-4.5 rounded-xs" style={{ backgroundColor: T.primary }} />
+                  <h3 className="text-[15px] font-extrabold" style={{ color: T.textHeading }}>
+                    Gợi ý ưu tiên hôm nay
+                  </h3>
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -504,7 +494,7 @@ export default function RmPortfolioView({
                       setWorkFilter(f.filter_type)
                       setWorkPage(1)
                     }}
-                    className="flex items-center gap-3 p-3 rounded-xl bg-white border text-left hover:border-[#f2a024] transition cursor-pointer"
+                    className="flex items-center gap-3 p-3 rounded-xl bg-white border text-left hover:border-[#1e4485] transition cursor-pointer"
                     style={{ borderColor: T.cardBorder }}
                   >
                     <span
@@ -526,7 +516,7 @@ export default function RmPortfolioView({
               <div className="p-4 pb-2.5 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="text-[15px] font-extrabold" style={{ color: T.textHeading }}>
-                    Priority Work Queue
+                    Công việc ưu tiên
                   </span>
                   <span className="px-2 py-0.5 rounded-full text-[11px] font-extrabold text-white" style={{ backgroundColor: T.error }}>
                     {data.today.counts.all}
@@ -540,7 +530,7 @@ export default function RmPortfolioView({
                   { key: 'all', label: 'Tất cả', count: data.today.counts.all },
                   { key: 'service', label: 'Vấn đề DV', count: data.today.counts.service },
                   { key: 'maturity', label: 'Đáo hạn', count: data.today.counts.maturity },
-                  { key: 'followup', label: 'Follow-up 48h', count: data.today.counts.followup },
+                  { key: 'followup', label: 'Sau 48h hạ nhiệt', count: data.today.counts.followup },
                   { key: 'opportunity', label: 'Cơ hội NBO', count: data.today.counts.opportunity },
                   { key: 'alert', label: 'Cảnh báo', count: data.today.counts.alert },
                 ].map((f) => {
@@ -570,12 +560,12 @@ export default function RmPortfolioView({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr style={{ borderBottom: `1px solid ${T.cardBorder}`, backgroundColor: T.deepWarmBg }}>
-                      <th className="py-2.5 px-3.5 lbl">Customer</th>
-                      <th className="py-2.5 px-2.5 lbl">Reason in Today</th>
-                      <th className="py-2.5 px-2.5 lbl">Type</th>
+                      <th className="py-2.5 px-3.5 lbl">Khách hàng</th>
+                      <th className="py-2.5 px-2.5 lbl">Lý do cần xử lý</th>
+                      <th className="py-2.5 px-2.5 lbl">Loại</th>
                       <th className="py-2.5 px-2.5 lbl">NBO / NBA</th>
-                      <th className="py-2.5 px-2.5 lbl">Status</th>
-                      <th className="py-2.5 px-3.5 lbl text-right">Actions</th>
+                      <th className="py-2.5 px-2.5 lbl">Trạng thái</th>
+                      <th className="py-2.5 px-3.5 lbl text-right">Thao tác</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -586,9 +576,9 @@ export default function RmPortfolioView({
                         <tr
                           key={w.item_key}
                           onClick={() => selectTodayCustomer(w.cif)}
-                          className="cursor-pointer transition hover:bg-[#faf7f1]"
+                          className="cursor-pointer transition hover:bg-[#f5f8fd]"
                           style={{
-                            backgroundColor: isSelected ? '#fff7e8' : undefined,
+                            backgroundColor: isSelected ? '#e8effa' : undefined,
                             borderBottom: `1px solid ${T.divider}`,
                             opacity: isDone ? 0.65 : 1,
                           }}
@@ -650,7 +640,7 @@ export default function RmPortfolioView({
                                   e.stopPropagation()
                                   selectTodayCustomer(w.cif, 'ai')
                                 }}
-                                className="p-1.5 rounded-lg border bg-white hover:bg-[#fbeccd] cursor-pointer"
+                                className="p-1.5 rounded-lg border bg-white hover:bg-[#e8effa] cursor-pointer"
                                 style={{ borderColor: T.cardBorder, color: T.primaryDark }}
                                 title="Hỏi RM Copilot"
                               >
@@ -662,7 +652,7 @@ export default function RmPortfolioView({
                                   e.stopPropagation()
                                   onOpenCustomer(w.cif)
                                 }}
-                                className="p-1.5 rounded-lg border bg-white hover:bg-[#faf7f1] cursor-pointer"
+                                className="p-1.5 rounded-lg border bg-white hover:bg-[#f5f8fd] cursor-pointer"
                                 style={{ borderColor: T.cardBorder, color: T.textSecondary }}
                                 title="Xem Customer 360"
                               >
@@ -747,10 +737,10 @@ export default function RmPortfolioView({
                 compact
                 onOpenLeadModal={onOpenLeadModal}
                 onOpenPdfPage={onOpenPdfPage}
-                heightClass="h-[calc(100vh-205px)]"
+                heightClass="h-[520px] lg:h-[calc(100vh-205px)]"
               />
             ) : (
-              <div className="h-[calc(100vh-205px)]">
+              <div className="h-[520px] lg:h-[calc(100vh-205px)]">
                 <SmartNoteWorkspace
                   username={username}
                   customers={customers}
