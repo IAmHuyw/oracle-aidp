@@ -1,43 +1,85 @@
-import React from 'react'
+import React, { createContext, useContext, useEffect, useState } from 'react'
 
-/* ================= DESIGN TOKENS (VietABank Official Navy #1e4485 & Crimson Red #ec2227) ================= */
+/* ================= THEME CONTEXT (Light / Dark persistence) ================= */
+const THEME_STORAGE_KEY = 'vab_theme_mode'
+
+const ThemeContext = createContext({
+  theme: 'light',
+  isDark: false,
+  toggleTheme: () => {},
+  setTheme: () => {},
+})
+
+export function ThemeProvider({ children }) {
+  const [theme, setThemeState] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY)
+      return saved === 'dark' ? 'dark' : 'light'
+    } catch {
+      return 'light'
+    }
+  })
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.classList.toggle('dark', theme === 'dark')
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme)
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme])
+
+  const setTheme = (next) => setThemeState(next === 'dark' ? 'dark' : 'light')
+  const toggleTheme = () => setThemeState((t) => (t === 'dark' ? 'light' : 'dark'))
+
+  return (
+    <ThemeContext.Provider value={{ theme, isDark: theme === 'dark', toggleTheme, setTheme }}>
+      {children}
+    </ThemeContext.Provider>
+  )
+}
+
+export const useTheme = () => useContext(ThemeContext)
+
+/* ================= DESIGN TOKENS (CSS Variable-backed for seamless Light / Dark mode) ================= */
 export const T = {
-  primary: '#1e4485',
-  primaryDark: '#153366',
-  primaryLight: '#e8effa',
-  accent: '#ec2227',
-  accentDark: '#c4191e',
-  accentBg: '#fdecec',
-  sidebarBg: '#0e2248',
-  sidebarBorder: 'rgba(255,255,255,0.10)',
-  pageBg: '#f3f6fb',
-  cardBg: '#ffffff',
-  cardBorder: '#dce4f0',
-  cardHover: '#f5f8fd',
-  divider: '#e8eef6',
-  warmBg: '#f6f9fd',
-  deepWarmBg: '#eef3fa',
-  textHeading: '#0f1f3d',
-  textBody: '#25354f',
-  textSecondary: '#4b5f7c',
-  textMuted: '#6c7f9c',
-  textLight: '#94a3b8',
-  success: '#0f9d68',
-  successDark: '#0b744d',
-  successBg: '#e3f6ee',
-  error: '#ec2227',
-  errorDark: '#b91c1c',
-  errorBg: '#fdecec',
-  warning: '#b45309',
-  warningBg: '#fef3c7',
-  blue: '#1e4485',
-  blueBg: '#e8effa',
-  purple: '#6d48c7',
-  purpleBg: '#efeafc',
-  teal: '#0d9488',
-  tealBg: '#dff5f2',
-  gold: '#b45309',
-  goldBg: '#fef3c7',
+  primary: 'var(--vab-primary)',
+  primaryDark: 'var(--vab-primary-dark)',
+  primaryLight: 'var(--vab-primary-light)',
+  accent: 'var(--vab-accent)',
+  accentDark: 'var(--vab-accent-dark)',
+  accentBg: 'var(--vab-accent-bg)',
+  sidebarBg: 'var(--vab-sidebar-bg)',
+  sidebarBorder: 'var(--vab-sidebar-border)',
+  pageBg: 'var(--vab-page-bg)',
+  cardBg: 'var(--vab-card-bg)',
+  cardBorder: 'var(--vab-card-border)',
+  cardHover: 'var(--vab-card-hover)',
+  divider: 'var(--vab-divider)',
+  warmBg: 'var(--vab-warm-bg)',
+  deepWarmBg: 'var(--vab-deep-warm-bg)',
+  textHeading: 'var(--vab-text-heading)',
+  textBody: 'var(--vab-text-body)',
+  textSecondary: 'var(--vab-text-secondary)',
+  textMuted: 'var(--vab-text-muted)',
+  textLight: 'var(--vab-text-light)',
+  success: 'var(--vab-success)',
+  successDark: 'var(--vab-success-dark)',
+  successBg: 'var(--vab-success-bg)',
+  error: 'var(--vab-error)',
+  errorDark: 'var(--vab-error-dark)',
+  errorBg: 'var(--vab-error-bg)',
+  warning: 'var(--vab-warning)',
+  warningBg: 'var(--vab-warning-bg)',
+  blue: 'var(--vab-blue)',
+  blueBg: 'var(--vab-blue-bg)',
+  purple: 'var(--vab-purple)',
+  purpleBg: 'var(--vab-purple-bg)',
+  teal: 'var(--vab-teal)',
+  tealBg: 'var(--vab-teal-bg)',
+  gold: 'var(--vab-gold)',
+  goldBg: 'var(--vab-gold-bg)',
 }
 
 export const PALETTE = ['#1e4485', '#ec2227', '#0f9d68', '#0284c7', '#6d48c7', '#d97706']
@@ -174,6 +216,7 @@ export function SectionCard({ title, subtitle, action, accent = true, children, 
 }
 
 export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = 'success', topColor, iconBg, iconColor, icon: Icon, urgent = false, onClick }) {
+  const { isDark } = useTheme()
   const isNeg = String(delta || '').trim().startsWith('-')
   const tones = {
     success: { bg: T.successBg, fg: T.successDark },
@@ -183,6 +226,8 @@ export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = '
     blue: { bg: T.blueBg, fg: T.blue },
   }
   const tone = tones[pillTone] || tones.success
+  const resolvedIconBg = isDark ? 'rgba(148, 163, 184, 0.14)' : iconBg
+  const resolvedIconColor = isDark && (iconColor === '#1e4485' || iconColor === '#0e2248') ? '#60a5fa' : iconColor
   return (
     <div
       onClick={onClick}
@@ -199,7 +244,7 @@ export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = '
         {Icon && (
           <span
             className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-            style={{ backgroundColor: iconBg, color: iconColor }}
+            style={{ backgroundColor: resolvedIconBg, color: resolvedIconColor }}
           >
             <Icon className="w-3.5 h-3.5" />
           </span>

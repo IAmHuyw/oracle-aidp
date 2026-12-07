@@ -80,7 +80,7 @@ export default function RmCopilotPanel({
       {/* Quick Prompts */}
       <div
         className="px-3.5 py-2 flex flex-wrap gap-1.5 shrink-0"
-        style={{ backgroundColor: '#ffffff', borderBottom: `1px solid ${T.divider}` }}
+        style={{ backgroundColor: T.cardBg, borderBottom: `1px solid ${T.divider}` }}
       >
         {[
           { label: 'Gọi bán được không?', q: 'Hôm nay tôi gọi bán sản phẩm cho khách này được không?' },

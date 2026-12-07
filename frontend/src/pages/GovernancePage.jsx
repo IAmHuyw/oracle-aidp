@@ -225,7 +225,7 @@ export default function GovernanceView({
                   onOpenPdfPage(art.page || 1)
                 }}
                 className="text-[11px] font-semibold px-2 py-0.5 rounded-md border shrink-0 transition hover:bg-[#e8effa] cursor-pointer"
-                style={{ backgroundColor: '#ffffff', borderColor: T.cardBorder, color: T.primaryDark }}
+                style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.primaryDark }}
               >
                 Trang {art.page}
               </button>

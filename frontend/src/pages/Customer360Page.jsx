@@ -34,6 +34,7 @@ import {
   YAxis,
 } from 'recharts'
 import { api } from '../lib/api'
+import VabSelect from '../components/VabSelect'
 import {
   AiMatchRing,
   avatarColor,
@@ -95,22 +96,28 @@ export default function Customer360View({
       {/* Customer Selector & Ask AI Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <select
+          <VabSelect
             value={String(selectedCif || '')}
-            onChange={(e) => onSelectCif(e.target.value)}
-            className="text-xs font-semibold px-3 py-1.5 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485] max-w-[320px] truncate cursor-pointer"
-            style={{ borderColor: T.cardBorder, color: T.textHeading }}
-          >
-            {visibleCustomers.length > 0 ? (
-              visibleCustomers.slice(0, 50).map((c) => (
-                <option key={c.cif} value={String(c.cif)}>
-                  CIF {c.cif} · {c.full_name} ({c.segment})
-                </option>
-              ))
-            ) : (
-              <option value={String(selectedCif || '')}>CIF {selectedCif}</option>
-            )}
-          </select>
+            onChange={onSelectCif}
+            searchable
+            searchPlaceholder="Tìm theo tên, mã CIF, phân khúc..."
+            icon={User}
+            menuMinWidth={320}
+            menuMaxWidth={380}
+            className="w-[290px] sm:w-[330px]"
+            options={
+              visibleCustomers.length > 0
+                ? visibleCustomers.slice(0, 100).map((c) => ({
+                    value: String(c.cif),
+                    label: c.full_name,
+                    displayLabel: `CIF ${c.cif} · ${c.full_name}`,
+                    sublabel: `CIF ${c.cif} · ${c.branch_id}${c.rm_name ? ` · ${c.rm_name}` : ''}`,
+                    badge: c.segment,
+                    searchText: `${c.cif} ${c.full_name} ${c.segment} ${c.branch_id}`,
+                  }))
+                : [{ value: String(selectedCif || ''), label: `CIF ${selectedCif}` }]
+            }
+          />
         </div>
 
         {customerDetail?.profile && onAskAiForCustomer && (
@@ -224,7 +231,7 @@ export default function Customer360View({
                       { label: 'Trạng thái AML', value: 'An toàn', ok: true },
                       { label: 'Xếp hạng TD', value: `Hạng ${p.credit_rating}`, ok: true },
                     ].map((b) => (
-                      <div key={b.label} className="px-2.5 py-1.5 rounded-xl border bg-[#f8fbff]" style={{ borderColor: '#d4e3f3' }}>
+                      <div key={b.label} className="px-2.5 py-1.5 rounded-xl border" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
                         <div className="text-[9.5px] font-bold uppercase tracking-wider" style={{ color: T.textMuted }}>
                           {b.label}
                         </div>
@@ -271,8 +278,8 @@ export default function Customer360View({
                       onClick={() => setC360Tab(t.key)}
                       className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-[13px] font-bold border transition cursor-pointer"
                       style={{
-                        backgroundColor: active ? T.textHeading : '#ffffff',
-                        borderColor: active ? T.textHeading : T.cardBorder,
+                        backgroundColor: active ? T.primary : T.cardBg,
+                        borderColor: active ? T.primary : T.cardBorder,
                         color: active ? '#ffffff' : T.textHeading,
                       }}
                     >
@@ -902,19 +909,20 @@ export default function Customer360View({
                   title={`Lịch sử tương tác (${filteredTimeline.length})`}
                   action={
                     <div className="flex items-center gap-2">
-                      <select
+                      <VabSelect
                         value={timelineType}
-                        onChange={(e) => setTimelineType(e.target.value)}
-                        className="text-xs px-3 py-1.5 rounded-xl border bg-white font-semibold"
-                        style={{ borderColor: T.cardBorder }}
-                      >
-                        <option value="all">Tất cả loại sự kiện</option>
-                        <option value="Sự cố / CSKH">Sự cố / CSKH</option>
-                        <option value="Smart Note AI">Smart Note AI</option>
-                        <option value="Tương tác RM">Tương tác RM</option>
-                        <option value="Đề xuất NBO">Đề xuất NBO</option>
-                        <option value="Lead CRM">Lead CRM</option>
-                      </select>
+                        onChange={setTimelineType}
+                        align="right"
+                        menuMinWidth={200}
+                        options={[
+                          { value: 'all', label: 'Tất cả loại sự kiện' },
+                          { value: 'Sự cố / CSKH', label: 'Sự cố / CSKH' },
+                          { value: 'Smart Note AI', label: 'Smart Note AI' },
+                          { value: 'Tương tác RM', label: 'Tương tác RM' },
+                          { value: 'Đề xuất NBO', label: 'Đề xuất NBO' },
+                          { value: 'Lead CRM', label: 'Lead CRM' },
+                        ]}
+                      />
                       <button
                         type="button"
                         onClick={() => onRefreshCustomer?.()}

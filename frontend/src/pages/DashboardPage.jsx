@@ -21,6 +21,7 @@ import {
   YAxis,
 } from 'recharts'
 import { api } from '../lib/api'
+import VabSelect from '../components/VabSelect'
 import {
   avatarColor,
   getInitials,
@@ -63,25 +64,25 @@ export default function ExecutiveDashboardView({
     <div className="space-y-4 fade-up">
       {/* Header Control Bar: Date Picker + Export Report */}
       <div className="flex items-center justify-end gap-2.5 flex-wrap">
-        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white border text-xs font-semibold" style={{ borderColor: T.cardBorder }}>
-          <Calendar className="w-3.5 h-3.5" style={{ color: T.primary }} />
-          <select
-            value={period}
-            onChange={(e) => onChangePeriod(e.target.value)}
-            className="bg-transparent font-bold focus:outline-none cursor-pointer"
-            style={{ color: T.textHeading }}
-          >
-            <option value="06/2026">Tháng 06/2026</option>
-            <option value="05/2026">Tháng 05/2026</option>
-            <option value="04/2026">Tháng 04/2026</option>
-            <option value="Q2/2026">Quý II / 2026</option>
-          </select>
-        </div>
+        <VabSelect
+          value={period}
+          onChange={onChangePeriod}
+          icon={Calendar}
+          size="pill"
+          align="right"
+          menuMinWidth={170}
+          options={[
+            { value: '06/2026', label: 'Tháng 06/2026' },
+            { value: '05/2026', label: 'Tháng 05/2026' },
+            { value: '04/2026', label: 'Tháng 04/2026' },
+            { value: 'Q2/2026', label: 'Quý II / 2026' },
+          ]}
+        />
         <a
           href={api.exportDashboardUrl(username, period)}
           download
           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition hover:opacity-90"
-          style={{ backgroundColor: T.primaryLight, borderColor: '#c3d6f5', color: T.primaryDark }}
+          style={{ backgroundColor: T.primaryLight, borderColor: T.cardBorder, color: T.primaryDark }}
         >
           <Download className="w-3.5 h-3.5" />
           Xuất báo cáo

@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import VabSelect from '../components/VabSelect'
 import { avatarColor, fmtVnd, getInitials, SegmentPill, T } from '../lib/theme'
 
 const DEFAULT_SAMPLE_TEXT =
@@ -266,7 +267,7 @@ export default function SmartNoteWorkspace({
               onClick={toggleVoiceRecording}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer"
               style={{
-                backgroundColor: recording ? T.errorBg : '#ffffff',
+                backgroundColor: recording ? T.errorBg : T.cardBg,
                 borderColor: recording ? T.error : '#f0b357',
                 color: recording ? T.error : T.primaryDark,
               }}
@@ -537,36 +538,26 @@ export default function SmartNoteWorkspace({
               <label className="lbl flex items-center gap-1 mb-1.5">
                 <User className="w-3 h-3" /> Loại tương tác *
               </label>
-              <select
+              <VabSelect
                 value={intType}
-                onChange={(e) => setIntType(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
-                style={{ borderColor: T.cardBorder }}
-              >
-                <option>Gặp mặt</option>
-                <option>Gọi điện</option>
-                <option>Email / Zalo</option>
-                <option>Họp trực tuyến</option>
-                <option>Tiếp nhận khiếu nại</option>
-              </select>
+                onChange={setIntType}
+                className="w-full"
+                menuMinWidth={190}
+                options={['Gặp mặt', 'Gọi điện', 'Email / Zalo', 'Họp trực tuyến', 'Tiếp nhận khiếu nại']}
+              />
             </div>
 
             <div>
               <label className="lbl flex items-center gap-1 mb-1.5">
                 <Phone className="w-3 h-3" /> Kênh tương tác
               </label>
-              <select
+              <VabSelect
                 value={channel}
-                onChange={(e) => setChannel(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
-                style={{ borderColor: T.cardBorder }}
-              >
-                <option>Chi nhánh</option>
-                <option>Outbound Call</option>
-                <option>Zalo / Messaging</option>
-                <option>EzMobile App</option>
-                <option>Hotline 1900 555 590</option>
-              </select>
+                onChange={setChannel}
+                className="w-full"
+                menuMinWidth={190}
+                options={['Chi nhánh', 'Outbound Call', 'Zalo / Messaging', 'EzMobile App', 'Hotline 1900 555 590']}
+              />
             </div>
 
             <div>
@@ -593,7 +584,7 @@ export default function SmartNoteWorkspace({
                 onClick={toggleVoiceRecording}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer disabled:opacity-40"
                 style={{
-                  backgroundColor: recording ? T.errorBg : '#ffffff',
+                  backgroundColor: recording ? T.errorBg : T.cardBg,
                   borderColor: recording ? T.error : '#f0b357',
                   color: recording ? T.error : T.primaryDark,
                 }}
@@ -642,7 +633,7 @@ export default function SmartNoteWorkspace({
         {/* RIGHT COLUMN: AI phân tích (Editable, 6 cols) */}
         <div
           className="lg:col-span-6 rounded-2xl border p-5 space-y-4"
-          style={{ backgroundColor: '#f8fbff', borderColor: T.cardBorder }}
+          style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -792,7 +783,7 @@ export default function SmartNoteWorkspace({
                       key={idx}
                       className="flex items-center gap-2 p-2 rounded-xl border"
                       style={{
-                        backgroundColor: idx % 2 === 0 ? '#fffaf0' : '#ffffff',
+                        backgroundColor: idx % 2 === 0 ? T.warmBg : T.cardBg,
                         borderColor: T.divider,
                       }}
                     >
@@ -841,19 +832,18 @@ export default function SmartNoteWorkspace({
                       className="flex items-center gap-2 p-2 rounded-xl border bg-white"
                       style={{ borderColor: T.divider }}
                     >
-                      <select
+                      <VabSelect
                         value={rp.icon || '⭐'}
-                        onChange={(e) => {
+                        onChange={(val) => {
                           const next = [...recommendedProducts]
-                          next[idx] = { ...next[idx], icon: e.target.value }
+                          next[idx] = { ...next[idx], icon: val }
                           setRecommendedProducts(next)
                         }}
-                        className="w-10 h-7 rounded-lg text-center bg-[#e8effa] text-sm cursor-pointer"
-                      >
-                        {ICON_OPTIONS.map((ic) => (
-                          <option key={ic} value={ic}>{ic}</option>
-                        ))}
-                      </select>
+                        size="sm"
+                        menuMinWidth={80}
+                        className="w-14 shrink-0"
+                        options={ICON_OPTIONS}
+                      />
                       <input
                         value={rp.title || ''}
                         onChange={(e) => {

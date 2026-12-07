@@ -1406,8 +1406,9 @@ class DataService:
         rm_accepted = min(generated, max(int(round((sum(1 for o in offers if str(o["response_status"]).upper() != "IGNORED") + len(leads) * 2) * dr_mult)), int(generated * 0.68)))
         contacted = int(round(rm_accepted * 0.74))
         interested = min(contacted, max(int(round((sum(1 for o in offers if str(o["response_status"]).upper() in ("ACCEPTED", "CONVERTED", "INTERESTED")) + len(leads) * 2) * dr_mult)), int(round(contacted * 0.66))))
-        submitted = int(round(interested * 0.58))
-        converted = min(submitted, max(int(round((sum(1 for o in offers if str(o["response_status"]).upper() in ("ACCEPTED", "CONVERTED")) + len(leads)) * dr_mult)), int(round(submitted * 0.56))))
+        submitted = max(1, min(interested - 1, int(round(interested * 0.74))))
+        raw_conv = int(round((sum(1 for o in offers if str(o["response_status"]).upper() in ("ACCEPTED", "CONVERTED")) + len(leads)) * dr_mult))
+        converted = max(1, min(int(round(submitted * 0.78)), max(raw_conv, int(round(submitted * 0.65)))))
 
         rm_acc_rate = round(rm_accepted / max(generated, 1) * 100, 1)
         cust_int_rate = round(interested / max(generated, 1) * 100, 1)

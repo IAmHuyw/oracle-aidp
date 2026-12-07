@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import VabSelect from '../components/VabSelect'
 import { T } from '../lib/theme'
 
 /**
@@ -317,18 +318,13 @@ function InlineLeadActionCard({ card, username, onLeadCreated, onGoToLeads, show
           <label className="block text-[11px] font-bold mb-1" style={{ color: T.textSecondary }}>
             * Sản phẩm quan tâm
           </label>
-          <select
+          <VabSelect
             value={productCode}
-            onChange={(e) => setProductCode(e.target.value)}
-            className="w-full text-xs bg-white border rounded-lg px-3 py-2 font-medium focus:outline-none focus:border-[#1e4485]"
-            style={{ borderColor: T.cardBorder, color: T.textHeading }}
-          >
-            {products.map((p) => (
-              <option key={p.code} value={p.code}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+            onChange={setProductCode}
+            className="w-full"
+            menuMinWidth={260}
+            options={products.map((p) => ({ value: p.code, label: p.name }))}
+          />
           <div className="text-[10.5px] mt-1" style={{ color: T.textMuted }}>
             AI gợi ý từ ngữ cảnh: <strong>{card.suggested_product_name}</strong>
           </div>
@@ -564,7 +560,7 @@ export default function AiAgentWorkspace({
                   <span
                     className="text-[10px] px-1.5 py-0.5 rounded-md font-bold"
                     style={{
-                      backgroundColor: active ? T.accent : '#ffffff',
+                      backgroundColor: active ? T.accent : T.cardBg,
                       color: active ? '#ffffff' : T.textMuted,
                     }}
                   >
@@ -687,14 +683,14 @@ export default function AiAgentWorkspace({
                     onClick={() => toggleTool(tb.id)}
                     className="inline-flex items-center gap-2 text-[11.5px] font-semibold px-2.5 py-1.5 rounded-xl border transition cursor-pointer"
                     style={{
-                      backgroundColor: isOn ? '#f0f5fd' : '#f8fafc',
-                      borderColor: isOn ? '#9cb7e4' : T.cardBorder,
+                      backgroundColor: isOn ? T.primaryLight : T.warmBg,
+                      borderColor: isOn ? T.primary : T.cardBorder,
                       color: isOn ? T.textHeading : T.textLight,
                     }}
                   >
                     <span
                       className="relative inline-flex items-center w-7 h-4 rounded-full transition-colors shrink-0"
-                      style={{ backgroundColor: isOn ? T.primary : '#cbd5e1' }}
+                      style={{ backgroundColor: isOn ? T.primary : T.textLight }}
                     >
                       <span
                         className="inline-block w-3 h-3 rounded-full bg-white shadow-xs transform transition-transform"
@@ -824,8 +820,8 @@ export default function AiAgentWorkspace({
                       onClick={() => m.trace && setSelectedTraceIdx(idx)}
                       className="w-full rounded-2xl border p-4 space-y-2.5 transition cursor-pointer"
                       style={{
-                        backgroundColor: selectedTraceIdx === idx ? '#f8fbff' : T.warmBg,
-                        borderColor: selectedTraceIdx === idx ? '#1e4485' : T.cardBorder,
+                        backgroundColor: selectedTraceIdx === idx ? T.cardBg : T.warmBg,
+                        borderColor: selectedTraceIdx === idx ? T.primary : T.cardBorder,
                       }}
                     >
                       {/* Collapsible Execution Steps Chip */}
@@ -937,7 +933,7 @@ export default function AiAgentWorkspace({
                             onClick={() => handleFeedback(m, 1)}
                             className="p-1 rounded-md border transition cursor-pointer"
                             style={{
-                              backgroundColor: feedbackMap[m.id] === 1 ? T.successBg : '#ffffff',
+                              backgroundColor: feedbackMap[m.id] === 1 ? T.successBg : T.cardBg,
                               borderColor: feedbackMap[m.id] === 1 ? T.success : T.cardBorder,
                               color: feedbackMap[m.id] === 1 ? T.successDark : T.textMuted,
                             }}
@@ -950,7 +946,7 @@ export default function AiAgentWorkspace({
                             onClick={() => handleFeedback(m, -1)}
                             className="p-1 rounded-md border transition cursor-pointer"
                             style={{
-                              backgroundColor: feedbackMap[m.id] === -1 ? T.errorBg : '#ffffff',
+                              backgroundColor: feedbackMap[m.id] === -1 ? T.errorBg : T.cardBg,
                               borderColor: feedbackMap[m.id] === -1 ? T.error : T.cardBorder,
                               color: feedbackMap[m.id] === -1 ? T.errorDark : T.textMuted,
                             }}
@@ -969,7 +965,7 @@ export default function AiAgentWorkspace({
             {loading && (
               <div
                 className="rounded-2xl border p-3.5 space-y-2 max-w-md"
-                style={{ backgroundColor: '#f7fafe', borderColor: '#b8cce8' }}
+                style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}
               >
                 <div className="flex items-center gap-2 text-xs font-extrabold" style={{ color: T.primaryDark }}>
                   <Sparkles className="w-3.5 h-3.5 animate-spin" />
@@ -1078,7 +1074,7 @@ export default function AiAgentWorkspace({
                     className="rounded-xl border p-3 space-y-2 bg-white"
                     style={{
                       borderColor: ev.blocked ? '#efc2b7' : T.cardBorder,
-                      backgroundColor: ev.blocked ? '#fff8f6' : '#ffffff',
+                      backgroundColor: ev.blocked ? T.errorBg : T.cardBg,
                     }}
                   >
                     {ev.type === 'llm_decision' && (
