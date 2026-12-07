@@ -20,7 +20,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { api } from '../api'
+import { api } from '../lib/api'
 import {
   avatarColor,
   getInitials,
@@ -30,7 +30,7 @@ import {
   shortNboLabel,
   SvgDonut,
   T,
-} from '../theme'
+} from '../lib/theme'
 
 const KPI_ICONS = {
   aum: Wallet,
@@ -61,36 +61,31 @@ export default function ExecutiveDashboardView({
 
   return (
     <div className="space-y-4 fade-up">
-      {/* Header Control Bar: Date Picker + Export Report (Template xN) */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="text-xs" style={{ color: T.textMuted }}>
-          Tổng quan điều hành toàn hàng · Dữ liệu đồng bộ từ Oracle AIDP Medallion Gold
-        </div>
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white border text-xs font-semibold" style={{ borderColor: T.cardBorder }}>
-            <Calendar className="w-3.5 h-3.5" style={{ color: T.primary }} />
-            <select
-              value={period}
-              onChange={(e) => onChangePeriod(e.target.value)}
-              className="bg-transparent font-bold focus:outline-none cursor-pointer"
-              style={{ color: T.textHeading }}
-            >
-              <option value="06/2026">Tháng 06/2026</option>
-              <option value="05/2026">Tháng 05/2026</option>
-              <option value="04/2026">Tháng 04/2026</option>
-              <option value="Q2/2026">Quý II / 2026</option>
-            </select>
-          </div>
-          <a
-            href={api.exportDashboardUrl(username, period)}
-            download
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition hover:opacity-90"
-            style={{ backgroundColor: T.purpleBg, borderColor: '#d6c1f0', color: T.purple }}
+      {/* Header Control Bar: Date Picker + Export Report */}
+      <div className="flex items-center justify-end gap-2.5 flex-wrap">
+        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white border text-xs font-semibold" style={{ borderColor: T.cardBorder }}>
+          <Calendar className="w-3.5 h-3.5" style={{ color: T.primary }} />
+          <select
+            value={period}
+            onChange={(e) => onChangePeriod(e.target.value)}
+            className="bg-transparent font-bold focus:outline-none cursor-pointer"
+            style={{ color: T.textHeading }}
           >
-            <Download className="w-3.5 h-3.5" />
-            Export Report
-          </a>
+            <option value="06/2026">Tháng 06/2026</option>
+            <option value="05/2026">Tháng 05/2026</option>
+            <option value="04/2026">Tháng 04/2026</option>
+            <option value="Q2/2026">Quý II / 2026</option>
+          </select>
         </div>
+        <a
+          href={api.exportDashboardUrl(username, period)}
+          download
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition hover:opacity-90"
+          style={{ backgroundColor: T.primaryLight, borderColor: '#c3d6f5', color: T.primaryDark }}
+        >
+          <Download className="w-3.5 h-3.5" />
+          Xuất báo cáo
+        </a>
       </div>
 
       {/* Row 1: 6 Executive Bank KPI Cards with Delta & CASA Ratio */}
@@ -104,7 +99,7 @@ export default function ExecutiveDashboardView({
               label={k.label}
               value={k.value}
               unit={k.unit}
-              delta={isAlert ? k.delta : `↗ ${k.delta}`}
+              delta={k.delta}
               compare={k.compare}
               pillTone={isAlert ? 'error' : 'success'}
               topColor={k.color}
@@ -129,7 +124,6 @@ export default function ExecutiveDashboardView({
         <SectionCard
           className="lg:col-span-5"
           title="Xu hướng KPI trọng yếu"
-          subtitle="Huy động · CASA · Dư nợ · TOI (tỷ VND)"
           action={
             <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg border" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}>
               6 tháng qua
@@ -170,7 +164,6 @@ export default function ExecutiveDashboardView({
         <SectionCard
           className="lg:col-span-3"
           title="CASA Ratio theo tháng"
-          subtitle="Tỷ lệ tiền gửi không kỳ hạn (%)"
           action={
             <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg border" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}>
               6T
@@ -235,7 +228,7 @@ export default function ExecutiveDashboardView({
             className="mt-2 pt-2.5 text-xs font-bold flex items-center justify-center gap-1 hover:opacity-80 transition cursor-pointer"
             style={{ borderTop: `1px solid ${T.divider}`, color: T.primaryDark }}
           >
-            Xem chi tiết cơ hội (RM Portfolio) <ArrowUpRight className="w-3.5 h-3.5" />
+            Xem chi tiết <ArrowUpRight className="w-3.5 h-3.5" />
           </button>
         </SectionCard>
       </div>
@@ -246,7 +239,6 @@ export default function ExecutiveDashboardView({
         <SectionCard
           className="lg:col-span-4"
           title="Hiệu quả RM"
-          subtitle="Top 5 RM theo tài sản & tỷ lệ chuyển đổi"
           action={
             <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-lg border" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}>
               Top 5 RM
@@ -269,7 +261,7 @@ export default function ExecutiveDashboardView({
                 <tr
                   key={rm.rm_name}
                   onClick={() => onFilterRm?.(rm.rm_name)}
-                  className="cursor-pointer hover:bg-[#faf7f1] transition"
+                  className="cursor-pointer hover:bg-[#f5f8fd] transition"
                   style={{ borderBottom: `1px solid ${T.divider}` }}
                 >
                   <td className="py-2">
@@ -335,7 +327,6 @@ export default function ExecutiveDashboardView({
         <SectionCard
           className="lg:col-span-3"
           title="Phân bố theo khu vực"
-          subtitle="Tài sản AUM theo miền (tỷ VND)"
           bodyClassName="px-4 pb-4 pt-1 flex flex-col justify-between space-y-3"
         >
           <div className="space-y-3">
@@ -392,7 +383,7 @@ export default function ExecutiveDashboardView({
         {/* AI Insights & Alerts LIVE (3 cols) */}
         <SectionCard
           className="lg:col-span-3"
-          title="AI Insights & Alerts"
+          title="Cảnh báo & Gợi ý AI"
           action={
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold" style={{ backgroundColor: T.successBg, color: T.successDark }}>
               <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: T.success }} />

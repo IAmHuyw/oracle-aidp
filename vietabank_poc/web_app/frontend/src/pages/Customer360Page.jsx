@@ -33,7 +33,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { api } from '../api'
+import { api } from '../lib/api'
 import {
   AiMatchRing,
   avatarColor,
@@ -47,9 +47,9 @@ import {
   Sparkline,
   SvgDonut,
   T,
-} from '../theme'
-import RmCopilotPanel from './RmCopilotPanel'
-import SmartNoteWorkspace from './SmartNoteWorkspace'
+} from '../lib/theme'
+import RmCopilotPanel from '../components/RmCopilotPanel'
+import SmartNoteWorkspace from './SmartNotePage'
 
 export default function Customer360View({
   username,
@@ -57,9 +57,11 @@ export default function Customer360View({
   selectedCif,
   customerDetail,
   detailError,
+  visibleCustomers = [],
   onSelectCif,
   onOpenLeadModal,
   onOpenPdfPage,
+  onAskAiForCustomer,
   onRefreshCustomer,
   showToast,
 }) {
@@ -90,32 +92,38 @@ export default function Customer360View({
 
   return (
     <div className="space-y-4 fade-up">
-      {/* Quick Demo Persona Strip */}
+      {/* Customer Selector & Ask AI Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          {[
-            { cif: '200001', label: '200001 · Chặn bán (Điều 11)' },
-            { cif: '200002', label: '200002 · Priority Đáo hạn' },
-            { cif: '200003', label: '200003 · Sau 48h hạ nhiệt' },
-          ].map((item) => {
-            const active = String(selectedCif) === item.cif
-            return (
-              <button
-                key={item.cif}
-                type="button"
-                onClick={() => onSelectCif(item.cif)}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer"
-                style={{
-                  backgroundColor: active ? T.sidebarBg : '#ffffff',
-                  color: active ? '#ffffff' : T.textSecondary,
-                  borderColor: active ? T.sidebarBg : T.cardBorder,
-                }}
-              >
-                {item.label}
-              </button>
-            )
-          })}
+        <div className="flex items-center gap-2 min-w-0">
+          <select
+            value={String(selectedCif || '')}
+            onChange={(e) => onSelectCif(e.target.value)}
+            className="text-xs font-semibold px-3 py-1.5 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485] max-w-[320px] truncate cursor-pointer"
+            style={{ borderColor: T.cardBorder, color: T.textHeading }}
+          >
+            {visibleCustomers.length > 0 ? (
+              visibleCustomers.slice(0, 50).map((c) => (
+                <option key={c.cif} value={String(c.cif)}>
+                  CIF {c.cif} · {c.full_name} ({c.segment})
+                </option>
+              ))
+            ) : (
+              <option value={String(selectedCif || '')}>CIF {selectedCif}</option>
+            )}
+          </select>
         </div>
+
+        {customerDetail?.profile && onAskAiForCustomer && (
+          <button
+            type="button"
+            onClick={() => onAskAiForCustomer(customerDetail.profile)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold text-white shadow-xs hover:opacity-95 transition cursor-pointer"
+            style={{ backgroundColor: T.primary }}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Hỏi AI về hồ sơ này
+          </button>
+        )}
       </div>
 
       {/* 403 RLS Forbidden Alert */}
@@ -144,6 +152,7 @@ export default function Customer360View({
           const p = customerDetail.profile
           const isSuppressed = p.sales_suppressed === 1
           const ps = customerDetail.portfolio_summary || {}
+          const recon = customerDetail.reconciliation || null
           const prof = customerDetail.profitability || {}
           const spending = customerDetail.spending || { categories: [], monthly_trend: [], top_merchants: [] }
           const risk = customerDetail.risk_snapshot || { cic: {}, aml: [], fraud: [] }
@@ -210,10 +219,10 @@ export default function Customer360View({
                   {/* Governance Badges: KYC / Tier / AML / Risk Rating (3 cols) */}
                   <div className="xl:col-span-3 grid grid-cols-2 gap-2">
                     {[
-                      { label: 'KYC', value: 'Verified', ok: true },
-                      { label: 'Xếp hạng', value: p.segment, ok: true },
-                      { label: 'AML Status', value: 'Clear', ok: true },
-                      { label: 'Risk Rating', value: `Hạng ${p.credit_rating}`, ok: true },
+                      { label: 'KYC', value: 'Đã xác thực', ok: true },
+                      { label: 'Phân khúc', value: p.segment, ok: true },
+                      { label: 'Trạng thái AML', value: 'An toàn', ok: true },
+                      { label: 'Xếp hạng TD', value: `Hạng ${p.credit_rating}`, ok: true },
                     ].map((b) => (
                       <div key={b.label} className="px-2.5 py-1.5 rounded-xl border bg-[#f8fbff]" style={{ borderColor: '#d4e3f3' }}>
                         <div className="text-[9.5px] font-bold uppercase tracking-wider" style={{ color: T.textMuted }}>
@@ -245,13 +254,13 @@ export default function Customer360View({
                 </div>
               </div>
 
-              {/* 4 TEMPLATE TABS: Customer Overview | AI Analysis | Smart Note | Customer Timeline */}
+              {/* 4 TEMPLATE TABS */}
               <div className="flex items-center gap-2.5 flex-wrap">
                 {[
-                  { key: 'overview', label: 'Customer Overview', icon: User },
-                  { key: 'ai', label: 'AI Analysis', icon: Sparkles },
+                  { key: 'overview', label: 'Tổng quan', icon: User },
+                  { key: 'ai', label: 'Phân tích AI', icon: Sparkles },
                   { key: 'note', label: 'Smart Note', icon: FileEdit },
-                  { key: 'timeline', label: `Customer Timeline (${timeline.length})`, icon: Clock },
+                  { key: 'timeline', label: `Lịch sử (${timeline.length})`, icon: Clock },
                 ].map((t) => {
                   const Icon = t.icon
                   const active = c360Tab === t.key
@@ -267,7 +276,7 @@ export default function Customer360View({
                         color: active ? '#ffffff' : T.textHeading,
                       }}
                     >
-                      <Icon className="w-4 h-4" style={{ color: T.primary }} />
+                      <Icon className="w-4 h-4" style={{ color: active ? '#93c5fd' : T.primary }} />
                       {t.label}
                     </button>
                   )
@@ -278,11 +287,11 @@ export default function Customer360View({
               {c360Tab === 'overview' && (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                   {/* Portfolio Summary (8 cols) */}
-                  <SectionCard className="lg:col-span-8" title="Portfolio Summary" bodyClassName="px-4 pb-4 pt-1 space-y-3">
+                  <SectionCard className="lg:col-span-8" title="Tổng quan tài sản" bodyClassName="px-4 pb-4 pt-1 space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="p-3.5 rounded-xl border flex items-center justify-between gap-2" style={{ borderColor: T.cardBorder, borderTopWidth: 3, borderTopColor: T.primary }}>
                         <div>
-                          <div className="lbl">TOTAL PORTFOLIO VALUE</div>
+                          <div className="lbl">TỔNG GIÁ TRỊ DANH MỤC</div>
                           <div className="text-[22px] font-extrabold tabular-nums mt-1" style={{ color: T.textHeading }}>
                             {fmtVnd(ps.total_value)}
                           </div>
@@ -319,13 +328,42 @@ export default function Customer360View({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    {/* CRM <-> Core Banking Reconciliation Bar (Oracle AIDP Silver) */}
+                    {recon && (
+                      <div
+                        className="rounded-xl px-3.5 py-2.5 border flex flex-wrap items-center justify-between gap-2 text-xs"
+                        style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: recon.matched ? T.success : T.warning }}
+                          />
+                          <span className="font-bold" style={{ color: T.textHeading }}>
+                            Đối chiếu CRM ↔ Core Banking
+                          </span>
+                          <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full" style={{ backgroundColor: T.successBg, color: T.successDark }}>
+                            {recon.matched ? 'Khớp số liệu' : 'Có chênh lệch'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-4 font-mono text-[11.5px]">
+                          <span style={{ color: T.textSecondary }}>
+                            CRM: <strong style={{ color: T.textHeading }}>{fmtVnd(recon.crm_balance)}</strong>
+                          </span>
+                          <span style={{ color: T.textSecondary }}>
+                            Core: <strong style={{ color: T.textHeading }}>{fmtVnd(recon.core_balance)}</strong>
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
                       {[
-                        { label: 'DEPOSIT', val: fmtVnd(ps.deposit_value), sub: ps.deposit_delta, color: T.success, up: true },
-                        { label: 'LOAN', val: fmtVnd(ps.loan_value), sub: `${ps.loan_count || 0} HĐ vay`, color: T.purple, up: true },
-                        { label: 'CARD OUTST.', val: fmtVnd(ps.card_outstanding), sub: `${ps.card_count || 0} thẻ`, color: T.primaryDark, up: true },
-                        { label: 'INSURANCE', val: fmtVnd(ps.insurance_value), sub: ps.insurance_value > 0 ? 'Đang hiệu lực' : 'Chưa tham gia', color: T.warning, up: ps.insurance_value > 0 },
-                        { label: 'INVESTMENT', val: fmtVnd(ps.investment_value), sub: ps.investment_value > 0 ? 'Quỹ mở' : 'Cơ hội mở mới', color: T.blue, up: ps.investment_value > 0 },
+                        { label: 'TIỀN GỬI', val: fmtVnd(ps.deposit_value), sub: ps.deposit_delta, color: T.success, up: true },
+                        { label: 'CHO VAY', val: fmtVnd(ps.loan_value), sub: `${ps.loan_count || 0} HĐ vay`, color: T.purple, up: true },
+                        { label: 'DƯ NỢ THẺ', val: fmtVnd(ps.card_outstanding), sub: `${ps.card_count || 0} thẻ`, color: T.primaryDark, up: true },
+                        { label: 'BẢO HIỂM', val: fmtVnd(ps.insurance_value), sub: ps.insurance_value > 0 ? 'Đang hiệu lực' : 'Chưa tham gia', color: T.warning, up: ps.insurance_value > 0 },
+                        { label: 'ĐẦU TƯ', val: fmtVnd(ps.investment_value), sub: ps.investment_value > 0 ? 'Quỹ mở' : 'Cơ hội mở mới', color: T.blue, up: ps.investment_value > 0 },
                       ].map((m) => (
                         <div key={m.label} className="p-2.5 rounded-xl border bg-white space-y-1" style={{ borderColor: T.cardBorder, borderTopWidth: 3, borderTopColor: m.color }}>
                           <div className="text-[9.5px] font-bold uppercase tracking-wide truncate" style={{ color: T.textMuted }}>{m.label}</div>
@@ -340,8 +378,8 @@ export default function Customer360View({
                   {/* Customer Profitability TOI / NII / NFI (4 cols) */}
                   <SectionCard
                     className="lg:col-span-4"
-                    title="Customer Profitability"
-                    subtitle={`Đơn vị: ${prof.unit || 'triệu VND'}`}
+                    title="Hiệu quả sinh lời"
+                    action={<span className="text-[11px] font-semibold" style={{ color: T.textMuted }}>{prof.unit || 'triệu VND'}</span>}
                     bodyClassName="px-4 pb-4 pt-1"
                   >
                     <table className="w-full text-xs text-right border-collapse">
@@ -431,7 +469,7 @@ export default function Customer360View({
                                 <tr key={`${pr.code}-${idx}`} style={{ borderBottom: `1px solid ${T.divider}` }}>
                                   <td className="py-2.5 font-bold" style={{ color: T.textHeading }}>
                                     {pr.name}
-                                    <span className="ml-1.5 text-[10px] font-normal px-1.5 py-0.5 rounded bg-[#faf7f1]" style={{ color: T.textMuted }}>
+                                    <span className="ml-1.5 text-[10px] font-normal px-1.5 py-0.5 rounded bg-[#f5f8fd]" style={{ color: T.textMuted }}>
                                       {pr.category_label}
                                     </span>
                                   </td>
@@ -490,9 +528,10 @@ export default function Customer360View({
                   </SectionCard>
 
                   {/* Customer Signals (3 cols) */}
-                  <SectionCard className="lg:col-span-3" title="Customer Signals" bodyClassName="px-4 pb-4 pt-1 space-y-2.5">
+                  <SectionCard className="lg:col-span-3" title="Tín hiệu nổi bật" bodyClassName="px-4 pb-4 pt-1 space-y-2.5">
                     {(customerDetail.signals || []).map((s, idx) => {
                       const col = s.level === 'High' ? { bg: T.errorBg, fg: T.errorDark } : s.level === 'Medium' ? { bg: T.warningBg, fg: T.warning } : { bg: T.successBg, fg: T.successDark }
+                      const lvlVn = s.level === 'High' ? 'Cao' : s.level === 'Medium' ? 'Trung bình' : 'Thấp'
                       return (
                         <div key={idx} className="flex items-start gap-2.5 pb-2.5 border-b last:border-b-0 last:pb-0" style={{ borderColor: T.divider }}>
                           <span className="w-6 h-6 rounded-md flex items-center justify-center text-xs font-extrabold shrink-0" style={{ backgroundColor: col.bg, color: col.fg }}>
@@ -500,7 +539,7 @@ export default function Customer360View({
                           </span>
                           <div className="min-w-0">
                             <div className="text-xs font-bold leading-snug" style={{ color: T.textHeading }}>{s.title}</div>
-                            <div className="text-[10.5px] mt-0.5" style={{ color: T.textMuted }}>{s.time} · Mức {s.level}</div>
+                            <div className="text-[10.5px] mt-0.5" style={{ color: T.textMuted }}>{s.time} · Mức {lvlVn}</div>
                           </div>
                         </div>
                       )
@@ -508,15 +547,15 @@ export default function Customer360View({
                   </SectionCard>
 
                   {/* Relationship Summary (4 cols) */}
-                  <SectionCard className="lg:col-span-4" title="Relationship Summary" bodyClassName="px-4 pb-4 pt-1 space-y-3 text-xs">
+                  <SectionCard className="lg:col-span-4" title="Mối quan hệ liên kết" bodyClassName="px-4 pb-4 pt-1 space-y-3 text-xs">
                     <div className="flex items-center gap-4 px-3 py-2 rounded-xl" style={{ backgroundColor: T.warmBg }}>
                       <div>
-                        <span style={{ color: T.textMuted }}>Companies: </span>
+                        <span style={{ color: T.textMuted }}>Doanh nghiệp: </span>
                         <strong style={{ color: T.warning }}>{rel.companies.length}</strong>
                       </div>
                       <span className="w-px h-4" style={{ backgroundColor: T.cardBorder }} />
                       <div>
-                        <span style={{ color: T.textMuted }}>Individuals: </span>
+                        <span style={{ color: T.textMuted }}>Cá nhân: </span>
                         <strong style={{ color: T.primaryDark }}>{rel.individuals.length}</strong>
                       </div>
                     </div>
@@ -547,14 +586,14 @@ export default function Customer360View({
                   </SectionCard>
 
                   {/* Risk Snapshot: CIC / AML / Fraud (8 cols) */}
-                  <SectionCard className="lg:col-span-8" title="Risk Snapshot (CIC · AML · Fraud)" bodyClassName="px-4 pb-4 pt-1">
+                  <SectionCard className="lg:col-span-8" title="Đánh giá rủi ro (CIC · AML · Gian lận)" bodyClassName="px-4 pb-4 pt-1">
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                       <div className="p-3 rounded-xl border space-y-2" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
                         <div className="font-extrabold flex items-center gap-1.5" style={{ color: T.textHeading }}>
                           <ShieldCheck className="w-4 h-4" style={{ color: T.success }} /> CIC
                         </div>
                         <div>
-                          <div className="text-[10px] uppercase font-bold" style={{ color: T.textMuted }}>Credit Score</div>
+                          <div className="text-[10px] uppercase font-bold" style={{ color: T.textMuted }}>Điểm tín dụng</div>
                           <div className="text-2xl font-extrabold tabular-nums" style={{ color: T.success }}>
                             {risk.cic?.score || 720}
                           </div>
@@ -580,7 +619,7 @@ export default function Customer360View({
 
                       <div className="p-3 rounded-xl border space-y-2" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
                         <div className="font-extrabold flex items-center gap-1.5" style={{ color: T.textHeading }}>
-                          <ShieldAlert className="w-4 h-4" style={{ color: isSuppressed ? T.error : T.success }} /> Fraud & Bảo mật
+                          <ShieldAlert className="w-4 h-4" style={{ color: isSuppressed ? T.error : T.success }} /> Gian lận & Bảo mật
                         </div>
                         {(risk.fraud || []).map((r, i) => (
                           <div key={i} className="flex items-center justify-between gap-2 py-1 border-b last:border-b-0" style={{ borderColor: T.divider }}>
@@ -609,7 +648,7 @@ export default function Customer360View({
                     {/* Spending Analysis (3 Cards) */}
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       {/* Donut: Chi tiêu theo danh mục */}
-                      <SectionCard title="Chi tiêu theo danh mục" subtitle="6 tháng gần nhất" bodyClassName="px-3.5 pb-3.5 pt-1">
+                      <SectionCard title="Chi tiêu theo danh mục" bodyClassName="px-3.5 pb-3.5 pt-1">
                         <div className="flex flex-col items-center gap-2">
                           <SvgDonut
                             data={spending.categories.map((c) => ({ name: c.name, value: c.percent, color: c.color }))}
@@ -633,11 +672,11 @@ export default function Customer360View({
                       </SectionCard>
 
                       {/* Bar Chart: Xu hướng chi tiêu theo tháng */}
-                      <SectionCard title="Xu hướng chi tiêu" subtitle="Triệu VND / tháng" bodyClassName="px-3 pb-3 pt-1">
+                      <SectionCard title="Xu hướng chi tiêu" bodyClassName="px-3 pb-3 pt-1">
                         <div className="h-[205px]">
                           <ResponsiveContainer width="100%" height="100%">
                             <BarChart data={spending.monthly_trend}>
-                              <CartesianGrid strokeDasharray="3 3" stroke="#efe8dc" vertical={false} />
+                              <CartesianGrid strokeDasharray="3 3" stroke="#e2eaf4" vertical={false} />
                               <XAxis dataKey="month" tick={{ fontSize: 10, fill: T.textMuted }} axisLine={false} tickLine={false} />
                               <YAxis tick={{ fontSize: 10, fill: T.textMuted }} axisLine={false} tickLine={false} width={30} />
                               <Tooltip formatter={(v) => [`${v} tr VND`, 'Chi tiêu']} contentStyle={{ borderRadius: 10, fontSize: 11 }} />
@@ -648,7 +687,7 @@ export default function Customer360View({
                       </SectionCard>
 
                       {/* Top Merchants */}
-                      <SectionCard title="Top nhà cung cấp" subtitle="Merchant nổi bật" bodyClassName="px-3.5 pb-3.5 pt-1 space-y-2">
+                      <SectionCard title="Top nhà cung cấp" bodyClassName="px-3.5 pb-3.5 pt-1 space-y-2">
                         {spending.top_merchants.map((m) => (
                           <div key={m.name} className="flex items-center gap-2 py-1 border-b last:border-b-0 text-xs" style={{ borderColor: T.divider }}>
                             <span
@@ -707,7 +746,7 @@ export default function Customer360View({
                             </span>
                           </div>
                           <span className="text-[10.5px] font-bold px-2.5 py-0.5 rounded-full border" style={{ backgroundColor: isSuppressed ? T.errorBg : T.warmBg, borderColor: T.cardBorder, color: isSuppressed ? T.errorDark : T.textSecondary }}>
-                            Next Best Offer
+                            Đề xuất NBO
                           </span>
                         </div>
 
@@ -734,15 +773,15 @@ export default function Customer360View({
                           <AiMatchRing
                             score={p.propensity_score || 0}
                             color={isSuppressed ? T.error : T.primaryDark}
-                            trackColor={isSuppressed ? T.errorBg : T.warningBg}
-                            label={isSuppressed ? 'BLOCKED' : 'AI MATCH'}
+                            trackColor={isSuppressed ? T.errorBg : T.primaryLight}
+                            label={isSuppressed ? 'ĐANG CHẶN' : 'PHÙ HỢP'}
                           />
                         </div>
 
-                        {/* Loyalty & Ưu đãi đi kèm */}
+                        {/* Ưu đãi đi kèm */}
                         <div className="pt-3 border-t border-dashed" style={{ borderColor: T.cardBorder }}>
                           <div className="text-[11px] font-extrabold mb-2" style={{ color: T.textHeading }}>
-                            Loyalty & Ưu đãi đi kèm (Quy định VietABank)
+                            Ưu đãi đi kèm
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             {(customerDetail.loyalty_perks || []).map((lk, i) => (
@@ -784,7 +823,6 @@ export default function Customer360View({
                           <div className="flex items-center justify-between gap-2 mb-3">
                             <div>
                               <div className="text-[15px] font-extrabold" style={{ color: T.textHeading }}>Hành động cho RM</div>
-                              <div className="text-[11px]" style={{ color: T.textMuted }}>Lộ trình chăm sóc 5 bước do AI đề xuất</div>
                             </div>
                             <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold border" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}>
                               5 bước
@@ -841,7 +879,8 @@ export default function Customer360View({
                       disabled={!!detailError}
                       onOpenLeadModal={onOpenLeadModal}
                       onOpenPdfPage={onOpenPdfPage}
-                      heightClass="h-[calc(100vh-145px)]"
+                      onExpandToAgent={() => onAskAiForCustomer?.(p)}
+                      heightClass="h-[520px] xl:h-[calc(100vh-145px)]"
                     />
                   </div>
                 </div>
@@ -860,8 +899,7 @@ export default function Customer360View({
               {/* ================= TAB 4: CUSTOMER TIMELINE ================= */}
               {c360Tab === 'timeline' && (
                 <SectionCard
-                  title="Customer Timeline"
-                  subtitle={`${filteredTimeline.length} sự kiện tương tác, Smart Note, đề xuất NBO & Lead`}
+                  title={`Lịch sử tương tác (${filteredTimeline.length})`}
                   action={
                     <div className="flex items-center gap-2">
                       <select
@@ -880,7 +918,7 @@ export default function Customer360View({
                       <button
                         type="button"
                         onClick={() => onRefreshCustomer?.()}
-                        className="p-2 rounded-lg border bg-white hover:bg-[#faf7f1] cursor-pointer"
+                        className="p-2 rounded-lg border bg-white hover:bg-[#f5f8fd] cursor-pointer"
                         style={{ borderColor: T.cardBorder, color: T.primaryDark }}
                       >
                         <RefreshCw className="w-3.5 h-3.5" />

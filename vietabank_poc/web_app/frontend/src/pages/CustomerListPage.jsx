@@ -9,13 +9,14 @@ import {
   Phone,
   Plus,
   Search,
+  Sparkles,
   Star,
   UserCheck,
   Users,
   Wallet,
   X,
 } from 'lucide-react'
-import { api } from '../api'
+import { api } from '../lib/api'
 import {
   avatarColor,
   fmtBn,
@@ -24,7 +25,7 @@ import {
   SectionCard,
   SegmentPill,
   T,
-} from '../theme'
+} from '../lib/theme'
 
 const KPI_STYLE = {
   amber: { top: T.primaryDark, bg: T.warningBg, fg: T.primaryDark, icon: Users },
@@ -50,6 +51,7 @@ export default function CustomerListView({
   setSuppressedOnly,
   onOpenCustomer,
   onOpenSmartNoteFor,
+  onAskAiForCustomer,
   onReload,
   showToast,
 }) {
@@ -212,7 +214,7 @@ export default function CustomerListView({
       <SectionCard bodyClassName="p-0">
         {/* Filter Bar */}
         <div className="p-4 flex flex-wrap items-center gap-2.5" style={{ borderBottom: `1px solid ${T.divider}` }}>
-          <div className="relative flex-1 min-w-[220px] max-w-xs">
+          <div className="relative w-full sm:w-auto flex-1 min-w-0 sm:min-w-[220px] sm:max-w-xs">
             <Search className="w-4 h-4 absolute left-3 top-2.5" style={{ color: T.textLight }} />
             <input
               value={search}
@@ -221,7 +223,7 @@ export default function CustomerListView({
                 setPage(1)
               }}
               placeholder="Tìm theo tên, CIF, SĐT, email…"
-              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border bg-[#faf7f1] focus:bg-white focus:outline-none"
+              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border bg-[#f5f8fd] focus:bg-white focus:outline-none"
               style={{ borderColor: T.cardBorder, color: T.textHeading }}
             />
           </div>
@@ -306,7 +308,7 @@ export default function CustomerListView({
                 setSuppressedOnly(e.target.checked)
                 setPage(1)
               }}
-              className="accent-[#d0563f]"
+              className="accent-[#ec2227]"
             />
             Chặn bán
           </label>
@@ -315,7 +317,7 @@ export default function CustomerListView({
             <a
               href={exportUrl}
               download
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold bg-white hover:bg-[#faf7f1] transition"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold bg-white hover:bg-[#f5f8fd] transition"
               style={{ borderColor: T.cardBorder, color: T.textSecondary }}
             >
               <Download className="w-3.5 h-3.5" />
@@ -398,7 +400,7 @@ export default function CustomerListView({
                     type="checkbox"
                     checked={allOnPageSelected}
                     onChange={toggleAllOnPage}
-                    className="accent-[#f2a024] cursor-pointer"
+                    className="accent-[#1e4485] cursor-pointer"
                   />
                 </th>
                 <th className="py-2.5 px-3 lbl">Khách hàng</th>
@@ -462,14 +464,14 @@ export default function CustomerListView({
                       backgroundColor: checked ? '#fff7e8' : idx % 2 === 0 ? '#ffffff' : '#fdfcf9',
                       borderBottom: `1px solid ${T.divider}`,
                     }}
-                    className="hover:bg-[#faf7f1] transition"
+                    className="hover:bg-[#f5f8fd] transition"
                   >
                     <td className="py-3 pl-4 pr-2">
                       <input
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleOne(c.cif)}
-                        className="accent-[#f2a024] cursor-pointer"
+                        className="accent-[#1e4485] cursor-pointer"
                       />
                     </td>
                     <td className="py-3 px-3 cursor-pointer" onClick={() => onOpenCustomer(c.cif)}>
@@ -549,9 +551,18 @@ export default function CustomerListView({
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
+                          title="Hỏi AI Agent về khách hàng này"
+                          onClick={() => onAskAiForCustomer?.(c)}
+                          className="h-8 px-2.5 rounded-lg text-[11px] font-bold text-white inline-flex items-center gap-1 cursor-pointer hover:opacity-95 transition"
+                          style={{ backgroundColor: T.primary }}
+                        >
+                          <Sparkles className="w-3 h-3" /> Hỏi AI
+                        </button>
+                        <button
+                          type="button"
                           title="Mở Customer 360"
                           onClick={() => onOpenCustomer(c.cif)}
-                          className="w-8 h-8 rounded-lg border bg-white hover:bg-[#fbeccd] flex items-center justify-center cursor-pointer transition"
+                          className="w-8 h-8 rounded-lg border bg-white hover:bg-[#e8effa] flex items-center justify-center cursor-pointer transition"
                           style={{ borderColor: T.cardBorder, color: T.primaryDark }}
                         >
                           <Eye className="w-3.5 h-3.5" />
@@ -637,11 +648,11 @@ export default function CustomerListView({
             </div>
             <div className="space-y-2.5 text-xs">
               <input value={newCust.full_name} onChange={(e) => setNewCust({ ...newCust, full_name: e.target.value })} placeholder="Họ và tên khách hàng *" className="w-full px-3 py-2 rounded-xl border" style={{ borderColor: T.cardBorder }} />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input value={newCust.phone} onChange={(e) => setNewCust({ ...newCust, phone: e.target.value })} placeholder="Số điện thoại" className="w-full px-3 py-2 rounded-xl border" style={{ borderColor: T.cardBorder }} />
                 <input value={newCust.email} onChange={(e) => setNewCust({ ...newCust, email: e.target.value })} placeholder="Email" className="w-full px-3 py-2 rounded-xl border" style={{ borderColor: T.cardBorder }} />
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <select value={newCust.segment} onChange={(e) => setNewCust({ ...newCust, segment: e.target.value })} className="w-full px-3 py-2 rounded-xl border bg-white" style={{ borderColor: T.cardBorder }}>
                   <option value="Priority">Priority</option>
                   <option value="Affluent">Affluent</option>
@@ -683,7 +694,7 @@ export default function CustomerListView({
               value={bulkNoteText}
               onChange={(e) => setBulkNoteText(e.target.value)}
               placeholder="Nhập nội dung ghi chú áp dụng cho tất cả khách hàng đã chọn..."
-              className="w-full text-xs border rounded-xl p-3 focus:outline-none focus:border-[#f2a024]"
+              className="w-full text-xs border rounded-xl p-3 focus:outline-none focus:border-[#1e4485]"
               style={{ borderColor: T.cardBorder }}
             />
             <div className="flex justify-end gap-2">
@@ -710,7 +721,7 @@ export default function CustomerListView({
               value={bulkRmName}
               onChange={(e) => setBulkRmName(e.target.value)}
               placeholder="Tên RM phụ trách mới..."
-              className="w-full text-xs border rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-[#f2a024]"
+              className="w-full text-xs border rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-[#1e4485]"
               style={{ borderColor: T.cardBorder }}
             />
             <div className="flex justify-end gap-2">

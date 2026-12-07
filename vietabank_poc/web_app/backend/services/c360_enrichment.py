@@ -1,7 +1,6 @@
 """
-Phase 2 business logic & analytics extensions for VietABank Customer 360.
-Powers all 6 Template screens (Executive Dashboard, Customer List, Customer 360 4-tab,
-RM Portfolio [Portfolio + Today], Smart Note AI, AI Performance) and Audit Logging.
+Customer 360 enrichment & analytics helpers for VietABank C360.
+Computes ML-calibrated propensity scores, C360 overview/AI/timeline models, and CSV exports.
 """
 
 from __future__ import annotations
@@ -10,78 +9,9 @@ import csv
 import hashlib
 import io
 import json
-import sqlite3
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-
-
-def ensure_phase2_tables(conn: sqlite3.Connection) -> None:
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS smart_notes (
-            note_id TEXT PRIMARY KEY,
-            cif TEXT NOT NULL,
-            full_name TEXT,
-            branch_id TEXT,
-            rm_name TEXT,
-            interaction_date TEXT,
-            interaction_time TEXT,
-            interaction_type TEXT,
-            channel TEXT,
-            location TEXT,
-            raw_content TEXT,
-            ai_summary TEXT,
-            customer_need TEXT,
-            interested_products_json TEXT,
-            expected_value REAL DEFAULT 0,
-            actions_json TEXT,
-            recommended_products_json TEXT,
-            sentiment TEXT,
-            trigger_suppression INTEGER DEFAULT 0,
-            status TEXT DEFAULT 'SAVED',
-            created_by TEXT,
-            created_at TEXT
-        );
-
-        CREATE TABLE IF NOT EXISTS rm_work_queue (
-            item_id TEXT PRIMARY KEY,
-            cif TEXT NOT NULL,
-            reason TEXT,
-            item_type TEXT,
-            priority TEXT,
-            nba TEXT,
-            deadline TEXT,
-            status TEXT DEFAULT 'Chưa xử lý',
-            branch_id TEXT,
-            rm_name TEXT,
-            updated_at TEXT
-        );
-
-        CREATE TABLE IF NOT EXISTS ai_telemetry (
-            event_id TEXT PRIMARY KEY,
-            event_type TEXT NOT NULL,
-            cif TEXT,
-            username TEXT,
-            latency_ms INTEGER DEFAULT 0,
-            ai_mode TEXT,
-            product_code TEXT,
-            accepted INTEGER DEFAULT 1,
-            created_at TEXT
-        );
-
-        CREATE TABLE IF NOT EXISTS audit_log (
-            log_id TEXT PRIMARY KEY,
-            username TEXT,
-            role_name TEXT,
-            action TEXT,
-            target_cif TEXT,
-            details TEXT,
-            created_at TEXT
-        );
-        """
-    )
-    conn.commit()
 
 
 def _seed_float(key: str, low: float, high: float) -> float:
@@ -427,11 +357,11 @@ def build_customer_360_extras(
     w4 = round(_seed_float(f"sp4:{cif}", 7, 13))
     w5 = max(5, 100 - (w1 + w2 + w3 + w4))
     categories = [
-        {"name": "Du lịch & Hàng không", "percent": w1, "amount": round(spend_scale * w1 / 100), "color": "#3b6fc4"},
-        {"name": "Ẩm thực & Nhà hàng", "percent": w2, "amount": round(spend_scale * w2 / 100), "color": "#f2a024"},
+        {"name": "Du lịch & Hàng không", "percent": w1, "amount": round(spend_scale * w1 / 100), "color": "#1e4485"},
+        {"name": "Ẩm thực & Nhà hàng", "percent": w2, "amount": round(spend_scale * w2 / 100), "color": "#1e4485"},
         {"name": "Mua sắm & Bán lẻ", "percent": w3, "amount": round(spend_scale * w3 / 100), "color": "#1f9d6b"},
         {"name": "Di chuyển & Nhiên liệu", "percent": w4, "amount": round(spend_scale * w4 / 100), "color": "#a9740e"},
-        {"name": "Tiện ích & Khác", "percent": w5, "amount": round(spend_scale * w5 / 100), "color": "#8a8175"},
+        {"name": "Tiện ích & Khác", "percent": w5, "amount": round(spend_scale * w5 / 100), "color": "#6c7f9c"},
     ]
     monthly_base = spend_scale / 6.0 / 1e6
     monthly_trend = [
@@ -443,9 +373,9 @@ def build_customer_360_extras(
     ]
     top_merchants = [
         {"name": "Vietnam Airlines", "initials": "VA", "amount": round(spend_scale * 0.14), "percent": 14, "color": "#1f9d6b", "bg": "#e3f3ea"},
-        {"name": "Agoda / Booking", "initials": "AG", "amount": round(spend_scale * 0.12), "percent": 12, "color": "#3b6fc4", "bg": "#e6eefb"},
-        {"name": "WinMart / Lotte", "initials": "WL", "amount": round(spend_scale * 0.09), "percent": 9, "color": "#f2a024", "bg": "#fbeccd"},
-        {"name": "Highlands Coffee", "initials": "HC", "amount": round(spend_scale * 0.07), "percent": 7, "color": "#d0563f", "bg": "#fbe7e1"},
+        {"name": "Agoda / Booking", "initials": "AG", "amount": round(spend_scale * 0.12), "percent": 12, "color": "#1e4485", "bg": "#e8effa"},
+        {"name": "WinMart / Lotte", "initials": "WL", "amount": round(spend_scale * 0.09), "percent": 9, "color": "#1e4485", "bg": "#e8effa"},
+        {"name": "Highlands Coffee", "initials": "HC", "amount": round(spend_scale * 0.07), "percent": 7, "color": "#ec2227", "bg": "#fdecec"},
         {"name": "Grab / Xanh SM", "initials": "GR", "amount": round(spend_scale * 0.05), "percent": 5, "color": "#7c4dc4", "bg": "#f0e8fa"},
     ]
     spending = {
@@ -479,7 +409,7 @@ def build_customer_360_extras(
             "metric": "BLOCK" if is_sup else f"{rating}",
             "metric_label": "Tuân thủ CSKH" if is_sup else "Xếp hạng tín dụng",
             "bar_width": 100 if is_sup else 86,
-            "accent": "#d0563f" if is_sup else "#3b6fc4",
+            "accent": "#ec2227" if is_sup else "#1e4485",
         },
         {
             "title": "Cảnh báo đáo hạn tiết kiệm" if (days_mat is not None and 0 <= int(days_mat) <= 15) else "Tiềm năng bán chéo sản phẩm",
@@ -493,7 +423,7 @@ def build_customer_360_extras(
             "metric": f"{days_mat}d" if (days_mat is not None and 0 <= int(days_mat) <= 15) else f"{len(unified_products)} SP",
             "metric_label": "Đến ngày đáo hạn" if (days_mat is not None and 0 <= int(days_mat) <= 15) else "Độ sâu quan hệ",
             "bar_width": 88 if (days_mat is not None and 0 <= int(days_mat) <= 15) else 62,
-            "accent": "#f2a024",
+            "accent": "#1e4485",
         },
         {
             "title": "Xác suất chốt đơn (MLflow)",
@@ -503,7 +433,7 @@ def build_customer_360_extras(
             "metric": f"{profile.get('propensity_score', 0)}%",
             "metric_label": "Propensity Score",
             "bar_width": int(profile.get("propensity_score", 0)),
-            "accent": "#d0563f" if is_sup else "#7c4dc4",
+            "accent": "#ec2227" if is_sup else "#7c4dc4",
         },
     ]
 

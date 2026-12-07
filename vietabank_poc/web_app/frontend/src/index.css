@@ -1,37 +1,38 @@
 @import "tailwindcss";
 
 :root {
-  --vab-primary: #f2a024;
-  --vab-primary-dark: #bd7d10;
-  --vab-primary-light: #fbeccd;
-  --vab-sidebar-bg: #1a1410;
-  --vab-sidebar-border: rgba(255, 255, 255, 0.09);
-  --vab-page-bg: #f5f1ea;
+  --vab-primary: #1e4485;
+  --vab-primary-dark: #142f61;
+  --vab-primary-light: #e8f0fc;
+  --vab-brand-red: #ec2227;
+  --vab-sidebar-bg: #0f2447;
+  --vab-sidebar-border: rgba(255, 255, 255, 0.11);
+  --vab-page-bg: #f3f6fb;
   --vab-card-bg: #ffffff;
-  --vab-card-border: #ece5d9;
-  --vab-card-hover: #faf7f1;
-  --vab-divider: #f3eee4;
-  --vab-warm-bg: #faf7f1;
-  --vab-deep-warm-bg: #faf8f3;
-  --vab-text-heading: #2a241e;
-  --vab-text-body: #3a342c;
-  --vab-text-secondary: #6a6052;
-  --vab-text-muted: #8a8175;
-  --vab-text-light: #a89e8d;
-  --vab-success: #1f9d6b;
-  --vab-success-dark: #1a6e4a;
-  --vab-success-bg: #e3f3ea;
-  --vab-error: #d0563f;
-  --vab-error-dark: #c0492f;
-  --vab-error-bg: #fbe7e1;
-  --vab-warning: #a9740e;
-  --vab-warning-bg: #fbeccd;
-  --vab-blue: #3b6fc4;
-  --vab-blue-bg: #e6eefb;
-  --vab-purple: #7c4dc4;
-  --vab-purple-bg: #f0e8fa;
-  --vab-teal: #0d9488;
-  --vab-teal-bg: #d9f1ee;
+  --vab-card-border: #dde5f0;
+  --vab-card-hover: #f5f8fd;
+  --vab-divider: #eaf0f7;
+  --vab-warm-bg: #f5f8fd;
+  --vab-deep-warm-bg: #edf3fb;
+  --vab-text-heading: #0f1f3d;
+  --vab-text-body: #27364d;
+  --vab-text-secondary: #4f607a;
+  --vab-text-muted: #6e7f98;
+  --vab-text-light: #93a3ba;
+  --vab-success: #128a5c;
+  --vab-success-dark: #0d6845;
+  --vab-success-bg: #e2f5ec;
+  --vab-error: #dc2626;
+  --vab-error-dark: #b91c1c;
+  --vab-error-bg: #fdecec;
+  --vab-warning: #b45309;
+  --vab-warning-bg: #fef3c7;
+  --vab-blue: #1e4485;
+  --vab-blue-bg: #e8f0fc;
+  --vab-purple: #6344c4;
+  --vab-purple-bg: #efeafc;
+  --vab-teal: #0f766e;
+  --vab-teal-bg: #ddf3f0;
 }
 
 @layer base {
@@ -63,7 +64,7 @@
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: #a89e8d;
+  color: #6e7f98;
 }
 
 ::-webkit-scrollbar {
@@ -76,13 +77,13 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #e7ddcc;
+  background: #cbd7e8;
   border-radius: 6px;
-  border: 2px solid #f5f1ea;
+  border: 2px solid #f3f6fb;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #d6c8ad;
+  background: #9eb4d4;
 }
 
 @keyframes fadeUp {

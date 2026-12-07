@@ -20,7 +20,7 @@ from pypdf import PdfReader
 
 logger = logging.getLogger(__name__)
 
-BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 load_dotenv(os.path.join(BACKEND_DIR, ".env"))
 POC_DIR = os.path.dirname(os.path.dirname(BACKEND_DIR))
 PDF_PATH = os.path.join(POC_DIR, "docs", "Quy_Dinh_San_Pham_va_CSKH_VietABank.pdf")

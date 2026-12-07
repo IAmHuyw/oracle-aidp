@@ -1,43 +1,46 @@
 import React from 'react'
 
-/* ================= DESIGN TOKENS (Template Warm Executive System) ================= */
+/* ================= DESIGN TOKENS (VietABank Official Navy #1e4485 & Crimson Red #ec2227) ================= */
 export const T = {
-  primary: '#f2a024',
-  primaryDark: '#bd7d10',
-  primaryLight: '#fbeccd',
-  sidebarBg: '#1a1410',
-  sidebarBorder: 'rgba(255,255,255,0.09)',
-  pageBg: '#f5f1ea',
+  primary: '#1e4485',
+  primaryDark: '#153366',
+  primaryLight: '#e8effa',
+  accent: '#ec2227',
+  accentDark: '#c4191e',
+  accentBg: '#fdecec',
+  sidebarBg: '#0e2248',
+  sidebarBorder: 'rgba(255,255,255,0.10)',
+  pageBg: '#f3f6fb',
   cardBg: '#ffffff',
-  cardBorder: '#ece5d9',
-  cardHover: '#faf7f1',
-  divider: '#f3eee4',
-  warmBg: '#faf7f1',
-  deepWarmBg: '#faf8f3',
-  textHeading: '#2a241e',
-  textBody: '#3a342c',
-  textSecondary: '#6a6052',
-  textMuted: '#8a8175',
-  textLight: '#a89e8d',
-  success: '#1f9d6b',
-  successDark: '#1a6e4a',
-  successBg: '#e3f3ea',
-  error: '#d0563f',
-  errorDark: '#c0492f',
-  errorBg: '#fbe7e1',
-  warning: '#a9740e',
-  warningBg: '#fbeccd',
-  blue: '#3b6fc4',
-  blueBg: '#e6eefb',
-  purple: '#7c4dc4',
-  purpleBg: '#f0e8fa',
+  cardBorder: '#dce4f0',
+  cardHover: '#f5f8fd',
+  divider: '#e8eef6',
+  warmBg: '#f6f9fd',
+  deepWarmBg: '#eef3fa',
+  textHeading: '#0f1f3d',
+  textBody: '#25354f',
+  textSecondary: '#4b5f7c',
+  textMuted: '#6c7f9c',
+  textLight: '#94a3b8',
+  success: '#0f9d68',
+  successDark: '#0b744d',
+  successBg: '#e3f6ee',
+  error: '#ec2227',
+  errorDark: '#b91c1c',
+  errorBg: '#fdecec',
+  warning: '#b45309',
+  warningBg: '#fef3c7',
+  blue: '#1e4485',
+  blueBg: '#e8effa',
+  purple: '#6d48c7',
+  purpleBg: '#efeafc',
   teal: '#0d9488',
-  tealBg: '#d9f1ee',
-  gold: '#9a7d13',
-  goldBg: '#f6efce',
+  tealBg: '#dff5f2',
+  gold: '#b45309',
+  goldBg: '#fef3c7',
 }
 
-export const PALETTE = ['#1f9d6b', '#0d9488', '#f2a024', '#3b6fc4', '#7c4dc4', '#d0563f']
+export const PALETTE = ['#1e4485', '#ec2227', '#0f9d68', '#0284c7', '#6d48c7', '#d97706']
 
 export const NBA_LABELS = {
   SERVICE_RECOVERY: 'Xử lý sự cố (Dừng bán)',
@@ -130,7 +133,7 @@ export const getInitials = (name = '') => {
 }
 
 export const avatarColor = (seed = '') => {
-  const colors = ['#f2a024', '#3b6fc4', '#1f9d6b', '#9a7d13', '#d0563f', '#7c4dc4']
+  const colors = ['#1e4485', '#ec2227', '#0f9d68', '#0284c7', '#6d48c7', '#153366']
   let sum = 0
   for (let i = 0; i < seed.length; i++) sum += seed.charCodeAt(i)
   return colors[sum % colors.length]
@@ -360,11 +363,11 @@ export function MarkdownText({ text }) {
       {text.split('\n').map((line, i) => {
         if (!line.trim()) return <div key={i} className="h-1" />
         const html = line
-          .replace(/\*\*(.+?)\*\*/g, '<strong style="color:#2a241e">$1</strong>')
-          .replace(/\*(.+?)\*/g, '<em style="color:#6a6052">$1</em>')
+          .replace(/\*\*(.+?)\*\*/g, '<strong style="color:#0f1f3d">$1</strong>')
+          .replace(/\*(.+?)\*/g, '<em style="color:#4b5f7c">$1</em>')
           .replace(
             /`([^`]+)`/g,
-            '<code style="padding:1px 5px;border-radius:4px;background:#efece6;font-size:11.5px;color:#2a241e;font-weight:600">$1</code>'
+            '<code style="padding:1px 5px;border-radius:4px;background:#eef3fa;font-size:11.5px;color:#0f1f3d;font-weight:600">$1</code>'
           )
         return <p key={i} dangerouslySetInnerHTML={{ __html: html }} />
       })}

@@ -18,8 +18,8 @@ import {
   User,
   X,
 } from 'lucide-react'
-import { api } from '../api'
-import { avatarColor, fmtVnd, getInitials, SegmentPill, T } from '../theme'
+import { api } from '../lib/api'
+import { avatarColor, fmtVnd, getInitials, SegmentPill, T } from '../lib/theme'
 
 const DEFAULT_SAMPLE_TEXT =
   'Khách hàng có nhu cầu vay mua nhà tại Hà Nội khoảng 3 tỷ, vốn tự có ~30%. Quan tâm lãi suất ưu đãi cố định 2 năm đầu, đồng thời muốn mở thêm thẻ tín dụng Visa Platinum để đi công tác và du lịch.'
@@ -281,7 +281,7 @@ export default function SmartNoteWorkspace({
             value={rawContent}
             onChange={(e) => setRawContent(e.target.value.slice(0, 2000))}
             placeholder="Nhập nhanh nội dung vừa trao đổi với khách hàng..."
-            className="w-full text-xs p-2.5 rounded-xl border focus:outline-none focus:border-[#f2a024]"
+            className="w-full text-xs p-2.5 rounded-xl border focus:outline-none focus:border-[#1e4485]"
             style={{ borderColor: T.cardBorder, color: T.textBody }}
           />
 
@@ -309,7 +309,7 @@ export default function SmartNoteWorkspace({
                       type="checkbox"
                       checked={triggerSuppression}
                       onChange={(e) => setTriggerSuppression(e.target.checked)}
-                      className="accent-[#d0563f]"
+                      className="accent-[#ec2227]"
                     />
                     Kích hoạt Chặn bán khi lưu
                   </label>
@@ -364,9 +364,9 @@ export default function SmartNoteWorkspace({
               </span>
               <span
                 className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold"
-                style={{ backgroundColor: T.warningBg, color: T.primaryDark }}
+                style={{ backgroundColor: T.primaryLight, color: T.primary }}
               >
-                <Sparkles className="w-3 h-3" /> AI-powered
+                <Sparkles className="w-3 h-3" /> Trích xuất AI
               </span>
             </div>
 
@@ -380,14 +380,14 @@ export default function SmartNoteWorkspace({
                   setDropdownOpen(true)
                 }}
                 placeholder="Tìm khách hàng theo tên, CIF hoặc SĐT..."
-                className="w-full pl-9 pr-8 py-2 text-xs rounded-xl border bg-[#faf7f1] focus:bg-white focus:outline-none focus:border-[#f2a024]"
+                className="w-full pl-9 pr-8 py-2 text-xs rounded-xl border bg-[#f5f8fd] focus:bg-white focus:outline-none focus:border-[#1e4485]"
                 style={{ borderColor: T.cardBorder, color: T.textHeading }}
               />
               {custSearch && (
                 <button
                   type="button"
                   onClick={() => setCustSearch('')}
-                  className="absolute right-2.5 top-2 text-[#8a8175]"
+                  className="absolute right-2.5 top-2 text-[#6c7f9c]"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -413,7 +413,7 @@ export default function SmartNoteWorkspace({
                           setDropdownOpen(false)
                           setCustSearch('')
                         }}
-                        className="w-full px-3 py-2 text-left hover:bg-[#faf7f1] flex items-center justify-between gap-2 text-xs border-b last:border-b-0"
+                        className="w-full px-3 py-2 text-left hover:bg-[#f5f8fd] flex items-center justify-between gap-2 text-xs border-b last:border-b-0"
                         style={{ borderColor: T.divider }}
                       >
                         <div className="min-w-0">
@@ -470,7 +470,7 @@ export default function SmartNoteWorkspace({
                   )
                   showToast?.('Đã điền mẫu tình huống sự cố để kiểm thử Guardrail Điều 11')
                 }}
-                className="text-[11px] font-bold px-3 py-1.5 rounded-lg border bg-white hover:bg-[#fbe7e1] transition cursor-pointer"
+                className="text-[11px] font-bold px-3 py-1.5 rounded-lg border bg-white hover:bg-[#fdecec] transition cursor-pointer"
                 style={{ borderColor: '#efc2b7', color: T.errorDark }}
               >
                 Thử mẫu sự cố (Điều 11)
@@ -478,7 +478,7 @@ export default function SmartNoteWorkspace({
             </div>
           ) : (
             <div className="py-8 text-center text-xs" style={{ color: T.textMuted }}>
-              Vui lòng chọn khách hàng ở khung bên trên để bắt đầu ghi nhận Smart Note.
+              Chọn khách hàng ở trên để bắt đầu.
             </div>
           )}
         </div>
@@ -510,7 +510,7 @@ export default function SmartNoteWorkspace({
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div>
               <label className="lbl flex items-center gap-1 mb-1.5">
                 <Calendar className="w-3 h-3" /> Thời gian tương tác *
@@ -520,14 +520,14 @@ export default function SmartNoteWorkspace({
                   type="date"
                   value={intDate}
                   onChange={(e) => setIntDate(e.target.value)}
-                  className="flex-1 px-2.5 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#f2a024]"
+                  className="flex-1 px-2.5 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
                   style={{ borderColor: T.cardBorder }}
                 />
                 <input
                   type="time"
                   value={intTime}
                   onChange={(e) => setIntTime(e.target.value)}
-                  className="w-24 px-2 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#f2a024]"
+                  className="w-24 px-2 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
                   style={{ borderColor: T.cardBorder }}
                 />
               </div>
@@ -540,7 +540,7 @@ export default function SmartNoteWorkspace({
               <select
                 value={intType}
                 onChange={(e) => setIntType(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#f2a024]"
+                className="w-full px-3 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
                 style={{ borderColor: T.cardBorder }}
               >
                 <option>Gặp mặt</option>
@@ -558,7 +558,7 @@ export default function SmartNoteWorkspace({
               <select
                 value={channel}
                 onChange={(e) => setChannel(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#f2a024]"
+                className="w-full px-3 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
                 style={{ borderColor: T.cardBorder }}
               >
                 <option>Chi nhánh</option>
@@ -577,7 +577,7 @@ export default function SmartNoteWorkspace({
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
                 placeholder="VD: CN Hoàn Kiếm..."
-                className="w-full px-3 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#f2a024]"
+                className="w-full px-3 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
                 style={{ borderColor: T.cardBorder }}
               />
             </div>
@@ -607,12 +607,12 @@ export default function SmartNoteWorkspace({
               disabled={!selectedCust}
               value={rawContent}
               onChange={(e) => setRawContent(e.target.value.slice(0, 2000))}
-              placeholder="Nhập nội dung cuộc gặp hoặc dùng chức năng ghi âm..."
-              className="w-full text-xs leading-relaxed p-3 rounded-xl border bg-[#faf8f3] focus:bg-white focus:outline-none focus:border-[#f2a024]"
+              placeholder="Nhập nội dung cuộc gặp hoặc bấm ghi âm..."
+              className="w-full text-xs leading-relaxed p-3 rounded-xl border bg-[#eef3fa] focus:bg-white focus:outline-none focus:border-[#1e4485]"
               style={{ borderColor: T.cardBorder, color: T.textBody }}
             />
             <div className="flex items-center justify-between mt-1.5 text-[11px]" style={{ color: T.textMuted }}>
-              <span>Nội dung sẽ được OCI Generative AI phân tích tự động</span>
+              <span>AI tự động phân tích</span>
               <span className="tabular-nums font-semibold">{rawContent.length} / 2000</span>
             </div>
           </div>
@@ -621,7 +621,7 @@ export default function SmartNoteWorkspace({
             <button
               type="button"
               onClick={handleReset}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border bg-white hover:bg-[#faf7f1] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border bg-white hover:bg-[#f5f8fd] cursor-pointer"
               style={{ borderColor: T.cardBorder, color: T.textSecondary }}
             >
               <RefreshCw className="w-3.5 h-3.5" /> Làm mới
@@ -642,7 +642,7 @@ export default function SmartNoteWorkspace({
         {/* RIGHT COLUMN: AI phân tích (Editable, 6 cols) */}
         <div
           className="lg:col-span-6 rounded-2xl border p-5 space-y-4"
-          style={{ backgroundColor: '#fffdf9', borderColor: T.cardBorder }}
+          style={{ backgroundColor: '#f8fbff', borderColor: T.cardBorder }}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -691,7 +691,7 @@ export default function SmartNoteWorkspace({
                   type="checkbox"
                   checked={triggerSuppression}
                   onChange={(e) => setTriggerSuppression(e.target.checked)}
-                  className="accent-[#d0563f]"
+                  className="accent-[#ec2227]"
                 />
                 Tự động mở phiếu sự cố & kích hoạt Chặn bán hàng khi lưu Smart Note
               </label>
@@ -707,7 +707,7 @@ export default function SmartNoteWorkspace({
                   rows={4}
                   value={aiSummary}
                   onChange={(e) => setAiSummary(e.target.value)}
-                  placeholder="Tóm tắt sẽ được AI sinh tự động..."
+                  placeholder="Tóm tắt AI..."
                   className="w-full p-3 rounded-xl border bg-white leading-relaxed focus:outline-none"
                   style={{ borderColor: T.cardBorder, borderLeftWidth: 3, borderLeftColor: T.primary, color: T.textBody }}
                 />
@@ -815,7 +815,7 @@ export default function SmartNoteWorkspace({
                       <button
                         type="button"
                         onClick={() => setActions(actions.filter((_, i) => i !== idx))}
-                        className="text-[#8a8175] hover:text-[#d0563f]"
+                        className="text-[#6c7f9c] hover:text-[#ec2227]"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -824,7 +824,7 @@ export default function SmartNoteWorkspace({
                   <button
                     type="button"
                     onClick={() => setActions([...actions, ''])}
-                    className="w-full py-1.5 rounded-xl border border-dashed text-[11.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer bg-white hover:bg-[#faf7f1]"
+                    className="w-full py-1.5 rounded-xl border border-dashed text-[11.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer bg-white hover:bg-[#f5f8fd]"
                     style={{ borderColor: '#f0b357', color: T.primaryDark }}
                   >
                     <Plus className="w-3.5 h-3.5" /> Thêm hành động
@@ -848,7 +848,7 @@ export default function SmartNoteWorkspace({
                           next[idx] = { ...next[idx], icon: e.target.value }
                           setRecommendedProducts(next)
                         }}
-                        className="w-10 h-7 rounded-lg text-center bg-[#fbeccd] text-sm cursor-pointer"
+                        className="w-10 h-7 rounded-lg text-center bg-[#e8effa] text-sm cursor-pointer"
                       >
                         {ICON_OPTIONS.map((ic) => (
                           <option key={ic} value={ic}>{ic}</option>
@@ -867,7 +867,7 @@ export default function SmartNoteWorkspace({
                       <button
                         type="button"
                         onClick={() => setRecommendedProducts(recommendedProducts.filter((_, i) => i !== idx))}
-                        className="text-[#8a8175] hover:text-[#d0563f]"
+                        className="text-[#6c7f9c] hover:text-[#ec2227]"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -876,7 +876,7 @@ export default function SmartNoteWorkspace({
                   <button
                     type="button"
                     onClick={() => setRecommendedProducts([...recommendedProducts, { icon: '⭐', title: '' }])}
-                    className="w-full py-1.5 rounded-xl border border-dashed text-[11.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer bg-white hover:bg-[#faf7f1]"
+                    className="w-full py-1.5 rounded-xl border border-dashed text-[11.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer bg-white hover:bg-[#f5f8fd]"
                     style={{ borderColor: '#f0b357', color: T.primaryDark }}
                   >
                     <Plus className="w-3.5 h-3.5" /> Thêm sản phẩm gợi ý
@@ -926,7 +926,7 @@ export default function SmartNoteWorkspace({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-extrabold" style={{ color: T.textHeading }}>
-                    {sn.full_name} <span className="font-mono font-normal text-[#8a8175]">({sn.cif})</span>
+                    {sn.full_name} <span className="font-mono font-normal text-[#6c7f9c]">({sn.cif})</span>
                   </span>
                   <span className="text-[10.5px] font-mono" style={{ color: T.textMuted }}>
                     {sn.interaction_date} {sn.interaction_time}

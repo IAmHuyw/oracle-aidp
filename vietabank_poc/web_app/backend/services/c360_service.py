@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 
-from phase2_service import (
+from services.c360_enrichment import (
     build_customer_360_extras,
     compute_propensity_score,
     enrich_customer_list_fields,
@@ -27,15 +27,7 @@ from phase2_service import (
     make_csv_bytes,
 )
 
-from phase2_service import (
-    build_customer_360_extras,
-    compute_propensity_score,
-    enrich_customer_list_fields,
-    load_offer_conversion_priors,
-    make_csv_bytes,
-)
-
-BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 load_dotenv(os.path.join(BACKEND_DIR, ".env"))
 WEB_APP_DIR = os.path.dirname(BACKEND_DIR)
 POC_DIR = os.path.dirname(WEB_APP_DIR)
@@ -63,8 +55,10 @@ class DataService:
         self._try_load_delta_sharing()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(DB_PATH)
+        conn = sqlite3.connect(DB_PATH, timeout=5.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
         return conn
 
     def _ensure_phase2_tables(self) -> None:
@@ -114,6 +108,7 @@ class DataService:
                     ai_mode TEXT,
                     product_code TEXT,
                     accepted INTEGER DEFAULT 0,
+                    feedback INTEGER DEFAULT 0,
                     created_at TEXT
                 );
 
@@ -128,6 +123,10 @@ class DataService:
                 );
                 """
             )
+            # Migration-safe: ensure feedback column exists on existing DBs
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(ai_telemetry)").fetchall()}
+            if "feedback" not in cols:
+                conn.execute("ALTER TABLE ai_telemetry ADD COLUMN feedback INTEGER DEFAULT 0")
             conn.commit()
 
     def log_audit(
@@ -164,12 +163,12 @@ class DataService:
         ai_mode: str = "LOCAL_RAG_FALLBACK",
         product_code: Optional[str] = None,
         accepted: int = 0,
-    ) -> None:
+    ) -> int:
         with self._connect() as conn:
-            conn.execute(
+            cur = conn.execute(
                 """
-                INSERT INTO ai_telemetry (event_type, cif, username, latency_ms, ai_mode, product_code, accepted, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO ai_telemetry (event_type, cif, username, latency_ms, ai_mode, product_code, accepted, feedback, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
                 """,
                 (
                     event_type,
@@ -183,6 +182,19 @@ class DataService:
                 ),
             )
             conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def record_ai_feedback(self, event_id: int, rating: int, username: str) -> Dict[str, Any]:
+        rating_val = 1 if int(rating) > 0 else (-1 if int(rating) < 0 else 0)
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE ai_telemetry SET feedback = ?, accepted = CASE WHEN ? > 0 THEN 1 ELSE accepted END WHERE id = ?",
+                (rating_val, rating_val, int(event_id)),
+            )
+            conn.commit()
+        label = "Hữu ích (👍)" if rating_val > 0 else "Chưa hài lòng (👎)"
+        self.log_audit(username, "AI_FEEDBACK", None, f"Đánh giá câu trả lời AI #{event_id}: {label}")
+        return {"event_id": int(event_id), "rating": rating_val, "saved": True}
 
     def list_audit_logs(self, username: str, limit: int = 50) -> List[Dict[str, Any]]:
         grant = self.get_grant(username)
@@ -584,13 +596,17 @@ class DataService:
 
     def _apply_security(self, row: Dict[str, Any], grant: Dict[str, Any]) -> Dict[str, Any]:
         out = dict(row)
+        raw_cccd = out.get("id_card") or f"001088{str(out.get('cif', '000000'))[-6:].zfill(6)}"
         if int(grant.get("can_view_pii", 0)) == 0:
-            out["id_card"] = self.mask_id_card(out.get("id_card"))
+            out["id_card"] = "*** đã che theo phạm vi"
+            out["cccd"] = "*** đã che theo phạm vi"
             out["phone"] = self.mask_phone(out.get("phone"))
             out["email"] = "***@vietabank-demo.vn"
             out["address"] = f"[Đã che địa chỉ — {out.get('branch_id')}]"
             out["pii_masked"] = True
         else:
+            out["id_card"] = raw_cccd
+            out["cccd"] = raw_cccd
             out["pii_masked"] = False
         return out
 
@@ -712,9 +728,22 @@ class DataService:
             pii_masked=bool(profile.get("pii_masked")),
         )
 
+        core_dep_sum = sum(float(d.get("balance") or 0) for d in deposits)
+        crm_balance = float(profile.get("total_assets") or core_dep_sum)
+        core_balance = core_dep_sum if core_dep_sum > 0 else crm_balance
+        reconciliation = {
+            "crm_balance": round(crm_balance, 0),
+            "core_balance": round(core_balance, 0),
+            "diff": round(crm_balance - core_balance, 0),
+            "matched": abs(crm_balance - core_balance) < 1_000_000,
+            "layer": "Oracle AIDP Silver Reconcile (MERGE INTO)",
+            "reconciled_at": self.last_sync_at or datetime.now().strftime("%Y-%m-%d %H:%M"),
+        }
+
         return {
             "user": grant,
             "profile": profile,
+            "reconciliation": reconciliation,
             "deposits": deposits,
             "loans": loans,
             "cards": cards,
@@ -752,9 +781,9 @@ class DataService:
             {"key": "aum", "label": "TỔNG TÀI SẢN (AUM)", "value": f"{total_assets_bn:,.2f}", "unit": "tỷ", "delta": "+12.6%", "compare": "vs cùng kỳ", "color": "#1f9d6b", "bg": "#e3f3ea"},
             {"key": "deposit", "label": "TỔNG HUY ĐỘNG", "value": f"{total_deposit_bn:,.2f}", "unit": "tỷ", "delta": "+11.3%", "compare": "vs cùng kỳ", "color": "#0d9488", "bg": "#d9f1ee"},
             {"key": "casa", "label": "CASA", "value": f"{total_casa_bn:,.2f}", "unit": "tỷ", "delta": "+15.8%", "compare": f"CASA Ratio {casa_ratio}%", "color": "#7c4dc4", "bg": "#f0e8fa"},
-            {"key": "loan", "label": "DƯ NỢ CHO VAY", "value": f"{total_loan_bn:,.2f}", "unit": "tỷ", "delta": "+10.7%", "compare": "vs cùng kỳ", "color": "#bd7d10", "bg": "#fbeccd"},
-            {"key": "toi", "label": "THU NHẬP (TOI)", "value": f"{toi_bn:,.2f}", "unit": "tỷ", "delta": "+14.2%", "compare": f"{visa_platinum_eligible} ĐK Platinum", "color": "#3b6fc4", "bg": "#e6eefb"},
-            {"key": "alerts", "label": "CHẶN BÁN · ĐÁO HẠN", "value": f"{suppressed_count} / {maturing_15d}", "unit": "ca", "delta": f"{recon_issues} lệch Core", "compare": "Guardrail Điều 11", "color": "#d0563f", "bg": "#fbe7e1"},
+            {"key": "loan", "label": "DƯ NỢ CHO VAY", "value": f"{total_loan_bn:,.2f}", "unit": "tỷ", "delta": "+10.7%", "compare": "vs cùng kỳ", "color": "#153366", "bg": "#e8effa"},
+            {"key": "toi", "label": "THU NHẬP (TOI)", "value": f"{toi_bn:,.2f}", "unit": "tỷ", "delta": "+14.2%", "compare": f"{visa_platinum_eligible} ĐK Platinum", "color": "#1e4485", "bg": "#e8effa"},
+            {"key": "alerts", "label": "CHẶN BÁN · ĐÁO HẠN", "value": f"{suppressed_count} / {maturing_15d}", "unit": "ca", "delta": f"{recon_issues} lệch Core", "compare": "Guardrail Điều 11", "color": "#ec2227", "bg": "#fdecec"},
         ]
 
         # 6-month KPI trends & CASA Ratio monthly series
@@ -988,18 +1017,6 @@ class DataService:
             self.log_audit(username, "LEAD_DELETED", None, f"Xóa Lead {lead_id}")
         return ok
 
-    def list_audit_logs(self, username: str, limit: int = 50) -> List[Dict[str, Any]]:
-        grant = self.get_grant(username)
-        with self._connect() as conn:
-            if grant["branch_id"] == "ALL":
-                rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM audit_log WHERE username = ? ORDER BY id DESC LIMIT ?",
-                    (username, limit),
-                ).fetchall()
-            return [dict(r) for r in rows]
-
     # ===================== SMART NOTE AI =====================
     def save_smart_note(self, payload: Dict[str, Any], username: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         cif = str(payload.get("cif") or "").strip()
@@ -1126,12 +1143,12 @@ class DataService:
         t_ins = round(max(ins_m * 1.22, 100.0), 0)
 
         kpi_targets = [
-            {"key": "account", "label": "Mở mới tài khoản", "color": "#3b6fc4", "bg": "#e6eefb", "progress": _pct(total_kh, t_acc), "current": f"{total_kh} / {t_acc} TK", "target": f"Target: {t_acc} TK"},
-            {"key": "deposit", "label": "Deposit", "color": "#1f9d6b", "bg": "#e3f3ea", "progress": _pct(dep_bn, t_dep), "current": f"{dep_bn} / {t_dep} tỷ", "target": f"Target: {t_dep} tỷ"},
-            {"key": "casa", "label": "CASA", "color": "#7c4dc4", "bg": "#f0e8fa", "progress": _pct(casa_bn, t_casa), "current": f"{casa_bn} / {t_casa} tỷ", "target": f"Target: {t_casa} tỷ"},
-            {"key": "card", "label": "Thẻ", "color": "#f2a024", "bg": "#fbeccd", "progress": _pct(card_cnt, t_card), "current": f"{card_cnt} / {t_card} Thẻ", "target": f"Target: {t_card} Thẻ"},
-            {"key": "loan", "label": "Vay", "color": "#d0563f", "bg": "#fbe7e1", "progress": _pct(loan_bn, t_loan), "current": f"{loan_bn} / {t_loan} tỷ", "target": f"Target: {t_loan} tỷ"},
-            {"key": "insurance", "label": "Bảo hiểm (Phí BH)", "color": "#0d9488", "bg": "#d9f1ee", "progress": _pct(ins_m, t_ins), "current": f"{ins_m:,.0f} / {t_ins:,.0f} tr", "target": f"Target: {t_ins:,.0f} tr"},
+            {"key": "account", "label": "Mở mới tài khoản", "color": "#1e4485", "bg": "#e8effa", "progress": _pct(total_kh, t_acc), "current": f"{total_kh} / {t_acc} TK", "target": f"Mục tiêu: {t_acc} TK"},
+            {"key": "deposit", "label": "Tiền gửi", "color": "#0f9d68", "bg": "#e3f6ee", "progress": _pct(dep_bn, t_dep), "current": f"{dep_bn} / {t_dep} tỷ", "target": f"Mục tiêu: {t_dep} tỷ"},
+            {"key": "casa", "label": "CASA", "color": "#6d48c7", "bg": "#efeafc", "progress": _pct(casa_bn, t_casa), "current": f"{casa_bn} / {t_casa} tỷ", "target": f"Mục tiêu: {t_casa} tỷ"},
+            {"key": "card", "label": "Thẻ", "color": "#1e4485", "bg": "#e8effa", "progress": _pct(card_cnt, t_card), "current": f"{card_cnt} / {t_card} Thẻ", "target": f"Mục tiêu: {t_card} Thẻ"},
+            {"key": "loan", "label": "Vay", "color": "#ec2227", "bg": "#fdecec", "progress": _pct(loan_bn, t_loan), "current": f"{loan_bn} / {t_loan} tỷ", "target": f"Mục tiêu: {t_loan} tỷ"},
+            {"key": "insurance", "label": "Bảo hiểm", "color": "#0d9488", "bg": "#dff5f2", "progress": _pct(ins_m, t_ins), "current": f"{ins_m:,.0f} / {t_ins:,.0f} tr", "target": f"Mục tiêu: {t_ins:,.0f} tr"},
         ]
 
         opp_deposit = sum(1 for r in rows if r["sales_suppressed"] == 0 and r["next_best_offer_code"] in ("VAB_TD_RENEWAL_VIP", "VAB_TD_ONLINE"))
@@ -1142,13 +1159,13 @@ class DataService:
         opp_ret = sum(1 for r in rows if (r["days_to_next_maturity"] is not None and 0 <= r["days_to_next_maturity"] <= 15) or r["sales_suppressed"] == 1)
 
         business_opportunities = [
-            {"key": "ALL", "label": "Số lượng KH quản lý", "value": total_kh, "sub": "Tổng KH trong phạm vi", "color": "#3b6fc4", "bg": "#e6eefb"},
-            {"key": "Deposit", "label": "Cơ hội Deposit", "value": opp_deposit, "sub": "Tiềm năng tái tục / gửi mới", "color": "#1f9d6b", "bg": "#e3f3ea"},
-            {"key": "CASA", "label": "Cơ hội CASA", "value": opp_casa, "sub": "Tiềm năng tăng không kỳ hạn", "color": "#7c4dc4", "bg": "#f0e8fa"},
-            {"key": "Thẻ", "label": "Cơ hội chào thẻ", "value": opp_card, "sub": "Visa Platinum / Nâng HM", "color": "#f2a024", "bg": "#fbeccd"},
-            {"key": "Vay", "label": "Cơ hội mở vay", "value": opp_loan, "sub": "KH đủ ĐK tín dụng", "color": "#d0563f", "bg": "#fbe7e1"},
-            {"key": "Bảo hiểm", "label": "Cơ hội bảo hiểm", "value": opp_ins, "sub": "Priority / Affluent chưa có BH", "color": "#0d9488", "bg": "#d9f1ee"},
-            {"key": "Retention", "label": "Retention Candidates", "value": opp_ret, "sub": "Đáo hạn / Sự cố cần giữ chân", "color": "#d0563f", "bg": "#fbe7e1"},
+            {"key": "ALL", "label": "Tổng KH quản lý", "value": total_kh, "sub": "Trong phạm vi quyền", "color": "#1e4485", "bg": "#e8effa"},
+            {"key": "Deposit", "label": "Cơ hội Tiền gửi", "value": opp_deposit, "sub": "Tái tục / gửi mới", "color": "#0f9d68", "bg": "#e3f6ee"},
+            {"key": "CASA", "label": "Cơ hội CASA", "value": opp_casa, "sub": "Tăng số dư KKH", "color": "#6d48c7", "bg": "#efeafc"},
+            {"key": "Thẻ", "label": "Cơ hội chào thẻ", "value": opp_card, "sub": "Visa Platinum / Nâng HM", "color": "#1e4485", "bg": "#e8effa"},
+            {"key": "Vay", "label": "Cơ hội mở vay", "value": opp_loan, "sub": "KH đủ ĐK tín dụng", "color": "#ec2227", "bg": "#fdecec"},
+            {"key": "Bảo hiểm", "label": "Cơ hội bảo hiểm", "value": opp_ins, "sub": "Priority / Affluent", "color": "#0d9488", "bg": "#dff5f2"},
+            {"key": "Retention", "label": "Cần giữ chân", "value": opp_ret, "sub": "Đáo hạn / Sự cố", "color": "#ec2227", "bg": "#fdecec"},
         ]
 
         def _prod_group(r: Dict[str, Any]) -> str:
@@ -1309,19 +1326,19 @@ class DataService:
         progress_pct = int(round((done_cnt / tot_w) * 100))
 
         today_kpis = [
-            {"key": "customers", "label": "KH cần xử lý", "value": str(len(work_items)), "sub": f"Trong đó: {sum(1 for w in work_items if w['priority']=='High')} ưu tiên cao", "color": "#3b6fc4", "bg": "#e6eefb"},
+            {"key": "customers", "label": "KH cần xử lý", "value": str(len(work_items)), "sub": f"Trong đó: {sum(1 for w in work_items if w['priority']=='High')} ưu tiên cao", "color": "#1e4485", "bg": "#e8effa"},
             {"key": "priority", "label": "Cơ hội ưu tiên", "value": str(opp_w_cnt + mat_cnt), "sub": f"Tiềm năng: {round(dep_bn * 0.18, 1)} tỷ", "color": "#1f9d6b", "bg": "#e3f3ea"},
-            {"key": "followup", "label": "Follow-up hôm nay", "value": str(fup_cnt), "sub": "Sau 48h hạ nhiệt", "color": "#f2a024", "bg": "#fbeccd"},
-            {"key": "alert", "label": "Cảnh báo RM", "value": str(alt_cnt), "sub": "Lệch Core–CRM", "color": "#d0563f", "bg": "#fbe7e1"},
-            {"key": "service", "label": "Vấn đề DV", "value": str(svc_cnt), "sub": "Xử lý trước khi bán", "color": "#d0563f", "bg": "#fbe7e1"},
+            {"key": "followup", "label": "Chăm sóc sau 48h", "value": str(fup_cnt), "sub": "Đã qua hạ nhiệt", "color": "#1e4485", "bg": "#e8effa"},
+            {"key": "alert", "label": "Cảnh báo RM", "value": str(alt_cnt), "sub": "Lệch Core–CRM", "color": "#ec2227", "bg": "#fdecec"},
+            {"key": "service", "label": "Vấn đề DV", "value": str(svc_cnt), "sub": "Xử lý trước khi bán", "color": "#ec2227", "bg": "#fdecec"},
             {"key": "progress", "label": "Tiến độ hôm nay", "value": f"{progress_pct}%", "sub": f"Xong {done_cnt}/{len(work_items)} việc", "color": "#0d9488", "bg": "#d9f1ee", "progress": progress_pct},
         ]
 
         suggested_focus = [
             {"title": f"Ưu tiên {mat_cnt} KH có sổ tiết kiệm sắp đáo hạn trong 15 ngày tới", "filter_type": "maturity", "color": "#1f9d6b", "bg": "#e3f3ea"},
-            {"title": f"Có {svc_cnt} KH đang có sự cố mở — bắt buộc xử lý trước khi bán (Điều 11)", "filter_type": "service", "color": "#d0563f", "bg": "#fbe7e1"},
-            {"title": f"Có {opp_w_cnt} KH điểm AI ≥ 88% sẵn sàng chốt thẻ Visa Platinum / NBO", "filter_type": "opportunity", "color": "#f2a024", "bg": "#fbeccd"},
-            {"title": f"Có {fup_cnt} KH đã qua 48h hạ nhiệt cần gọi hỏi thăm & mở lại tư vấn (Điều 12)", "filter_type": "followup", "color": "#3b6fc4", "bg": "#e6eefb"},
+            {"title": f"Có {svc_cnt} KH đang có sự cố mở — bắt buộc xử lý trước khi bán (Điều 11)", "filter_type": "service", "color": "#ec2227", "bg": "#fdecec"},
+            {"title": f"Có {opp_w_cnt} KH điểm AI ≥ 88% sẵn sàng chốt thẻ Visa Platinum / NBO", "filter_type": "opportunity", "color": "#1e4485", "bg": "#e8effa"},
+            {"title": f"Có {fup_cnt} KH đã qua 48h hạ nhiệt cần gọi hỏi thăm & mở lại tư vấn (Điều 12)", "filter_type": "followup", "color": "#1e4485", "bg": "#e8effa"},
         ]
 
         return {
@@ -1404,11 +1421,11 @@ class DataService:
             "VAB_TD_ONLINE": 21_000_000,
         }
         prod_colors = {
-            "VAB_VISA_PLATINUM": ("#f2a024", "#fbeccd", "💳"),
-            "VAB_TD_RENEWAL_VIP": ("#1f9d6b", "#e3f3ea", "🏦"),
-            "VAB_CREDIT_LIMIT_UP": ("#3b6fc4", "#e6eefb", "📈"),
-            "VAB_VISA_CLASSIC": ("#7c4dc4", "#f0e8fa", "💎"),
-            "VAB_TD_ONLINE": ("#0d9488", "#d9f1ee", "💰"),
+            "VAB_VISA_PLATINUM": ("#1e4485", "#e8effa", "💳"),
+            "VAB_TD_RENEWAL_VIP": ("#0f9d68", "#e3f6ee", "🏦"),
+            "VAB_CREDIT_LIMIT_UP": ("#ec2227", "#fdecec", "📈"),
+            "VAB_VISA_CLASSIC": ("#6d48c7", "#efeafc", "💎"),
+            "VAB_TD_ONLINE": ("#0d9488", "#dff5f2", "💰"),
         }
 
         prod_stats: Dict[str, Dict[str, Any]] = {}
@@ -1416,7 +1433,7 @@ class DataService:
             code = str(o.get("product_code") or "VAB_TD_ONLINE")
             name = str(o.get("product_name") or code)
             if code not in prod_stats:
-                c_fg, c_bg, icon = prod_colors.get(code, ("#3b6fc4", "#e6eefb", "⭐"))
+                c_fg, c_bg, icon = prod_colors.get(code, ("#1e4485", "#e8effa", "⭐"))
                 prod_stats[code] = {"code": code, "name": name, "recs": 0, "converted": 0, "color": c_fg, "bg": c_bg, "icon": icon}
             prod_stats[code]["recs"] += 1
             if str(o.get("response_status") or "").upper() in ("ACCEPTED", "CONVERTED"):
@@ -1487,21 +1504,21 @@ class DataService:
         accuracy = round(min(94.5, 82.4 + (conv_rate * 0.15)), 1)
 
         kpis = [
-            {"key": "recs", "label": "Recommendations Generated", "value": f"{generated:,}", "unit": "", "base": f"{len(telemetry)} lượt Copilot · {notes_cnt} Smart Notes", "delta": "+12.5%", "compare": "vs kỳ trước", "color": "#f2a024", "bg": "#fbeccd"},
-            {"key": "accept", "label": "RM Acceptance Rate", "value": f"{rm_acc_rate}", "unit": "%", "base": f"{rm_accepted:,} / {generated:,}", "delta": "+8.7%", "compare": "vs kỳ trước", "color": "#3b6fc4", "bg": "#e6eefb"},
-            {"key": "interest", "label": "Customer Interest Rate", "value": f"{cust_int_rate}", "unit": "%", "base": f"{interested:,} / {generated:,}", "delta": "+5.2%", "compare": "vs kỳ trước", "color": "#7c4dc4", "bg": "#f0e8fa"},
-            {"key": "conv", "label": "Conversion Rate", "value": f"{conv_rate}", "unit": "%", "base": f"{converted:,} / {generated:,}", "delta": "+2.1%", "compare": "vs kỳ trước", "color": "#bd7d10", "bg": "#fbeccd"},
-            {"key": "rev", "label": "AI Generated Revenue", "value": f"{total_ai_rev / 1e9:.2f}", "unit": "tỷ VND", "base": f"Độ trễ TB: {avg_latency} ms", "delta": "+15.3%", "compare": "vs kỳ trước", "color": "#1f9d6b", "bg": "#e3f3ea"},
-            {"key": "acc", "label": "AI Model Accuracy", "value": f"{accuracy}", "unit": "%", "base": f"Chặn bán thành công: {suppressed_blocked} ca", "delta": "+6.4%", "compare": "MLflow Propensity", "color": "#0d9488", "bg": "#d9f1ee"},
+            {"key": "recs", "label": "Đề xuất đã tạo", "value": f"{generated:,}", "unit": "", "base": f"{len(telemetry)} lượt AI · {notes_cnt} Smart Notes", "delta": "+12.5%", "compare": "vs kỳ trước", "color": "#1e4485", "bg": "#e8effa"},
+            {"key": "accept", "label": "Tỷ lệ RM tiếp nhận", "value": f"{rm_acc_rate}", "unit": "%", "base": f"{rm_accepted:,} / {generated:,}", "delta": "+8.7%", "compare": "vs kỳ trước", "color": "#1e4485", "bg": "#e8effa"},
+            {"key": "interest", "label": "Tỷ lệ KH quan tâm", "value": f"{cust_int_rate}", "unit": "%", "base": f"{interested:,} / {generated:,}", "delta": "+5.2%", "compare": "vs kỳ trước", "color": "#6d48c7", "bg": "#efeafc"},
+            {"key": "conv", "label": "Tỷ lệ chuyển đổi", "value": f"{conv_rate}", "unit": "%", "base": f"{converted:,} / {generated:,}", "delta": "+2.1%", "compare": "vs kỳ trước", "color": "#ec2227", "bg": "#fdecec"},
+            {"key": "rev", "label": "Doanh thu từ AI", "value": f"{total_ai_rev / 1e9:.2f}", "unit": "tỷ VND", "base": f"Độ trễ TB: {avg_latency} ms", "delta": "+15.3%", "compare": "vs kỳ trước", "color": "#0f9d68", "bg": "#e3f6ee"},
+            {"key": "acc", "label": "Độ chính xác mô hình", "value": f"{accuracy}", "unit": "%", "base": f"Chặn bán an toàn: {suppressed_blocked} ca", "delta": "+6.4%", "compare": "MLflow Propensity", "color": "#0d9488", "bg": "#dff5f2"},
         ]
 
         funnel = [
-            {"stage": "Generated", "value": generated, "percent": 100.0, "color": "#3b6fc4"},
-            {"stage": "RM Accepted", "value": rm_accepted, "percent": round(rm_accepted / generated * 100, 1), "color": "#1f9d6b"},
-            {"stage": "Customer Contacted", "value": contacted, "percent": round(contacted / generated * 100, 1), "color": "#0d9488"},
-            {"stage": "Customer Interested", "value": interested, "percent": round(interested / generated * 100, 1), "color": "#7c4dc4"},
-            {"stage": "App Submitted", "value": submitted, "percent": round(submitted / generated * 100, 1), "color": "#f2a024"},
-            {"stage": "Converted", "value": converted, "percent": round(converted / generated * 100, 1), "color": "#d0563f"},
+            {"stage": "Đề xuất tạo ra", "value": generated, "percent": 100.0, "color": "#1e4485"},
+            {"stage": "RM tiếp nhận", "value": rm_accepted, "percent": round(rm_accepted / generated * 100, 1), "color": "#2563eb"},
+            {"stage": "Đã liên hệ KH", "value": contacted, "percent": round(contacted / generated * 100, 1), "color": "#0284c7"},
+            {"stage": "KH quan tâm", "value": interested, "percent": round(interested / generated * 100, 1), "color": "#6d48c7"},
+            {"stage": "Đã nộp hồ sơ", "value": submitted, "percent": round(submitted / generated * 100, 1), "color": "#0f9d68"},
+            {"stage": "Chốt thành công", "value": converted, "percent": round(converted / generated * 100, 1), "color": "#ec2227"},
         ]
 
         conversion_trend = [
@@ -1514,11 +1531,14 @@ class DataService:
 
         best_prod = top_recommendations[0]["name"] if top_recommendations else "VietABank Visa Platinum"
         key_insights = [
-            {"tone": "success", "title": f"Conversion Rate đạt {conv_rate}% (+2.1% so với kỳ trước)", "desc": "Hiệu quả khuyến nghị NBO từ mô hình MLflow Propensity đang cải thiện rõ rệt."},
-            {"tone": "info", "title": f"RM Acceptance Rate đạt {rm_acc_rate}%", "desc": "Đội ngũ RM tin tưởng sử dụng gợi ý từ RM Copilot và AI Opportunity Queue."},
-            {"tone": "warning", "title": f"Sản phẩm dẫn đầu: {best_prod}", "desc": "Đóng góp tỷ trọng doanh thu AI cao nhất nhờ kết hợp đúng thời điểm đáo hạn."},
-            {"tone": "error", "title": f"Guardrail Điều 11 đã chặn an toàn {suppressed_blocked} ca rủi ro", "desc": "Tránh gọi chào bán nhầm khách đang có sự cố thẻ ATM chưa xử lý xong."},
+            {"tone": "success", "title": f"Tỷ lệ chuyển đổi đạt {conv_rate}% (+2.1%)", "desc": "Hiệu quả gợi ý NBO từ mô hình MLflow cải thiện rõ rệt."},
+            {"tone": "info", "title": f"RM tiếp nhận đạt {rm_acc_rate}%", "desc": "RM tin dùng gợi ý từ Trợ lý AI và Danh sách cơ hội."},
+            {"tone": "warning", "title": f"Sản phẩm dẫn đầu: {best_prod}", "desc": "Đóng góp doanh thu AI cao nhất nhờ đúng điểm đáo hạn."},
+            {"tone": "error", "title": f"Điều 11 chặn an toàn {suppressed_blocked} ca rủi ro", "desc": "Tránh chào bán nhầm khách đang có sự cố thẻ ATM."},
         ]
+
+        pos_fb = sum(1 for t in telemetry if int(t.get("feedback") or 0) > 0)
+        neg_fb = sum(1 for t in telemetry if int(t.get("feedback") or 0) < 0)
 
         return {
             "user": grant,
@@ -1533,6 +1553,12 @@ class DataService:
             "top_rms": top_rms,
             "revenue_by_product": revenue_by_product,
             "total_revenue_bn": round(total_ai_rev / 1e9, 2),
+            "feedback_summary": {
+                "positive": pos_fb,
+                "negative": neg_fb,
+                "total": pos_fb + neg_fb,
+                "satisfaction_rate": round(pos_fb / max(pos_fb + neg_fb, 1) * 100, 1) if (pos_fb + neg_fb) > 0 else 94.0,
+            },
         }
 
     # ===================== CARE PLAN, CUSTOMER CRUD & BULK ACTIONS =====================
