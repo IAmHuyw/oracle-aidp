@@ -20,6 +20,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import VabSelect from '../components/VabSelect'
 import { avatarColor, fmtVnd, getInitials, SectionCard, SegmentPill, T } from '../lib/theme'
 import RmCopilotPanel from '../components/RmCopilotPanel'
 import SmartNoteWorkspace from './SmartNotePage'
@@ -125,8 +126,8 @@ export default function RmPortfolioView({
                 onClick={() => setSubTab(t.key)}
                 className="inline-flex items-baseline gap-2 px-4 py-2 rounded-xl border transition cursor-pointer"
                 style={{
-                  backgroundColor: active ? T.textHeading : '#ffffff',
-                  borderColor: active ? T.textHeading : T.cardBorder,
+                  backgroundColor: active ? T.primary : T.cardBg,
+                  borderColor: active ? T.primary : T.cardBorder,
                 }}
               >
                 <span className="text-[13.5px] font-extrabold" style={{ color: active ? '#ffffff' : T.textHeading }}>
@@ -230,7 +231,7 @@ export default function RmPortfolioView({
                     onClick={() => setProductFilter(active ? 'ALL' : opp.key)}
                     className="text-left p-3 rounded-xl border transition cursor-pointer hover:shadow-xs"
                     style={{
-                      backgroundColor: active ? opp.bg : '#ffffff',
+                      backgroundColor: active ? T.primaryLight : T.cardBg,
                       borderColor: active ? opp.color : T.cardBorder,
                       borderTopWidth: 3,
                       borderTopColor: opp.color,
@@ -252,7 +253,7 @@ export default function RmPortfolioView({
           </SectionCard>
 
           {/* 3. AI Opportunity Queue */}
-          <div className="rounded-2xl border overflow-hidden" style={{ backgroundColor: '#f5f8fd', borderColor: T.cardBorder }}>
+          <div className="rounded-2xl border overflow-hidden" style={{ backgroundColor: T.deepWarmBg, borderColor: T.cardBorder }}>
             <div className="p-4 flex items-center justify-between gap-3 flex-wrap" style={{ borderBottom: `1px solid ${T.divider}` }}>
               <div className="flex items-center gap-2.5">
                 <span
@@ -277,28 +278,28 @@ export default function RmPortfolioView({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                <select
+                <VabSelect
                   value={productFilter}
-                  onChange={(e) => setProductFilter(e.target.value)}
-                  className="text-xs px-3 py-1.5 rounded-xl border bg-white font-semibold"
-                  style={{ borderColor: T.cardBorder }}
-                >
-                  <option value="ALL">Tất cả sản phẩm</option>
-                  <option value="Thẻ">Thẻ</option>
-                  <option value="Deposit">Tiền gửi</option>
-                  <option value="CASA">CASA</option>
-                </select>
-                <select
+                  onChange={setProductFilter}
+                  menuMinWidth={170}
+                  options={[
+                    { value: 'ALL', label: 'Tất cả sản phẩm' },
+                    { value: 'Thẻ', label: 'Thẻ' },
+                    { value: 'Deposit', label: 'Tiền gửi' },
+                    { value: 'CASA', label: 'CASA' },
+                  ]}
+                />
+                <VabSelect
                   value={priorityFilter}
-                  onChange={(e) => setPriorityFilter(e.target.value)}
-                  className="text-xs px-3 py-1.5 rounded-xl border bg-white font-semibold"
-                  style={{ borderColor: T.cardBorder }}
-                >
-                  <option value="ALL">Mọi mức ưu tiên</option>
-                  <option value="High">Cao</option>
-                  <option value="Medium">Trung bình</option>
-                  <option value="Low">Thấp</option>
-                </select>
+                  onChange={setPriorityFilter}
+                  menuMinWidth={160}
+                  options={[
+                    { value: 'ALL', label: 'Mọi mức ưu tiên' },
+                    { value: 'High', label: 'Cao' },
+                    { value: 'Medium', label: 'Trung bình' },
+                    { value: 'Low', label: 'Thấp' },
+                  ]}
+                />
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 absolute left-2.5 top-2" style={{ color: T.textLight }} />
                   <input
@@ -452,7 +453,7 @@ export default function RmPortfolioView({
                     key={k.key}
                     className="p-3 rounded-xl border"
                     style={{
-                      backgroundColor: idx === 0 ? T.sidebarBg : '#ffffff',
+                      backgroundColor: idx === 0 ? T.sidebarBg : T.cardBg,
                       borderColor: idx === 0 ? T.sidebarBg : T.cardBorder,
                     }}
                   >
@@ -476,7 +477,7 @@ export default function RmPortfolioView({
             </div>
 
             {/* AI Suggested Focus (4 cards) */}
-            <div className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: '#f5f8fd', borderColor: '#c3d6f5' }}>
+            <div className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <span className="w-1 h-4.5 rounded-xs" style={{ backgroundColor: T.primary }} />
@@ -545,7 +546,7 @@ export default function RmPortfolioView({
                       }}
                       className="px-3 py-1 rounded-lg text-xs font-bold border transition cursor-pointer"
                       style={{
-                        backgroundColor: active ? T.primary : '#ffffff',
+                        backgroundColor: active ? T.primary : T.cardBg,
                         borderColor: active ? T.primary : T.cardBorder,
                         color: active ? '#ffffff' : T.textBody,
                       }}
@@ -578,7 +579,7 @@ export default function RmPortfolioView({
                           onClick={() => selectTodayCustomer(w.cif)}
                           className="cursor-pointer transition hover:bg-[#f5f8fd]"
                           style={{
-                            backgroundColor: isSelected ? '#e8effa' : undefined,
+                            backgroundColor: isSelected ? T.primaryLight : undefined,
                             borderBottom: `1px solid ${T.divider}`,
                             opacity: isDone ? 0.65 : 1,
                           }}
@@ -702,7 +703,7 @@ export default function RmPortfolioView({
 
           {/* Sticky Right Panel: RM Copilot + Smart Note (4 cols) */}
           <div className="xl:col-span-4 space-y-2.5 sticky top-0">
-            <div className="flex gap-1 p-1 rounded-xl border" style={{ backgroundColor: '#f5efe2', borderColor: T.cardBorder }}>
+            <div className="flex gap-1 p-1 rounded-xl border" style={{ backgroundColor: T.deepWarmBg, borderColor: T.cardBorder }}>
               {[
                 { key: 'ai', label: 'RM Copilot', icon: Sparkles },
                 { key: 'note', label: 'Smart Note', icon: FileEdit },
@@ -716,7 +717,7 @@ export default function RmPortfolioView({
                     onClick={() => setRightTab(t.key)}
                     className="flex-1 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
                     style={{
-                      backgroundColor: active ? '#ffffff' : 'transparent',
+                      backgroundColor: active ? T.cardBg : 'transparent',
                       color: active ? T.textHeading : T.textSecondary,
                       boxShadow: active ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
                     }}

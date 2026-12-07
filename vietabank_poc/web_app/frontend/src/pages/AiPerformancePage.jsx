@@ -22,7 +22,8 @@ import {
   YAxis,
 } from 'recharts'
 import { api } from '../lib/api'
-import { avatarColor, fmtVnd, getInitials, SectionCard, SvgDonut, T } from '../lib/theme'
+import VabSelect from '../components/VabSelect'
+import { avatarColor, fmtVnd, getInitials, SectionCard, SvgDonut, T, useTheme } from '../lib/theme'
 
 const KPI_ICONS = {
   recs: Zap,
@@ -34,6 +35,7 @@ const KPI_ICONS = {
 }
 
 export default function AiPerformanceView({ username, showToast }) {
+  const { isDark } = useTheme()
   const [dateRange, setDateRange] = useState('7d')
   const [branchId, setBranchId] = useState('ALL')
   const [data, setData] = useState(null)
@@ -77,35 +79,33 @@ export default function AiPerformanceView({ username, showToast }) {
     <div className="space-y-4 fade-up">
       {/* Header Filters */}
       <div className="flex items-center justify-end gap-2 flex-wrap">
-        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border text-xs font-semibold" style={{ borderColor: T.cardBorder }}>
-          <Calendar className="w-3.5 h-3.5" style={{ color: T.primary }} />
-          <select
-            value={dateRange}
-            onChange={(e) => setDateRange(e.target.value)}
-            className="bg-transparent font-bold focus:outline-none cursor-pointer"
-            style={{ color: T.textHeading }}
-          >
-            <option value="7d">01/06/2026 · 07/06/2026 (7 ngày)</option>
-            <option value="30d">Tháng 06/2026 (30 ngày)</option>
-            <option value="90d">Quý II / 2026 (90 ngày)</option>
-          </select>
-        </div>
-        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border text-xs font-semibold" style={{ borderColor: T.cardBorder }}>
-          <Filter className="w-3.5 h-3.5" style={{ color: T.textMuted }} />
-          <select
-            value={branchId}
-            onChange={(e) => setBranchId(e.target.value)}
-            className="bg-transparent font-semibold focus:outline-none cursor-pointer"
-            style={{ color: T.textHeading }}
-          >
-            <option value="ALL">Tất cả chi nhánh</option>
-            {(data.branches || []).map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.id} · {b.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <VabSelect
+          value={dateRange}
+          onChange={setDateRange}
+          icon={Calendar}
+          size="pill"
+          align="right"
+          menuMinWidth={240}
+          options={[
+            { value: '7d', label: '01/06/2026 · 07/06/2026 (7 ngày)' },
+            { value: '30d', label: 'Tháng 06/2026 (30 ngày)' },
+            { value: '90d', label: 'Quý II / 2026 (90 ngày)' },
+          ]}
+        />
+        <VabSelect
+          value={branchId}
+          onChange={setBranchId}
+          icon={Filter}
+          align="right"
+          menuMinWidth={210}
+          options={[
+            { value: 'ALL', label: 'Tất cả chi nhánh' },
+            ...(data.branches || []).map((b) => ({
+              value: b.id,
+              label: `${b.id} · ${b.name}`,
+            })),
+          ]}
+        />
       </div>
 
       {/* Row 1: 6 AI KPI Cards */}
@@ -126,7 +126,10 @@ export default function AiPerformanceView({ username, showToast }) {
                   </span>
                   <span
                     className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-                    style={{ backgroundColor: k.bg, color: k.color }}
+                    style={{
+                      backgroundColor: isDark ? 'rgba(148,163,184,0.14)' : k.bg,
+                      color: isDark && k.color === '#1e4485' ? '#60a5fa' : k.color,
+                    }}
                   >
                     <Icon className="w-3.5 h-3.5" />
                   </span>
@@ -168,17 +171,26 @@ export default function AiPerformanceView({ username, showToast }) {
 
       {/* Row 2: Recommendation Funnel + Conversion Rate Trend + Key Insights */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Recommendation Funnel (5 cols) */}
+        {/* Left-Aligned Horizontal Progress Funnel (5 cols) */}
         <SectionCard
           className="lg:col-span-5"
           title="Phễu chuyển đổi đề xuất"
+          action={
+            <span
+              className="text-[11px] font-bold px-2.5 py-0.5 rounded-full tabular-nums"
+              style={{ backgroundColor: T.successBg, color: T.successDark }}
+            >
+              Chốt {funnel[funnel.length - 1]?.percent || 0}%
+            </span>
+          }
           bodyClassName="px-4 pb-4 pt-1"
         >
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             {funnel.map((st, idx) => {
-              const widthPct = Math.max(16, Math.round((st.value / maxFunnelVal) * 100))
+              const widthPct = Math.max(8, Math.round((st.value / maxFunnelVal) * 100))
+              const isLast = idx === funnel.length - 1
               return (
-                <div key={st.stage} className="space-y-1">
+                <div key={st.stage} className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: st.color }} />
@@ -192,23 +204,26 @@ export default function AiPerformanceView({ username, showToast }) {
                       </span>
                       <span
                         className="font-extrabold w-12 text-right"
-                        style={{ color: st.percent >= 50 ? T.successDark : T.textSecondary }}
+                        style={{ color: isLast || st.percent >= 50 ? T.successDark : T.textSecondary }}
                       >
                         {st.percent}%
                       </span>
                     </div>
                   </div>
-                  <div className="h-4.5 rounded-md overflow-hidden flex items-center justify-center" style={{ backgroundColor: T.divider }}>
+                  <div
+                    className="h-3.5 rounded-full overflow-hidden"
+                    style={{ backgroundColor: isDark ? 'rgba(30, 49, 82, 0.65)' : '#e9f0fa' }}
+                  >
                     <div
-                      className="h-full rounded-md transition-all"
-                      style={{ width: `${widthPct}%`, backgroundColor: st.color, opacity: 0.92 }}
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{ width: `${widthPct}%`, backgroundColor: st.color }}
                     />
                   </div>
                 </div>
               )
             })}
           </div>
-          <div className="mt-3 pt-2.5 flex items-center justify-between text-xs" style={{ borderTop: `1px solid ${T.divider}`, color: T.textMuted }}>
+          <div className="mt-3.5 pt-2.5 flex items-center justify-between text-xs" style={{ borderTop: `1px solid ${T.divider}`, color: T.textMuted }}>
             <span>
               Tỷ lệ chuyển đổi tổng thể:{' '}
               <strong style={{ color: T.successDark }}>{funnel[funnel.length - 1]?.percent || 0}%</strong>
@@ -309,7 +324,7 @@ export default function AiPerformanceView({ username, showToast }) {
                       <div className="flex items-center gap-2 min-w-0">
                         <span
                           className="w-7 h-7 rounded-lg flex items-center justify-center text-sm shrink-0"
-                          style={{ backgroundColor: p.bg }}
+                          style={{ backgroundColor: isDark ? 'rgba(148,163,184,0.14)' : p.bg }}
                         >
                           {p.icon}
                         </span>

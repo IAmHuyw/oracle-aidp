@@ -10,16 +10,18 @@ import {
   Gauge,
   LogOut,
   Menu,
+  Moon,
   RefreshCw,
   Shield,
   Sparkles,
+  Sun,
   Target,
   UserCheck,
   Users,
   X,
 } from 'lucide-react'
 import { api, clearAuthToken, getAuthToken } from './lib/api'
-import { ROLE_LABELS, T } from './lib/theme'
+import { ROLE_LABELS, T, useTheme } from './lib/theme'
 import LoginPage from './pages/LoginPage'
 import ExecutiveDashboardView from './pages/DashboardPage'
 import CustomerListView from './pages/CustomerListPage'
@@ -46,6 +48,7 @@ function readInitialHash() {
 }
 
 export default function App() {
+  const { isDark, toggleTheme } = useTheme()
   const initialRoute = readInitialHash()
   // Auth Session State
   const [authUser, setAuthUser] = useState(null)
@@ -399,7 +402,11 @@ export default function App() {
         className={`fixed inset-y-0 left-0 z-40 w-[248px] shrink-0 h-full flex flex-col select-none transform transition-transform duration-200 ease-out lg:static lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
         }`}
-        style={{ background: 'linear-gradient(180deg, #132d5e 0%, #0c1f44 100%)' }}
+        style={{
+          background: isDark
+            ? 'linear-gradient(180deg, #0b1833 0%, #071021 100%)'
+            : 'linear-gradient(180deg, #132d5e 0%, #0c1f44 100%)',
+        }}
       >
         {/* Brand Logo */}
         <div
@@ -557,6 +564,25 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Light / Dark Mode Icon Button */}
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+              aria-label={isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+              className="w-8 h-8 rounded-full inline-flex items-center justify-center border bg-white hover:bg-[#f5f8fd] transition cursor-pointer"
+              style={{
+                borderColor: T.cardBorder,
+                color: T.textSecondary,
+              }}
+            >
+              {isDark ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4" style={{ color: T.primary }} />
+              )}
+            </button>
+
             {/* Live OCI GenAI Pill */}
             <div
               className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-semibold border bg-white"

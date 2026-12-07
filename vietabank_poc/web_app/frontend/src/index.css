@@ -1,38 +1,83 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
   --vab-primary: #1e4485;
-  --vab-primary-dark: #142f61;
-  --vab-primary-light: #e8f0fc;
-  --vab-brand-red: #ec2227;
-  --vab-sidebar-bg: #0f2447;
-  --vab-sidebar-border: rgba(255, 255, 255, 0.11);
+  --vab-primary-dark: #153366;
+  --vab-primary-light: #e8effa;
+  --vab-accent: #ec2227;
+  --vab-accent-dark: #c4191e;
+  --vab-accent-bg: #fdecec;
+  --vab-sidebar-bg: #0e2248;
+  --vab-sidebar-border: rgba(255, 255, 255, 0.10);
   --vab-page-bg: #f3f6fb;
   --vab-card-bg: #ffffff;
-  --vab-card-border: #dde5f0;
+  --vab-card-border: #dce4f0;
   --vab-card-hover: #f5f8fd;
-  --vab-divider: #eaf0f7;
-  --vab-warm-bg: #f5f8fd;
-  --vab-deep-warm-bg: #edf3fb;
+  --vab-divider: #e8eef6;
+  --vab-warm-bg: #f6f9fd;
+  --vab-deep-warm-bg: #eef3fa;
   --vab-text-heading: #0f1f3d;
-  --vab-text-body: #27364d;
-  --vab-text-secondary: #4f607a;
-  --vab-text-muted: #6e7f98;
-  --vab-text-light: #93a3ba;
-  --vab-success: #128a5c;
-  --vab-success-dark: #0d6845;
-  --vab-success-bg: #e2f5ec;
-  --vab-error: #dc2626;
+  --vab-text-body: #25354f;
+  --vab-text-secondary: #4b5f7c;
+  --vab-text-muted: #6c7f9c;
+  --vab-text-light: #94a3b8;
+  --vab-success: #0f9d68;
+  --vab-success-dark: #0b744d;
+  --vab-success-bg: #e3f6ee;
+  --vab-error: #ec2227;
   --vab-error-dark: #b91c1c;
   --vab-error-bg: #fdecec;
   --vab-warning: #b45309;
   --vab-warning-bg: #fef3c7;
   --vab-blue: #1e4485;
-  --vab-blue-bg: #e8f0fc;
-  --vab-purple: #6344c4;
+  --vab-blue-bg: #e8effa;
+  --vab-purple: #6d48c7;
   --vab-purple-bg: #efeafc;
-  --vab-teal: #0f766e;
-  --vab-teal-bg: #ddf3f0;
+  --vab-teal: #0d9488;
+  --vab-teal-bg: #dff5f2;
+  --vab-gold: #b45309;
+  --vab-gold-bg: #fef3c7;
+}
+
+html.dark {
+  color-scheme: dark;
+  --vab-primary: #2d68d8;
+  --vab-primary-dark: #93c5fd;
+  --vab-primary-light: rgba(59, 130, 246, 0.16);
+  --vab-accent: #f0383d;
+  --vab-accent-dark: #ff6b6f;
+  --vab-accent-bg: rgba(236, 34, 39, 0.16);
+  --vab-sidebar-bg: #071021;
+  --vab-sidebar-border: rgba(148, 163, 184, 0.14);
+  --vab-page-bg: #08101f;
+  --vab-card-bg: #0f1a2e;
+  --vab-card-border: #1e3152;
+  --vab-card-hover: #152440;
+  --vab-divider: #192946;
+  --vab-warm-bg: #132038;
+  --vab-deep-warm-bg: #0c1527;
+  --vab-text-heading: #f1f5f9;
+  --vab-text-body: #cbd5e1;
+  --vab-text-secondary: #94a3b8;
+  --vab-text-muted: #7f96b8;
+  --vab-text-light: #647b9e;
+  --vab-success: #34d399;
+  --vab-success-dark: #6ee7b7;
+  --vab-success-bg: rgba(16, 185, 129, 0.16);
+  --vab-error: #f87171;
+  --vab-error-dark: #fca5a5;
+  --vab-error-bg: rgba(239, 68, 68, 0.16);
+  --vab-warning: #fbbf24;
+  --vab-warning-bg: rgba(245, 158, 11, 0.16);
+  --vab-blue: #60a5fa;
+  --vab-blue-bg: rgba(59, 130, 246, 0.16);
+  --vab-purple: #a78bfa;
+  --vab-purple-bg: rgba(139, 92, 246, 0.16);
+  --vab-teal: #2dd4bf;
+  --vab-teal-bg: rgba(20, 184, 166, 0.16);
+  --vab-gold: #fbbf24;
+  --vab-gold-bg: rgba(245, 158, 11, 0.16);
 }
 
 @layer base {
@@ -51,7 +96,90 @@
     font-feature-settings: "ss01" on, "cv11" on;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    transition: background-color 0.25s ease, color 0.25s ease;
   }
+}
+
+/* ================= GLOBAL DARK MODE SURFACE & COMPONENT ADAPTATIONS ================= */
+html.dark .bg-white {
+  background-color: var(--vab-card-bg) !important;
+}
+
+html.dark .bg-\[\#f3f6fb\],
+html.dark .bg-\[\#f5f8fd\],
+html.dark .bg-\[\#f6f9fd\],
+html.dark .bg-\[\#f7f9fd\],
+html.dark .bg-\[\#f7fafe\],
+html.dark .bg-\[\#f8fbff\],
+html.dark .bg-\[\#fbf9f4\],
+html.dark .bg-\[\#eef3fa\],
+html.dark .bg-\[\#e8effa\] {
+  background-color: var(--vab-warm-bg) !important;
+}
+
+html.dark .hover\:bg-\[\#f5f8fd\]:hover,
+html.dark .hover\:bg-\[\#f6f9fd\]:hover,
+html.dark .hover\:bg-\[\#e8effa\]:hover {
+  background-color: var(--vab-card-hover) !important;
+}
+
+html.dark .border-slate-200,
+html.dark .border-\[\#dce4f0\],
+html.dark .border-\[\#dde5f0\],
+html.dark .border-\[\#e4ecf7\] {
+  border-color: var(--vab-card-border) !important;
+}
+
+html.dark input,
+html.dark select,
+html.dark textarea {
+  background-color: #0b1426 !important;
+  color: var(--vab-text-heading) !important;
+  border-color: var(--vab-card-border) !important;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: var(--vab-text-light) !important;
+}
+
+html.dark input:focus,
+html.dark select:focus,
+html.dark textarea:focus {
+  background-color: #101d36 !important;
+  border-color: #3b82f6 !important;
+}
+
+/* Inline white-surface overrides inside pages/components */
+html.dark [style*="background-color: rgb(255, 255, 255)"],
+html.dark [style*="background-color: #ffffff"],
+html.dark [style*="background-color: rgb(247, 250, 254)"],
+html.dark [style*="background-color: rgb(251, 249, 244)"] {
+  background-color: var(--vab-card-bg) !important;
+}
+
+html.dark [style*="background-color: rgb(253, 243, 227)"] {
+  background-color: rgba(245, 158, 11, 0.14) !important;
+}
+
+/* Recharts crisp dark mode styling */
+html.dark .recharts-cartesian-grid line {
+  stroke: #1e3152 !important;
+}
+
+html.dark .recharts-text {
+  fill: #94a3b8 !important;
+}
+
+html.dark .recharts-default-tooltip {
+  background-color: #0f1c33 !important;
+  border-color: #243b61 !important;
+  color: #f1f5f9 !important;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45) !important;
+}
+
+html.dark .recharts-tooltip-label {
+  color: #f8fafc !important;
 }
 
 .tabular-nums {
@@ -64,7 +192,7 @@
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: #6e7f98;
+  color: var(--vab-text-muted);
 }
 
 ::-webkit-scrollbar {
@@ -79,11 +207,20 @@
 ::-webkit-scrollbar-thumb {
   background: #cbd7e8;
   border-radius: 6px;
-  border: 2px solid #f3f6fb;
+  border: 2px solid var(--vab-page-bg);
 }
 
 ::-webkit-scrollbar-thumb:hover {
   background: #9eb4d4;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #23385c;
+  border: 2px solid var(--vab-page-bg);
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #335080;
 }
 
 @keyframes fadeUp {

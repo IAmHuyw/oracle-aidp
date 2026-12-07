@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import VabSelect from '../components/VabSelect'
 import {
   avatarColor,
   fmtBn,
@@ -228,75 +229,76 @@ export default function CustomerListView({
             />
           </div>
 
-          <select
+          <VabSelect
             value={segmentFilter}
-            onChange={(e) => {
-              setSegmentFilter(e.target.value)
+            onChange={(val) => {
+              setSegmentFilter(val)
               setPage(1)
             }}
-            className="text-xs px-3 py-2 rounded-xl border bg-white font-semibold"
-            style={{ borderColor: T.cardBorder, color: T.textHeading }}
-          >
-            <option value="ALL">Phân khúc: Tất cả</option>
-            <option value="Priority">Priority</option>
-            <option value="Affluent">Affluent</option>
-            <option value="SME">SME</option>
-            <option value="Mass">Mass</option>
-          </select>
+            menuMinWidth={180}
+            options={[
+              { value: 'ALL', label: 'Phân khúc: Tất cả' },
+              { value: 'Priority', label: 'Priority' },
+              { value: 'Affluent', label: 'Affluent' },
+              { value: 'SME', label: 'SME' },
+              { value: 'Mass', label: 'Mass' },
+            ]}
+          />
 
-          <select
+          <VabSelect
             value={careFilter}
-            onChange={(e) => {
-              setCareFilter(e.target.value)
+            onChange={(val) => {
+              setCareFilter(val)
               setPage(1)
             }}
-            className="text-xs px-3 py-2 rounded-xl border bg-white font-semibold"
-            style={{ borderColor: T.cardBorder, color: T.textHeading }}
-          >
-            <option value="ALL">Trạng thái: Tất cả</option>
-            <option value="NEED_CARE">Cần chăm sóc / Sự cố</option>
-            <option value="FOLLOW_UP">Hỏi thăm sau 48h</option>
-            <option value="STABLE">Ổn định</option>
-          </select>
+            menuMinWidth={200}
+            options={[
+              { value: 'ALL', label: 'Trạng thái: Tất cả' },
+              { value: 'NEED_CARE', label: 'Cần chăm sóc / Sự cố' },
+              { value: 'FOLLOW_UP', label: 'Hỏi thăm sau 48h' },
+              { value: 'STABLE', label: 'Ổn định' },
+            ]}
+          />
 
-          <select
+          <VabSelect
             value={branchFilter}
-            onChange={(e) => {
-              setBranchFilter(e.target.value)
+            onChange={(val) => {
+              setBranchFilter(val)
               setPage(1)
             }}
-            className="text-xs px-3 py-2 rounded-xl border bg-white font-semibold"
-            style={{ borderColor: T.cardBorder, color: T.textHeading }}
-          >
-            <option value="ALL">Chi nhánh: Tất cả</option>
-            {(filterOptions.branches || []).map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.id} · {b.name}
-              </option>
-            ))}
-          </select>
+            menuMinWidth={210}
+            options={[
+              { value: 'ALL', label: 'Chi nhánh: Tất cả' },
+              ...(filterOptions.branches || []).map((b) => ({
+                value: b.id,
+                label: `${b.id} · ${b.name}`,
+              })),
+            ]}
+          />
 
-          <select
+          <VabSelect
             value={rmFilter}
-            onChange={(e) => {
-              setRmFilter(e.target.value)
+            onChange={(val) => {
+              setRmFilter(val)
               setPage(1)
             }}
-            className="text-xs px-3 py-2 rounded-xl border bg-white font-semibold max-w-[170px]"
-            style={{ borderColor: T.cardBorder, color: T.textHeading }}
-          >
-            <option value="ALL">RM phụ trách: Tất cả</option>
-            {(filterOptions.rms || []).map((rm) => (
-              <option key={rm} value={rm}>
-                {rm}
-              </option>
-            ))}
-          </select>
+            searchable
+            searchPlaceholder="Tìm RM phụ trách..."
+            menuMinWidth={220}
+            className="max-w-[190px]"
+            options={[
+              { value: 'ALL', label: 'RM phụ trách: Tất cả' },
+              ...(filterOptions.rms || []).map((rm) => ({
+                value: rm,
+                label: rm,
+              })),
+            ]}
+          />
 
           <label
             className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer select-none"
             style={{
-              backgroundColor: suppressedOnly ? T.errorBg : '#ffffff',
+              backgroundColor: suppressedOnly ? T.errorBg : T.cardBg,
               borderColor: suppressedOnly ? '#eab7aa' : T.cardBorder,
               color: suppressedOnly ? T.errorDark : T.textSecondary,
             }}
@@ -339,7 +341,7 @@ export default function CustomerListView({
         {selectedCifs.size > 0 && (
           <div
             className="px-4 py-2.5 flex items-center gap-3 flex-wrap fade-up"
-            style={{ backgroundColor: '#fdf3e3', borderBottom: `1px solid ${T.divider}` }}
+            style={{ backgroundColor: T.warningBg, borderBottom: `1px solid ${T.divider}` }}
           >
             <span className="inline-flex items-center gap-2 text-xs font-bold" style={{ color: T.primaryDark }}>
               <span className="w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] text-white" style={{ backgroundColor: T.primary }}>
@@ -419,7 +421,7 @@ export default function CustomerListView({
                 <th className="py-2.5 px-3 lbl">Sự kiện</th>
                 <th className="py-2.5 pr-4 pl-2 lbl text-right">Thao tác</th>
               </tr>
-              <tr style={{ borderBottom: `1px solid ${T.cardBorder}`, backgroundColor: '#fbf9f4' }}>
+              <tr style={{ borderBottom: `1px solid ${T.cardBorder}`, backgroundColor: T.deepWarmBg }}>
                 <th />
                 <th />
                 <th />
@@ -461,7 +463,7 @@ export default function CustomerListView({
                   <tr
                     key={c.cif}
                     style={{
-                      backgroundColor: checked ? '#fff7e8' : idx % 2 === 0 ? '#ffffff' : '#fdfcf9',
+                      backgroundColor: checked ? T.primaryLight : idx % 2 === 0 ? T.cardBg : T.warmBg,
                       borderBottom: `1px solid ${T.divider}`,
                     }}
                     className="hover:bg-[#f5f8fd] transition"
@@ -597,19 +599,21 @@ export default function CustomerListView({
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-1.5">
               <span>Số dòng:</span>
-              <select
-                value={pageSize}
-                onChange={(e) => {
-                  setPageSize(Number(e.target.value))
+              <VabSelect
+                value={String(pageSize)}
+                onChange={(val) => {
+                  setPageSize(Number(val))
                   setPage(1)
                 }}
-                className="px-2 py-1 rounded-lg border bg-white font-bold"
-                style={{ borderColor: T.cardBorder, color: T.textHeading }}
-              >
-                <option value={10}>10</option>
-                <option value={20}>20</option>
-                <option value={50}>50</option>
-              </select>
+                size="sm"
+                align="right"
+                menuMinWidth={90}
+                options={[
+                  { value: '10', label: '10' },
+                  { value: '20', label: '20' },
+                  { value: '50', label: '50' },
+                ]}
+              />
             </div>
             <div className="flex items-center gap-1">
               <button
@@ -653,19 +657,31 @@ export default function CustomerListView({
                 <input value={newCust.email} onChange={(e) => setNewCust({ ...newCust, email: e.target.value })} placeholder="Email" className="w-full px-3 py-2 rounded-xl border" style={{ borderColor: T.cardBorder }} />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <select value={newCust.segment} onChange={(e) => setNewCust({ ...newCust, segment: e.target.value })} className="w-full px-3 py-2 rounded-xl border bg-white" style={{ borderColor: T.cardBorder }}>
-                  <option value="Priority">Priority</option>
-                  <option value="Affluent">Affluent</option>
-                  <option value="SME">SME</option>
-                  <option value="Mass">Mass</option>
-                </select>
-                <select value={newCust.branch_id} onChange={(e) => setNewCust({ ...newCust, branch_id: e.target.value })} className="w-full px-3 py-2 rounded-xl border bg-white" style={{ borderColor: T.cardBorder }}>
-                  <option value="HN01">HN01 · Hoàn Kiếm</option>
-                  <option value="HCM01">HCM01 · Sài Gòn</option>
-                  <option value="DN01">DN01 · Đà Nẵng</option>
-                  <option value="HP01">HP01 · Hải Phòng</option>
-                  <option value="CT01">CT01 · Cần Thơ</option>
-                </select>
+                <VabSelect
+                  value={newCust.segment}
+                  onChange={(val) => setNewCust({ ...newCust, segment: val })}
+                  className="w-full"
+                  menuMinWidth={160}
+                  options={[
+                    { value: 'Priority', label: 'Priority' },
+                    { value: 'Affluent', label: 'Affluent' },
+                    { value: 'SME', label: 'SME' },
+                    { value: 'Mass', label: 'Mass' },
+                  ]}
+                />
+                <VabSelect
+                  value={newCust.branch_id}
+                  onChange={(val) => setNewCust({ ...newCust, branch_id: val })}
+                  className="w-full"
+                  menuMinWidth={180}
+                  options={[
+                    { value: 'HN01', label: 'HN01 · Hoàn Kiếm' },
+                    { value: 'HCM01', label: 'HCM01 · Sài Gòn' },
+                    { value: 'DN01', label: 'DN01 · Đà Nẵng' },
+                    { value: 'HP01', label: 'HP01 · Hải Phòng' },
+                    { value: 'CT01', label: 'CT01 · Cần Thơ' },
+                  ]}
+                />
               </div>
               <input value={newCust.total_assets} onChange={(e) => setNewCust({ ...newCust, total_assets: e.target.value })} placeholder="Tổng tài sản AUM (VND)" className="w-full px-3 py-2 rounded-xl border font-mono" style={{ borderColor: T.cardBorder }} />
             </div>
