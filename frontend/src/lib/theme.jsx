@@ -182,14 +182,14 @@ export const avatarColor = (seed = '') => {
 }
 
 /* ================= REUSABLE PRIMITIVES ================= */
-export function SectionCard({ title, subtitle, action, accent = true, children, className = '', bodyClassName = 'p-4 pt-1' }) {
+export function SectionCard({ title, subtitle, action, accent = true, children, className = '', bodyClassName = 'px-5 pb-5 pt-2' }) {
   return (
     <div
       className={`bg-white rounded-2xl border overflow-hidden ${className}`}
       style={{ borderColor: T.cardBorder }}
     >
       {(title || action) && (
-        <div className="px-4.5 pt-4 pb-2.5 flex items-start justify-between gap-3">
+        <div className="px-5 pt-4.5 pb-3 flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
               {accent && (
@@ -231,7 +231,7 @@ export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = '
   return (
     <div
       onClick={onClick}
-      className={`bg-white rounded-[14px] border p-3.5 transition ${onClick ? 'cursor-pointer hover:shadow-sm' : ''}`}
+      className={`bg-white rounded-2xl border p-4.5 transition ${onClick ? 'cursor-pointer hover:shadow-sm' : ''}`}
       style={{
         borderColor: T.cardBorder,
         borderTopWidth: 3,
@@ -239,19 +239,19 @@ export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = '
         boxShadow: urgent ? '0 4px 12px rgba(208,86,63,0.08)' : undefined,
       }}
     >
-      <div className="flex items-start justify-between gap-2 mb-2">
-        <span className="lbl leading-snug line-clamp-1">{label}</span>
+      <div className="flex items-start justify-between gap-2.5 mb-2.5">
+        <span className="lbl leading-snug">{label}</span>
         {Icon && (
           <span
-            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
             style={{ backgroundColor: resolvedIconBg, color: resolvedIconColor }}
           >
-            <Icon className="w-3.5 h-3.5" />
+            <Icon className="w-4 h-4" />
           </span>
         )}
       </div>
       <div className="flex items-baseline gap-1.5 flex-wrap">
-        <span className="text-[22px] font-extrabold tabular-nums leading-tight" style={{ color: T.textHeading }}>
+        <span className="text-[24px] font-extrabold tabular-nums leading-tight" style={{ color: T.textHeading }}>
           {value}
         </span>
         {unit && (

@@ -175,7 +175,7 @@ export default function CustomerListView({
   }
 
   return (
-    <div className="space-y-4 fade-up">
+    <div className="space-y-6 fade-up">
       {/* Row 1: 5 KPI Summary Cards (Template NB) */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         {summaryKpis.map((k) => {
@@ -394,7 +394,7 @@ export default function CustomerListView({
 
         {/* 2-Tier Executive Table matching Template WB */}
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[1160px]">
+          <table className="w-full text-left border-collapse min-w-[960px]">
             <thead>
               <tr style={{ borderBottom: `1px solid ${T.divider}` }}>
                 <th className="py-2.5 pl-4 pr-2 w-10">

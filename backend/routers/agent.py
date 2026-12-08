@@ -26,7 +26,13 @@ def create_agent_router(data_svc: Any, rag_svc: Any, ai_svc: Any) -> APIRouter:
             active_cif=req.active_cif,
             history=req.history,
             enabled_tools=req.enabled_tools,
+            session_id=req.session_id,
         )
+
+    @router.delete("/session/{session_id}")
+    def clear_agent_session(session_id: str, username: str = Query("admin_vietabank")):
+        cleared = agent_svc.conv_mgr.clear_session(session_id, username)
+        return {"ok": True, "cleared": cleared, "session_id": session_id}
 
     @router.post("/feedback")
     def agent_feedback(req: AgentFeedbackRequest):

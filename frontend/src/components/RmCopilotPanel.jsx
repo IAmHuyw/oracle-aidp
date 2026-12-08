@@ -57,10 +57,19 @@ export default function RmCopilotPanel({
           <div className="text-[11px] mt-0.5 flex items-center gap-1.5" style={{ color: T.textMuted }}>
             <span
               className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: status?.ai_mode === 'OCI_GENAI_LIVE' ? T.success : T.primary }}
+              style={{
+                backgroundColor:
+                  status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
+                    ? T.success
+                    : T.primary,
+              }}
             />
             <span className="truncate">
-              {status?.ai_mode === 'OCI_GENAI_LIVE' ? `OCI GenAI Live · ${status.ai_model}` : 'Policy PDF RAG Copilot'}
+              {status?.ai_mode === 'GEMINI_LIVE'
+                ? `Gemini Live · ${status.ai_model}`
+                : status?.ai_mode === 'OCI_GENAI_LIVE'
+                  ? `OCI GenAI Live · ${status.ai_model}`
+                  : 'Policy PDF RAG Copilot'}
             </span>
           </div>
         </div>
