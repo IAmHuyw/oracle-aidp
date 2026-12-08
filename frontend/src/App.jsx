@@ -38,10 +38,12 @@ import { AidpShareModal, LeadConfirmationModal } from './components/SharedModals
 
 const VALID_TABS = new Set(['dashboard', 'list', 'c360', 'agent', 'portfolio', 'smart-note', 'ai', 'governance'])
 
-function readInitialHash() {
+function readInitialRoute() {
   if (typeof window === 'undefined') return { tab: 'dashboard', cif: '200001' }
-  const raw = window.location.hash.replace(/^#\/?/, '')
-  if (!raw) return { tab: 'dashboard', cif: '200001' }
+  const fromPath = window.location.pathname.replace(/^\/+|\/+$/g, '')
+  const fromHash = window.location.hash.replace(/^#\/?/, '')
+  const raw = fromPath || fromHash
+  if (!raw || raw === 'login') return { tab: 'dashboard', cif: '200001' }
   const [t, c] = raw.split('/')
   return {
     tab: VALID_TABS.has(t) ? t : 'dashboard',
@@ -51,7 +53,7 @@ function readInitialHash() {
 
 export default function App() {
   const { isDark, toggleTheme } = useTheme()
-  const initialRoute = readInitialHash()
+  const initialRoute = readInitialRoute()
   // Auth Session State
   const [authUser, setAuthUser] = useState(null)
   const [authChecking, setAuthChecking] = useState(true)
@@ -213,14 +215,29 @@ export default function App() {
     return () => window.removeEventListener('vab:unauthorized', onUnauth)
   }, [])
 
-  // Sync URL hash so refresh keeps current screen & CIF
+  // Sync clean URL path (/dashboard, /c360/200001, /agent...) & handle browser Back/Forward
   useEffect(() => {
-    if (typeof window === 'undefined' || !authUser) return
-    const nextHash = tab === 'c360' && selectedCif ? `#c360/${selectedCif}` : `#${tab}`
-    if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash)
+    if (typeof window === 'undefined' || authChecking) return
+    const nextPath = !authUser
+      ? '/login'
+      : tab === 'c360' && selectedCif
+        ? `/c360/${selectedCif}`
+        : `/${tab}`
+    if (window.location.pathname !== nextPath || window.location.hash) {
+      window.history.replaceState(null, '', nextPath)
     }
-  }, [tab, selectedCif, authUser])
+  }, [tab, selectedCif, authUser, authChecking])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onPopState = () => {
+      const r = readInitialRoute()
+      setTab(r.tab)
+      if (r.cif) setSelectedCif(r.cif)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
 
   useEffect(() => {
     if (!authUser) return
@@ -779,6 +796,7 @@ export default function App() {
               launchPayload={agentLaunchPayload}
               onClearLaunch={() => setAgentLaunchPayload(null)}
               onOpenCitation={openSourceDoc}
+              onOpenCustomer360={openCustomerIn360}
               onLeadCreated={() => {
                 loadWorkspaceData(username, period)
                 if (selectedCif) loadCustomer(selectedCif, username)

@@ -23,13 +23,14 @@ import {
 } from 'lucide-react'
 import { api } from '../lib/api'
 import VabSelect from '../components/VabSelect'
+import CustomerQuickDrawer from '../components/CustomerQuickDrawer'
 import { T } from '../lib/theme'
 
 /**
- * Renders inline bold (**text**), inline code (`code`), and interactive PDF citation chips ([Điều X · Tr.Y]).
+ * Renders inline bold (**text**), inline code (`code`), clickable CIF badges, and interactive PDF citation chips ([Điều X · Tr.Y]).
  */
-function InlineFormatted({ text, citations = [], onOpenCitation }) {
-  const regex = /(\[Điều\s+\d+\s*·\s*Tr\.\d+\]|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g
+function InlineFormatted({ text, citations = [], onOpenCitation, onSelectCustomer }) {
+  const regex = /(\[Điều\s+\d+\s*·\s*Tr\.\d+\]|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|\bCIF\s+2\d{5}\b|\b2\d{5}\b)/g
   const parts = String(text || '').split(regex)
 
   return parts.map((part, i) => {
@@ -42,7 +43,8 @@ function InlineFormatted({ text, citations = [], onOpenCitation }) {
         <button
           key={i}
           type="button"
-          onClick={() =>
+          onClick={(e) => {
+            e.stopPropagation()
             onOpenCitation?.(
               found || {
                 code,
@@ -50,7 +52,7 @@ function InlineFormatted({ text, citations = [], onOpenCitation }) {
                 title: `${code} — Quy định VietABank`,
               }
             )
-          }
+          }}
           className="inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded-md text-[10.5px] font-bold align-baseline border transition hover:bg-[#e8effa] cursor-pointer"
           style={{
             backgroundColor: '#f0f5fc',
@@ -71,13 +73,36 @@ function InlineFormatted({ text, citations = [], onOpenCitation }) {
       )
     }
     if (part.startsWith('`') && part.endsWith('`')) {
+      const inner = part.slice(1, -1)
+      const cifInCode = inner.match(/^(?:CIF\s*)?(2\d{5})$/i)
+      if (cifInCode && onSelectCustomer) {
+        return (
+          <button
+            key={i}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onSelectCustomer(cifInCode[1])
+            }}
+            title={`Bấm xem nhanh hồ sơ khách hàng CIF ${cifInCode[1]}`}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-mono font-bold border transition hover:shadow-xs cursor-pointer"
+            style={{
+              backgroundColor: T.primaryLight,
+              borderColor: '#b8cce8',
+              color: T.primaryDark,
+            }}
+          >
+            {inner}
+          </button>
+        )
+      }
       return (
         <code
           key={i}
           className="px-1.5 py-0.5 rounded text-[11px] font-mono"
           style={{ backgroundColor: T.deepWarmBg, color: T.textHeading }}
         >
-          {part.slice(1, -1)}
+          {inner}
         </code>
       )
     }
@@ -88,14 +113,36 @@ function InlineFormatted({ text, citations = [], onOpenCitation }) {
         </em>
       )
     }
+    const bareCif = part.match(/^(?:CIF\s+)?(2\d{5})$/i)
+    if (bareCif && onSelectCustomer) {
+      return (
+        <button
+          key={i}
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            onSelectCustomer(bareCif[1])
+          }}
+          title={`Bấm xem nhanh hồ sơ khách hàng CIF ${bareCif[1]}`}
+          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-mono font-bold border transition hover:shadow-xs cursor-pointer"
+          style={{
+            backgroundColor: T.primaryLight,
+            borderColor: '#b8cce8',
+            color: T.primaryDark,
+          }}
+        >
+          {part}
+        </button>
+      )
+    }
     return <React.Fragment key={i}>{part}</React.Fragment>
   })
 }
 
 /**
- * Rich Markdown renderer supporting headings, bullets, blockquotes, tables, and inline clickable citations.
+ * Rich Markdown renderer supporting headings, bullets, blockquotes, clickable customer tables, and inline clickable citations.
  */
-function AgentMarkdown({ text, citations = [], onOpenCitation }) {
+function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer, selectedCif }) {
   const lines = String(text || '').split('\n')
   const blocks = []
   let idx = 0
@@ -117,30 +164,73 @@ function AgentMarkdown({ text, citations = [], onOpenCitation }) {
           .map((c) => c.trim())
       const header = parseRow(tableLines[0])
       const bodyRows = tableLines.slice(2).map(parseRow)
+      const hasCustomerRows = bodyRows.some((row) =>
+        row.some((cell) => /\b2\d{5}\b/.test(cell))
+      )
       blocks.push(
-        <div key={`tbl-${idx}`} className="overflow-x-auto my-2 rounded-xl border" style={{ borderColor: T.cardBorder }}>
-          <table className="w-full text-[11.5px]">
-            <thead>
-              <tr style={{ backgroundColor: T.deepWarmBg, borderBottom: `1px solid ${T.cardBorder}` }}>
-                {header.map((h, hi) => (
-                  <th key={hi} className="px-2.5 py-2 text-left font-bold whitespace-nowrap" style={{ color: T.textHeading }}>
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {bodyRows.map((row, ri) => (
-                <tr key={ri} className="bg-white" style={{ borderBottom: ri < bodyRows.length - 1 ? `1px solid ${T.divider}` : 'none' }}>
-                  {row.map((cell, ci) => (
-                    <td key={ci} className="px-2.5 py-2 align-top" style={{ color: T.textBody }}>
-                      <InlineFormatted text={cell} citations={citations} onOpenCitation={onOpenCitation} />
-                    </td>
+        <div key={`tbl-${idx}`} className="my-2 rounded-xl border overflow-hidden" style={{ borderColor: T.cardBorder }}>
+          {hasCustomerRows && onSelectCustomer && (
+            <div
+              className="px-3 py-1.5 text-[10.5px] font-semibold flex items-center justify-between gap-2"
+              style={{ backgroundColor: T.primaryLight, color: T.primaryDark, borderBottom: `1px solid ${T.divider}` }}
+            >
+              <span>Bấm vào bất kỳ dòng khách hàng nào để mở nhanh hồ sơ bên phải</span>
+            </div>
+          )}
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11.5px]">
+              <thead>
+                <tr style={{ backgroundColor: T.deepWarmBg, borderBottom: `1px solid ${T.cardBorder}` }}>
+                  {header.map((h, hi) => (
+                    <th key={hi} className="px-2.5 py-2 text-left font-bold whitespace-nowrap" style={{ color: T.textHeading }}>
+                      {h}
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {bodyRows.map((row, ri) => {
+                  const cifCell = row.find((cell) => /\b(2\d{5})\b/.test(cell))
+                  const rowCif = cifCell ? cifCell.match(/\b(2\d{5})\b/)?.[1] : null
+                  const isSelected = Boolean(rowCif && selectedCif && String(selectedCif) === String(rowCif))
+                  return (
+                    <tr
+                      key={ri}
+                      onClick={
+                        rowCif && onSelectCustomer
+                          ? (e) => {
+                              e.stopPropagation()
+                              onSelectCustomer(rowCif)
+                            }
+                          : undefined
+                      }
+                      title={rowCif && onSelectCustomer ? `Xem nhanh hồ sơ khách hàng CIF ${rowCif}` : undefined}
+                      className={
+                        rowCif && onSelectCustomer
+                          ? 'transition-colors cursor-pointer hover:bg-[#e8effa]/60'
+                          : 'bg-white'
+                      }
+                      style={{
+                        backgroundColor: isSelected ? T.primaryLight : T.cardBg,
+                        borderBottom: ri < bodyRows.length - 1 ? `1px solid ${T.divider}` : 'none',
+                      }}
+                    >
+                      {row.map((cell, ci) => (
+                        <td key={ci} className="px-2.5 py-2 align-top" style={{ color: T.textBody }}>
+                          <InlineFormatted
+                            text={cell}
+                            citations={citations}
+                            onOpenCitation={onOpenCitation}
+                            onSelectCustomer={onSelectCustomer}
+                          />
+                        </td>
+                      ))}
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )
       continue
@@ -149,6 +239,8 @@ function AgentMarkdown({ text, citations = [], onOpenCitation }) {
     const trimmed = line.trim()
     if (!trimmed) {
       blocks.push(<div key={`sp-${idx}`} className="h-1" />)
+    } else if (/^-{3,}$/.test(trimmed)) {
+      blocks.push(<hr key={`hr-${idx}`} className="my-2 border-0 border-t" style={{ borderColor: T.divider }} />)
     } else if (trimmed.startsWith('### ')) {
       blocks.push(
         <div
@@ -158,7 +250,12 @@ function AgentMarkdown({ text, citations = [], onOpenCitation }) {
         >
           <span className="w-1 h-4 rounded-xs shrink-0" style={{ backgroundColor: T.primary }} />
           <span>
-            <InlineFormatted text={trimmed.slice(4)} citations={citations} onOpenCitation={onOpenCitation} />
+            <InlineFormatted
+              text={trimmed.slice(4)}
+              citations={citations}
+              onOpenCitation={onOpenCitation}
+              onSelectCustomer={onSelectCustomer}
+            />
           </span>
         </div>
       )
@@ -169,22 +266,37 @@ function AgentMarkdown({ text, citations = [], onOpenCitation }) {
           className="text-[12px] rounded-xl px-3 py-2 my-1 border"
           style={{ backgroundColor: T.warningBg, borderColor: '#b8cce8', color: T.textHeading }}
         >
-          <InlineFormatted text={trimmed.slice(2)} citations={citations} onOpenCitation={onOpenCitation} />
+          <InlineFormatted
+            text={trimmed.slice(2)}
+            citations={citations}
+            onOpenCitation={onOpenCitation}
+            onSelectCustomer={onSelectCustomer}
+          />
         </div>
       )
-    } else if (trimmed.startsWith('- ') || trimmed.startsWith('• ')) {
+    } else if (trimmed.startsWith('- ') || trimmed.startsWith('• ') || trimmed.startsWith('* ')) {
       blocks.push(
         <div key={`li-${idx}`} className="flex items-start gap-2 text-[12.5px] leading-relaxed">
           <span className="w-1.5 h-1.5 rounded-full mt-2 shrink-0" style={{ backgroundColor: T.primary }} />
           <div className="flex-1">
-            <InlineFormatted text={trimmed.slice(2)} citations={citations} onOpenCitation={onOpenCitation} />
+            <InlineFormatted
+              text={trimmed.slice(2)}
+              citations={citations}
+              onOpenCitation={onOpenCitation}
+              onSelectCustomer={onSelectCustomer}
+            />
           </div>
         </div>
       )
     } else {
       blocks.push(
         <p key={`p-${idx}`} className="text-[12.5px] leading-relaxed" style={{ color: T.textBody }}>
-          <InlineFormatted text={trimmed} citations={citations} onOpenCitation={onOpenCitation} />
+          <InlineFormatted
+            text={trimmed}
+            citations={citations}
+            onOpenCitation={onOpenCitation}
+            onSelectCustomer={onSelectCustomer}
+          />
         </p>
       )
     }
@@ -211,12 +323,18 @@ function InlineLeadActionCard({ card, username, onLeadCreated, onGoToLeads, show
       >
         <div className="flex items-center gap-2 text-xs font-extrabold" style={{ color: T.errorDark }}>
           <AlertTriangle className="w-4 h-4 shrink-0" />
-          Khóa tạo Lead theo Guardrail {card.rule}
+          Chặn tạo Lead — {card.rule}
         </div>
-        <div className="text-[11.5px]" style={{ color: T.errorDark }}>
-          Khách hàng <strong>{card.full_name}</strong> (CIF {card.cif}) đang có phiếu sự cố mở{' '}
-          <code className="font-mono font-bold px-1 rounded bg-white/70">{card.ticket_id}</code> ({card.reason}).
-          Hệ thống chặn tạo Lead chào bán để bảo vệ trải nghiệm khách hàng.
+        <div className="text-[11.5px] leading-relaxed" style={{ color: T.errorDark }}>
+          {card.custom_message ? (
+            card.custom_message
+          ) : (
+            <>
+              Khách hàng <strong>{card.full_name}</strong> (CIF {card.cif}) đang có phiếu sự cố mở{' '}
+              <code className="font-mono font-bold px-1 rounded bg-white/70">{card.ticket_id}</code> ({card.reason}).
+              Hệ thống chặn tạo Lead chào bán để bảo vệ trải nghiệm khách hàng.
+            </>
+          )}
         </div>
       </div>
     )
@@ -313,6 +431,16 @@ function InlineLeadActionCard({ card, username, onLeadCreated, onGoToLeads, show
         </span>
       </div>
 
+      {card.contact_warning && (
+        <div
+          className="rounded-lg px-2.5 py-2 border text-[11px] leading-snug flex items-start gap-2"
+          style={{ backgroundColor: T.warningBg, borderColor: '#f5d08a', color: T.textHeading }}
+        >
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: T.warning }} />
+          <span>{card.contact_warning}</span>
+        </div>
+      )}
+
       <div className="space-y-2">
         <div>
           <label className="block text-[11px] font-bold mb-1" style={{ color: T.textSecondary }}>
@@ -374,6 +502,7 @@ export default function AiAgentWorkspace({
   launchPayload,
   onClearLaunch,
   onOpenCitation,
+  onOpenCustomer360,
   onLeadCreated,
   onGoToLeads,
   showToast,
@@ -384,6 +513,7 @@ export default function AiAgentWorkspace({
   const [showTools, setShowTools] = useState(false)
   const [messages, setMessages] = useState([])
   const [activeCif, setActiveCif] = useState(null)
+  const [drawerCif, setDrawerCif] = useState(null)
   const [sessionId, setSessionId] = useState(() => `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`)
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
@@ -427,6 +557,7 @@ export default function AiAgentWorkspace({
   useEffect(() => {
     setMessages([])
     setActiveCif(null)
+    setDrawerCif(null)
     setSessionId(`sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`)
     setSelectedTraceIdx(null)
     setExpandedSteps({})
@@ -888,11 +1019,13 @@ export default function AiAgentWorkspace({
                         </div>
                       )}
 
-                      {/* Answer Markdown + Inline Citations */}
+                      {/* Answer Markdown + Inline Citations + Clickable Customers */}
                       <AgentMarkdown
                         text={m.answer}
                         citations={m.citations || []}
                         onOpenCitation={onOpenCitation}
+                        onSelectCustomer={(cif) => setDrawerCif(String(cif))}
+                        selectedCif={drawerCif}
                       />
 
                       {/* Inline Human-in-the-Loop Lead Card or Điều 11 Block Card */}
@@ -1233,14 +1366,21 @@ export default function AiAgentWorkspace({
                     <div className="font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
                       Bộ nhớ hội thoại (State)
                     </div>
-                    <div style={{ color: T.textBody }}>
-                      KH hiện tại:{' '}
-                      <strong className="font-mono" style={{ color: T.textHeading }}>
-                        CIF {activeTraceMsg.conversation_state.active_customer.cif}
-                      </strong>
-                      {activeTraceMsg.conversation_state.active_customer.full_name
-                        ? ` · ${activeTraceMsg.conversation_state.active_customer.full_name}`
-                        : ''}
+                    <div className="flex items-center justify-between gap-2" style={{ color: T.textBody }}>
+                      <span className="truncate">
+                        KH hiện tại:{' '}
+                        <button
+                          type="button"
+                          onClick={() => setDrawerCif(String(activeTraceMsg.conversation_state.active_customer.cif))}
+                          className="font-mono font-bold underline cursor-pointer"
+                          style={{ color: T.primary }}
+                        >
+                          CIF {activeTraceMsg.conversation_state.active_customer.cif}
+                        </button>
+                        {activeTraceMsg.conversation_state.active_customer.full_name
+                          ? ` · ${activeTraceMsg.conversation_state.active_customer.full_name}`
+                          : ''}
+                      </span>
                     </div>
                     {activeTraceMsg.conversation_state.current_goal && (
                       <div style={{ color: T.textSecondary }}>
@@ -1296,6 +1436,21 @@ export default function AiAgentWorkspace({
           )}
         </div>
       </div>
+
+      {/* Right-Side Quick Customer 360 Profile Drawer */}
+      <CustomerQuickDrawer
+        cif={drawerCif}
+        username={username}
+        onClose={() => setDrawerCif(null)}
+        onOpenFull360={onOpenCustomer360}
+        onAskAboutCustomer={(p) => {
+          setActiveCif(String(p.cif))
+          sendMessage(
+            `Phân tích chi tiết hồ sơ 360, cơ cấu sản phẩm, lịch sử tương tác và khuyến nghị chăm sóc cho khách hàng ${p.full_name} (CIF ${p.cif})`,
+            String(p.cif)
+          )
+        }}
+      />
     </div>
   )
 }

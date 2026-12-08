@@ -662,11 +662,55 @@ class ToolPolicyGate:
                     "is_sql": False,
                 }
 
-            # Clean compliance -> resolve NBO default if product not specified, return HITL Action Card
+            # Clean compliance -> resolve NBO default & verify Lead Governance (dedup / owned card / contact policy)
             nbo_data, _ = self.data_svc.tool_get_nbo_nba(cif, username)
             prod_code = str(args.get("product_code") or (nbo_data or {}).get("next_best_offer_code") or "VAB_VISA_PLATINUM")
             prod_name = str(args.get("product_name") or (nbo_data or {}).get("next_best_offer") or "Thẻ tín dụng quốc tế VietABank Visa Platinum")
             notes = str(args.get("notes") or (nbo_data or {}).get("rm_action_guidance") or f"Lead do AI Agent đề xuất cho {comp['full_name']}")
+
+            elig = self.data_svc.check_lead_eligibility(cif, prod_code, username)
+            dur = max(1, int((time.perf_counter() - t0) * 1000))
+            if not elig["eligible"]:
+                self.data_svc.log_audit(
+                    username,
+                    f"AI_LEAD_BLOCKED_{elig['code']}",
+                    cif,
+                    elig["message"][:180],
+                )
+                blocked_card = {
+                    "type": "LEAD_BLOCKED",
+                    "rule": elig.get("rule") or elig["code"],
+                    "cif": cif,
+                    "full_name": comp["full_name"],
+                    "ticket_id": elig.get("ticket_id") or "",
+                    "reason": elig.get("reason") or "",
+                    "custom_message": elig["message"],
+                }
+                return {
+                    "ok": False,
+                    "blocked": True,
+                    "tool": tool_name,
+                    "action_card": blocked_card,
+                    "result": {
+                        "status": elig["code"],
+                        "cif": cif,
+                        "full_name": comp["full_name"],
+                        "rule": elig.get("rule"),
+                        "existing_lead": elig.get("existing_lead"),
+                        "message": elig["message"],
+                    },
+                    "step": {"label": f"Kiểm tra Lead Governance — {elig.get('rule')}", "duration_ms": dur, "status": "blocked"},
+                    "trace_event": {
+                        "type": "tool_action",
+                        "tool": tool_name,
+                        "label": label,
+                        "blocked": True,
+                        "duration_ms": dur,
+                        "detail": f"CHẶN ({elig.get('rule')}): {elig.get('reason') or elig['message'][:100]}",
+                    },
+                    "is_sql": False,
+                }
+
             action_card = {
                 "type": "LEAD_PROPOSAL",
                 "cif": cif,
@@ -676,6 +720,7 @@ class ToolPolicyGate:
                 "suggested_product_code": prod_code,
                 "suggested_product_name": prod_name,
                 "default_notes": notes,
+                "contact_warning": elig.get("contact_warning"),
                 "products": PRODUCT_CATALOG,
             }
             return {
@@ -691,7 +736,11 @@ class ToolPolicyGate:
                     "product_code": prod_code,
                     "product_name": prod_name,
                     "compliance_verified_live": True,
-                    "message": "Đã tạo thẻ xác nhận HITL trên giao diện chờ RM bấm Đồng ý tạo Lead. Chưa ghi vào DB.",
+                    "contact_warning": elig.get("contact_warning"),
+                    "message": (
+                        "Đã tạo thẻ xác nhận HITL trên giao diện chờ RM bấm Đồng ý tạo Lead. Chưa ghi vào DB."
+                        + (f" {elig['contact_warning']}" if elig.get("contact_warning") else "")
+                    ),
                 },
                 "step": {"label": "Đề xuất tạo Lead CRM (Chờ RM xác nhận HITL)", "duration_ms": dur, "status": "done"},
                 "trace_event": {

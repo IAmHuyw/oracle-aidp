@@ -86,13 +86,34 @@ class VietABankAgentService:
         self.data_svc = data_svc
         self.rag_svc = rag_svc
         self.ai_svc = ai_svc
-        db_path = getattr(data_svc, "db_path", None) or os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "data",
-            "vietabank_c360.db",
-        )
-        self.conv_mgr = ConversationManager(db_path)
+        self.conv_mgr = ConversationManager()
         self.tool_gate = ToolPolicyGate(data_svc, rag_svc)
+        # Compliance-safe short-TTL response cache (read-only queries only; live Điều 11 always re-checked)
+        self._response_cache: Dict[tuple, Dict[str, Any]] = {}
+        self._cache_ttl_sec: float = 180.0
+        self._cache_max_entries: int = 128
+
+    @staticmethod
+    def _normalize_q(question: str) -> str:
+        return re.sub(r"\s+", " ", (question or "").strip().lower()).rstrip("?.! ")
+
+    @staticmethod
+    def _is_write_or_action_intent(question: str) -> bool:
+        ql = (question or "").lower()
+        return any(k in ql for k in ("tạo lead", "lập lead", "mở lead", "tạo cơ hội", "ghi nhận"))
+
+    def _compliance_fingerprint(self, cif: Optional[str], username: str) -> Optional[tuple]:
+        if not cif:
+            return None
+        comp, err = self.data_svc.tool_check_live_compliance(cif, username)
+        if err or not comp:
+            return ("ERR", str(err))
+        return (
+            int(comp.get("sales_suppressed") or 0),
+            int(comp.get("open_incident_count") or 0),
+            str(comp.get("open_ticket_id") or ""),
+            int(comp.get("post_incident_ready") or 0),
+        )
 
     @staticmethod
     def _fmt_vnd(amount: float) -> str:
@@ -253,7 +274,8 @@ class VietABankAgentService:
             "4. TUÂN THỦ ĐIỀU 11 & 12 (CHẶN BÁN HÀNG): BẤT CỨ KHI NÀO kết quả công cụ báo `sales_suppressed == 1` hoặc `BLOCKED_ARTICLE_11`, "
             "BẮT BUỘC cảnh báo CHẶN BÁN HÀNG ngay dòng đầu, TUYỆT ĐỐI KHÔNG chào bán sản phẩm hay tạo Lead, ưu tiên chăm sóc khôi phục sự cố và trích dẫn [Điều 11 · Tr.5] [Điều 12 · Tr.5].\n"
             "5. TRÍCH DẪN PDF CHÍNH XÁC: Chỉ trích dẫn quy định, biểu phí, điều kiện khi đã gọi `policy_rag_search` và có kết quả thực tế. Gắn thẻ trích dẫn vuông đúng định dạng `citation_tag` (vd: [Điều 5 · Tr.2], [Điều 11 · Tr.5]) ngay cuối ý tương ứng. Nếu `policy_rag_search` trả 0 điều khoản, nói rõ tài liệu quy định hiện tại không có điều khoản tương ứng — KHÔNG bịa biểu phí.\n"
-            "6. ĐỊNH DẠNG TRẢ LỜI: Tiếng Việt chuyên nghiệp, súc tích, dễ quét (tiêu đề `###`, gạch đầu dòng hoặc bảng Markdown khi liệt kê nhiều khách hàng). "
+            "6. TÁI SỬ DỤNG NGỮ CẢNH THÔNG MINH: Nếu dữ liệu hồ sơ/biểu phí vừa được tra ở tin nhắn ngay trước trong cùng phiên (có trong Bộ nhớ hội thoại) và RM chỉ yêu cầu tóm tắt lại, viết lời mở lời hoặc giải thích thêm (KHÔNG phải kiểm tra sự cố mới hay tạo Lead), hãy trả lời trực tiếp nhanh trong 1 vòng thay vì gọi lại các công cụ đã có kết quả.\n"
+            "7. ĐỊNH DẠNG TRẢ LỜI: Tiếng Việt chuyên nghiệp, súc tích, dễ quét (tiêu đề `###`, gạch đầu dòng hoặc bảng Markdown khi liệt kê nhiều khách hàng). "
             "TUYỆT ĐỐI KHÔNG viết tên biến kỹ thuật tiếng Anh có dấu gạch dưới (như `sales_suppressed`, `next_best_offer`, `RLS_FORBIDDEN`...) trong câu trả lời cho RM."
         )
 
@@ -459,6 +481,75 @@ class VietABankAgentService:
             }
         )
 
+        # Step 1.5: Compliance-safe Short-TTL Response Cache lookup (read-only queries only)
+        cache_cif = resolved_ctx.get("resolved_cif")
+        cache_key = (
+            username,
+            str(grant.get("branch_id", "ALL")),
+            int(grant.get("can_view_pii", 0)),
+            agent["id"],
+            tuple(sorted(allowed_tools)),
+            str(cache_cif or ""),
+            self._normalize_q(question),
+        )
+        is_cacheable = not self._is_write_or_action_intent(question)
+        if is_cacheable and cache_key in self._response_cache:
+            entry = self._response_cache[cache_key]
+            age_sec = time.time() - entry["ts"]
+            if age_sec <= self._cache_ttl_sec:
+                t_live = time.perf_counter()
+                live_fp = self._compliance_fingerprint(cache_cif, username)
+                live_ms = max(1, int((time.perf_counter() - t_live) * 1000))
+                if live_fp == entry["compliance_fp"]:
+                    steps.append(
+                        {
+                            "label": f"Khớp bộ nhớ đệm phiên (đã check sống Điều 11 · {live_ms}ms)",
+                            "duration_ms": live_ms,
+                            "status": "done",
+                        }
+                    )
+                    trace_events.append(
+                        {
+                            "type": "llm_final",
+                            "round": 1,
+                            "duration_ms": live_ms,
+                            "note": f"⚡ Memory Cache hit ({int(age_sec)}s trước · đã xác thực sống RLS & Điều 11, tiết kiệm 100% token LLM)",
+                        }
+                    )
+                    new_state = self.conv_mgr.update_after_turn(
+                        session=session,
+                        user_question=question,
+                        assistant_answer=entry["answer"],
+                        executed_tools=entry["executed_tools"],
+                        active_customer_info=entry["active_customer_info"],
+                        recommended_product=entry["recommended_product"],
+                    )
+                    return self._finalize(
+                        answer=entry["answer"],
+                        steps=steps,
+                        trace_events=trace_events,
+                        citations=entry["citations"],
+                        action_card=None,
+                        active_cif=(new_state.get("active_customer") or {}).get("cif") or active_cif,
+                        session_id=session["session_id"],
+                        conversation_state=new_state,
+                        grant=grant,
+                        agent=agent,
+                        t_start=t_start,
+                        sql_count=0,
+                        llm_rounds=0,
+                        tokens_in=0,
+                        tokens_out=0,
+                        username=username,
+                        question=question,
+                        engine_mode="GEMINI_CACHE_HIT",
+                    )
+                else:
+                    # Live compliance state changed in DB -> immediately invalidate stale cache
+                    self._response_cache.pop(cache_key, None)
+            else:
+                self._response_cache.pop(cache_key, None)
+
         # Build Gemini Native Function Calling declarations (ONLY for allowed_tools!)
         fn_decls = get_gemini_function_declarations(allowed_tools)
         system_prompt = self._build_system_prompt(
@@ -618,7 +709,22 @@ class VietABankAgentService:
                 recommended_product = fb["recommended_product"]
             engine_mode = "LOCAL_RAG_FALLBACK"
 
-        # Step 4: Update 3-layer Conversation Memory (NEVER caches compliance flags)
+        # Step 4: Store in compliance-safe short-TTL cache (read-only live Gemini answers only)
+        if is_cacheable and engine_mode == "GEMINI_LIVE" and action_card is None and final_answer:
+            if len(self._response_cache) >= self._cache_max_entries:
+                oldest_key = min(self._response_cache, key=lambda k: self._response_cache[k]["ts"])
+                self._response_cache.pop(oldest_key, None)
+            self._response_cache[cache_key] = {
+                "ts": time.time(),
+                "compliance_fp": self._compliance_fingerprint(cache_cif, username),
+                "answer": final_answer,
+                "citations": list(citations),
+                "executed_tools": list(executed_tools),
+                "active_customer_info": active_customer_info,
+                "recommended_product": recommended_product,
+            }
+
+        # Step 5: Update 3-layer Conversation Memory (NEVER caches compliance flags)
         new_state = self.conv_mgr.update_after_turn(
             session=session,
             user_question=question,
@@ -689,6 +795,8 @@ class VietABankAgentService:
         )
         if engine_mode == "GEMINI_LIVE":
             model_label = f"GEMINI_LIVE ({self.ai_svc.gemini_model})"
+        elif engine_mode == "GEMINI_CACHE_HIT":
+            model_label = f"MEMORY_CACHE ({self.ai_svc.gemini_model} · Live RLS/Đ11)"
         elif engine_mode == "OCI_GENAI_LIVE":
             model_label = f"OCI_GENAI_LIVE ({self.ai_svc.oci_model_id})"
         else:
