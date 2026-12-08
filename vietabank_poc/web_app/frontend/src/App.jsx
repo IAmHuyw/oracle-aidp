@@ -11,6 +11,8 @@ import {
   LogOut,
   Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   Shield,
   Sparkles,
@@ -92,6 +94,7 @@ export default function App() {
   const [sourceDocState, setSourceDocState] = useState(null)
   const [toast, setToast] = useState(null)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
 
   const openSourceDoc = (pageOrCitation) => {
     if (pageOrCitation === null || pageOrCitation === undefined) {
@@ -397,27 +400,50 @@ export default function App() {
         />
       )}
 
-      {/* ================= LEFT VIETABANK NAVY SIDEBAR (248px · Drawer on < lg) ================= */}
+      {/* ================= LEFT VIETABANK NAVY SIDEBAR (228px / 72px collapsible · Drawer on < lg) ================= */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[248px] shrink-0 h-full flex flex-col select-none transform transition-transform duration-200 ease-out lg:static lg:translate-x-0 ${
-          mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
-        }`}
+        className={`fixed inset-y-0 left-0 z-40 shrink-0 h-full flex flex-col select-none transition-all duration-200 ease-out lg:static lg:translate-x-0 ${
+          sidebarCollapsed ? 'w-[228px] lg:w-[72px]' : 'w-[228px]'
+        } ${mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'}`}
         style={{
           background: isDark
             ? 'linear-gradient(180deg, #0b1833 0%, #071021 100%)'
             : 'linear-gradient(180deg, #132d5e 0%, #0c1f44 100%)',
         }}
       >
-        {/* Brand Logo */}
+        {/* Brand Logo + Collapse Toggle */}
         <div
-          className="px-5 pt-5 pb-4 flex items-center justify-between gap-2 mb-1"
+          className={`pt-4 pb-3.5 flex items-center gap-2 mb-1 ${
+            sidebarCollapsed ? 'lg:justify-center px-3' : 'justify-between px-4'
+          }`}
           style={{ borderBottom: `1px solid ${T.sidebarBorder}` }}
         >
-          <img
-            src="/vietabank-logo-dark.png"
-            alt="VietABank"
-            className="h-9 sm:h-10 w-auto object-contain block"
-          />
+          {sidebarCollapsed ? (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(false)}
+              title="Mở rộng thanh điều hướng"
+              className="hidden lg:flex w-9 h-9 rounded-lg items-center justify-center text-white/80 hover:text-white hover:bg-white/10 cursor-pointer"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+          ) : (
+            <img
+              src="/vietabank-logo-dark.png"
+              alt="VietABank"
+              className="h-9 w-auto object-contain block"
+            />
+          )}
+          {!sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(true)}
+              title="Thu gọn thanh điều hướng"
+              className="hidden lg:flex p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10 cursor-pointer transition"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             aria-label="Đóng menu"
@@ -429,7 +455,7 @@ export default function App() {
         </div>
 
         {/* Navigation (6 Template Screens + AI Agent + Governance) */}
-        <nav className="flex-1 px-3 pt-2 flex flex-col gap-1 overflow-y-auto">
+        <nav className={`flex-1 pt-2 flex flex-col gap-1 overflow-y-auto ${sidebarCollapsed ? 'lg:px-2 px-3' : 'px-3'}`}>
           {navItems.map((item) => {
             const Icon = item.icon
             const active = tab === item.key
@@ -437,12 +463,15 @@ export default function App() {
               <button
                 key={item.key}
                 type="button"
+                title={sidebarCollapsed ? item.label : undefined}
                 onClick={() => {
                   if (item.key === 'smart-note') setSmartNoteTarget(null)
                   setTab(item.key)
                   setMobileMenuOpen(false)
                 }}
-                className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-[13.5px] transition text-left cursor-pointer hover:bg-white/6"
+                className={`w-full flex items-center gap-3 rounded-lg text-[13.5px] transition text-left cursor-pointer hover:bg-white/6 ${
+                  sidebarCollapsed ? 'lg:justify-center lg:px-0 px-3.5 py-2.5' : 'px-3.5 py-2.5'
+                }`}
                 style={{
                   backgroundColor: active ? 'rgba(255,255,255,0.12)' : 'transparent',
                   color: active ? '#ffffff' : 'rgba(255,255,255,0.78)',
@@ -454,10 +483,12 @@ export default function App() {
                   className="w-4 h-4 shrink-0"
                   style={{ color: active ? '#ffffff' : 'rgba(255,255,255,0.70)' }}
                 />
-                <span className="truncate">{item.label}</span>
+                <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
                 {item.badge && (
                   <span
-                    className="ml-auto text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-full text-white"
+                    className={`ml-auto text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-full text-white ${
+                      sidebarCollapsed ? 'lg:hidden' : ''
+                    }`}
                     style={{ backgroundColor: T.accent }}
                   >
                     {item.badge}
@@ -465,7 +496,9 @@ export default function App() {
                 )}
                 {item.key === 'governance' && leads.length > 0 && (
                   <span
-                    className="ml-auto text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white"
+                    className={`ml-auto text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white ${
+                      sidebarCollapsed ? 'lg:hidden' : ''
+                    }`}
                     style={{ backgroundColor: 'rgba(236,34,39,0.85)' }}
                   >
                     {leads.length}
@@ -477,15 +510,19 @@ export default function App() {
         </nav>
 
         {/* Bottom Authenticated User Profile & Logout */}
-        <div className="p-3.5 space-y-2.5" style={{ borderTop: `1px solid ${T.sidebarBorder}` }}>
-          <div className="flex items-center gap-2.5">
+        <div
+          className={`space-y-2.5 ${sidebarCollapsed ? 'lg:p-2.5 p-3.5' : 'p-3.5'}`}
+          style={{ borderTop: `1px solid ${T.sidebarBorder}` }}
+        >
+          <div className={`flex items-center gap-2.5 ${sidebarCollapsed ? 'lg:justify-center' : ''}`}>
             <div
               className="w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs text-white shrink-0"
               style={{ backgroundColor: T.accent }}
+              title={`${currentUser.display_name || currentUser.username} (${currentUser.username})`}
             >
               {(currentUser.display_name || currentUser.username).slice(0, 2).toUpperCase()}
             </div>
-            <div className="min-w-0 flex-1">
+            <div className={`min-w-0 flex-1 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
               <div className="text-[13px] font-semibold text-white truncate">
                 {currentUser.display_name || currentUser.username}
               </div>
@@ -497,8 +534,12 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 bg-white/8 border border-white/12 rounded-lg px-2.5 py-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-white/75 font-mono truncate">
+          <div
+            className={`flex items-center gap-2 bg-white/8 border border-white/12 rounded-lg py-1.5 ${
+              sidebarCollapsed ? 'lg:justify-center lg:px-1 px-2.5 justify-between' : 'justify-between px-2.5'
+            }`}
+          >
+            <span className={`inline-flex items-center gap-1.5 text-[11px] text-white/75 font-mono truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
               <Shield className="w-3.5 h-3.5 shrink-0" style={{ color: '#93c5fd' }} />
               {currentUser.username}
             </span>
@@ -509,7 +550,7 @@ export default function App() {
               title="Đăng xuất khỏi hệ thống"
             >
               <LogOut className="w-3.5 h-3.5" />
-              Đăng xuất
+              <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Đăng xuất</span>
             </button>
           </div>
         </div>
@@ -519,7 +560,7 @@ export default function App() {
       <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         {/* Top Header Bar */}
         <header
-          className="shrink-0 px-3.5 sm:px-5 lg:px-7 pt-3 sm:pt-4 pb-2.5 sm:pb-3 flex items-center justify-between gap-2.5 sm:gap-4"
+          className="shrink-0 px-4 sm:px-6 lg:px-8 pt-4 lg:pt-5 pb-3.5 flex items-center justify-between gap-3 sm:gap-4"
           style={{ backgroundColor: T.pageBg }}
         >
           <div className="min-w-0 flex items-center gap-2 sm:gap-3">
@@ -583,22 +624,35 @@ export default function App() {
               )}
             </button>
 
-            {/* Live OCI GenAI Pill */}
+            {/* Live AI Engine Pill (Gemini Live / OCI GenAI Live / Local RAG) */}
             <div
               className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-semibold border bg-white"
               style={{
-                borderColor: status?.ai_mode === 'OCI_GENAI_LIVE' ? '#b8e4cf' : T.cardBorder,
-                color: status?.ai_mode === 'OCI_GENAI_LIVE' ? T.successDark : T.textSecondary,
+                borderColor:
+                  status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
+                    ? '#b8e4cf'
+                    : T.cardBorder,
+                color:
+                  status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
+                    ? T.successDark
+                    : T.textSecondary,
               }}
               title={status?.ai_model || 'Local RAG'}
             >
               <span
                 className="w-1.5 h-1.5 rounded-full"
                 style={{
-                  backgroundColor: status?.ai_mode === 'OCI_GENAI_LIVE' ? T.success : T.primary,
+                  backgroundColor:
+                    status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
+                      ? T.success
+                      : T.primary,
                 }}
               />
-              {status?.ai_mode === 'OCI_GENAI_LIVE' ? 'OCI GenAI Live' : 'Local Policy RAG'}
+              {status?.ai_mode === 'GEMINI_LIVE'
+                ? 'Gemini Live'
+                : status?.ai_mode === 'OCI_GENAI_LIVE'
+                  ? 'OCI GenAI Live'
+                  : 'Local Policy RAG'}
             </div>
 
             {/* Live AIDP Delta Sharing Pill */}
@@ -661,7 +715,7 @@ export default function App() {
         )}
 
         {/* Scrollable Content Canvas */}
-        <main className="flex-1 overflow-y-auto px-3.5 sm:px-5 lg:px-7 pb-6 lg:pb-7">
+        <main className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 pb-8 lg:pb-10">
           {tab === 'dashboard' && (
             <ExecutiveDashboardView
               dashboard={dashboard}

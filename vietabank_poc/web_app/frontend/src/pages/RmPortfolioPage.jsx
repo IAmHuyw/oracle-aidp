@@ -163,8 +163,8 @@ export default function RmPortfolioView({
 
       {/* ================= SUB-TAB 1: PORTFOLIO (ALL CUSTOMERS) ================= */}
       {subTab === 'portfolio' && (
-        <div className="space-y-4">
-          {/* 1. Sản phẩm chỉ tiêu (KPI) — 6 Progress Cards */}
+        <div className="space-y-6">
+          {/* 1. Sản phẩm chỉ tiêu (KPI) — 6 Spacious Progress Cards (3x2 up to 2xl) */}
           <SectionCard
             title="Sản phẩm chỉ tiêu (KPI)"
             action={
@@ -176,39 +176,39 @@ export default function RmPortfolioView({
                 Đang theo dõi
               </span>
             }
-            bodyClassName="px-4 pb-4 pt-1"
+            bodyClassName="px-5 pb-5 pt-2"
           >
-            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4">
               {data.kpi_targets.map((k) => (
                 <div
                   key={k.key}
-                  className="p-3.5 rounded-xl border bg-white space-y-2 hover:shadow-xs transition"
+                  className="p-4 rounded-xl border bg-white space-y-2.5 hover:shadow-xs transition"
                   style={{ borderColor: T.cardBorder, borderTopWidth: 3, borderTopColor: k.color }}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold truncate" style={{ color: T.textMuted }}>
+                    <span className="text-xs font-bold truncate" style={{ color: T.textMuted }}>
                       {k.label}
                     </span>
-                    <span className="text-[15px] font-extrabold tabular-nums" style={{ color: k.color }}>
+                    <span className="text-[16px] font-extrabold tabular-nums" style={{ color: k.color }}>
                       {k.progress}%
                     </span>
                   </div>
-                  <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: T.divider }}>
+                  <div className="w-full h-2 rounded-full overflow-hidden" style={{ backgroundColor: T.divider }}>
                     <div
                       className="h-full rounded-full transition-all"
                       style={{ width: `${k.progress}%`, backgroundColor: k.color }}
                     />
                   </div>
-                  <div className="flex items-center justify-between text-[10.5px]" style={{ color: T.textMuted }}>
-                    <span className="font-bold" style={{ color: T.textHeading }}>{k.current}</span>
-                    <span>{k.target}</span>
+                  <div className="flex items-center justify-between gap-2 text-[11px] pt-0.5" style={{ color: T.textMuted }}>
+                    <span className="font-bold tabular-nums" style={{ color: T.textHeading }}>{k.current}</span>
+                    <span className="tabular-nums truncate">{k.target}</span>
                   </div>
                 </div>
               ))}
             </div>
           </SectionCard>
 
-          {/* 2. Cơ hội kinh doanh — 7 Cards */}
+          {/* 2. Cơ hội kinh doanh — 7 Roomy Cards (4+3 on desktop, 7 on 2xl) */}
           <SectionCard
             title="Cơ hội kinh doanh"
             action={
@@ -219,9 +219,9 @@ export default function RmPortfolioView({
                 7 nhóm
               </span>
             }
-            bodyClassName="px-4 pb-4 pt-1"
+            bodyClassName="px-5 pb-5 pt-2"
           >
-            <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-7 gap-3.5">
               {data.business_opportunities.map((opp) => {
                 const active = productFilter === opp.key
                 return (
@@ -229,7 +229,7 @@ export default function RmPortfolioView({
                     key={opp.key}
                     type="button"
                     onClick={() => setProductFilter(active ? 'ALL' : opp.key)}
-                    className="text-left p-3 rounded-xl border transition cursor-pointer hover:shadow-xs"
+                    className="text-left p-4 rounded-xl border transition cursor-pointer hover:shadow-xs"
                     style={{
                       backgroundColor: active ? T.primaryLight : T.cardBg,
                       borderColor: active ? opp.color : T.cardBorder,
@@ -237,13 +237,13 @@ export default function RmPortfolioView({
                       borderTopColor: opp.color,
                     }}
                   >
-                    <div className="text-[10.5px] font-bold uppercase tracking-wide line-clamp-2 min-h-[28px]" style={{ color: T.textMuted }}>
+                    <div className="text-[11px] font-bold uppercase tracking-wide leading-snug" style={{ color: T.textMuted }}>
                       {opp.label}
                     </div>
-                    <div className="text-[26px] font-extrabold tabular-nums leading-none mt-1.5" style={{ color: T.textHeading }}>
+                    <div className="text-[28px] font-extrabold tabular-nums leading-none mt-2" style={{ color: T.textHeading }}>
                       {opp.value}
                     </div>
-                    <div className="text-[10.5px] mt-1.5 line-clamp-2 leading-snug" style={{ color: T.textSecondary }}>
+                    <div className="text-[11px] mt-2 leading-snug" style={{ color: T.textSecondary }}>
                       {opp.sub}
                     </div>
                   </button>

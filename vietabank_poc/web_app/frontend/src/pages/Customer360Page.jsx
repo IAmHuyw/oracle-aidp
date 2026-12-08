@@ -422,7 +422,7 @@ export default function Customer360View({
 
                   {/* Sản phẩm đang nắm giữ (6 cols) */}
                   <SectionCard
-                    className="lg:col-span-6"
+                    className="lg:col-span-12"
                     title={`Sản phẩm đang nắm giữ (${products.length})`}
                     action={
                       <div className="flex flex-wrap gap-1">
@@ -449,17 +449,17 @@ export default function Customer360View({
                         ))}
                       </div>
                     }
-                    bodyClassName="px-4 pb-4 pt-1"
+                    bodyClassName="px-5 pb-5 pt-2"
                   >
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs text-left border-collapse">
                         <thead>
                           <tr style={{ borderBottom: `1px solid ${T.cardBorder}` }}>
-                            <th className="py-2 lbl">Sản phẩm</th>
-                            <th className="py-2 lbl">Số TK / HĐ</th>
-                            <th className="py-2 lbl text-right">Số dư</th>
-                            <th className="py-2 lbl">Ngày mở</th>
-                            <th className="py-2 lbl text-right">Trạng thái</th>
+                            <th className="py-2.5 pr-3 lbl">Sản phẩm</th>
+                            <th className="py-2.5 px-3 lbl">Số TK / HĐ</th>
+                            <th className="py-2.5 px-3 lbl text-right">Số dư</th>
+                            <th className="py-2.5 px-3 lbl">Ngày mở</th>
+                            <th className="py-2.5 pl-3 lbl text-right">Trạng thái</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -474,20 +474,20 @@ export default function Customer360View({
                               const bad = String(pr.status || '').toUpperCase() !== 'ACTIVE'
                               return (
                                 <tr key={`${pr.code}-${idx}`} style={{ borderBottom: `1px solid ${T.divider}` }}>
-                                  <td className="py-2.5 font-bold" style={{ color: T.textHeading }}>
+                                  <td className="py-3 pr-3 font-bold" style={{ color: T.textHeading }}>
                                     {pr.name}
-                                    <span className="ml-1.5 text-[10px] font-normal px-1.5 py-0.5 rounded bg-[#f5f8fd]" style={{ color: T.textMuted }}>
+                                    <span className="ml-2 text-[10.5px] font-normal px-2 py-0.5 rounded bg-[#f5f8fd]" style={{ color: T.textMuted }}>
                                       {pr.category_label}
                                     </span>
                                   </td>
-                                  <td className="py-2.5 font-mono text-[11px]" style={{ color: T.textSecondary }}>{pr.code}</td>
-                                  <td className="py-2.5 text-right font-extrabold tabular-nums" style={{ color: T.textHeading }}>
+                                  <td className="py-3 px-3 font-mono text-[11.5px] whitespace-nowrap" style={{ color: T.textSecondary }}>{pr.code}</td>
+                                  <td className="py-3 px-3 text-right font-extrabold tabular-nums whitespace-nowrap" style={{ color: T.textHeading }}>
                                     {fmtVnd(pr.balance)}
                                   </td>
-                                  <td className="py-2.5 text-[11px]" style={{ color: T.textMuted }}>{pr.open_date}</td>
-                                  <td className="py-2.5 text-right">
+                                  <td className="py-3 px-3 text-[11.5px] tabular-nums whitespace-nowrap" style={{ color: T.textMuted }}>{pr.open_date}</td>
+                                  <td className="py-3 pl-3 text-right whitespace-nowrap">
                                     <span
-                                      className="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                                      className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold"
                                       style={{
                                         backgroundColor: bad ? T.errorBg : T.successBg,
                                         color: bad ? T.errorDark : T.successDark,
@@ -505,9 +505,9 @@ export default function Customer360View({
                     </div>
                   </SectionCard>
 
-                  {/* Hoạt động gần đây (3 cols) */}
+                  {/* Hoạt động gần đây (7 cols) */}
                   <SectionCard
-                    className="lg:col-span-3"
+                    className="lg:col-span-7"
                     title="Hoạt động gần đây"
                     action={
                       <button
@@ -534,8 +534,8 @@ export default function Customer360View({
                     ))}
                   </SectionCard>
 
-                  {/* Customer Signals (3 cols) */}
-                  <SectionCard className="lg:col-span-3" title="Tín hiệu nổi bật" bodyClassName="px-4 pb-4 pt-1 space-y-2.5">
+                  {/* Customer Signals (5 cols) */}
+                  <SectionCard className="lg:col-span-5" title="Tín hiệu nổi bật" bodyClassName="px-5 pb-5 pt-2 space-y-3">
                     {(customerDetail.signals || []).map((s, idx) => {
                       const col = s.level === 'High' ? { bg: T.errorBg, fg: T.errorDark } : s.level === 'Medium' ? { bg: T.warningBg, fg: T.warning } : { bg: T.successBg, fg: T.successDark }
                       const lvlVn = s.level === 'High' ? 'Cao' : s.level === 'Medium' ? 'Trung bình' : 'Thấp'

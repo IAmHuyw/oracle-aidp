@@ -24,6 +24,7 @@ class AgentChatRequest(BaseModel):
     active_cif: Optional[str] = None
     history: List[Dict[str, Any]] = []
     enabled_tools: Optional[List[str]] = None
+    session_id: Optional[str] = None
 
 
 class AgentFeedbackRequest(BaseModel):

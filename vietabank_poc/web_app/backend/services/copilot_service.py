@@ -1,19 +1,23 @@
 """
 RAG + AI Copilot service for VietABank Customer 360.
-- Reads the actual Vietnamese policy PDF (Quy_Dinh_San_Pham_va_CSKH_VietABank.pdf) into article chunks with citations.
-- Supports optional OpenAI-compatible / OCI GenAI endpoint if configured via env vars.
-- Built-in deterministic Gold + PDF RAG responder ensures 100% accurate, zero-hallucination Vietnamese answers
-  with exact Điều khoản citations out-of-the-box for Boss demos.
+- Reads the Vietnamese policy PDF (Quy_Dinh_San_Pham_va_CSKH_VietABank.pdf) into article chunks with BM25 retrieval
+  and a minimum relevance threshold (never returns unrelated articles when no clause matches).
+- Supports Google Gemini Live (standard chat, JSON mode, and native Function Calling with tools).
+- OCI GenAI SDK paths remain commented out for easy re-activation.
+- Fallback responder quotes dynamically from retrieved PDF excerpts without hardcoded fee schedules.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional
+import unicodedata
+from collections import Counter
+from typing import Any, Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
 from pypdf import PdfReader
@@ -26,11 +30,55 @@ POC_DIR = os.path.dirname(os.path.dirname(BACKEND_DIR))
 PDF_PATH = os.path.join(POC_DIR, "docs", "Quy_Dinh_San_Pham_va_CSKH_VietABank.pdf")
 
 
+VN_STOPWORDS = {
+    "và", "của", "cho", "với", "các", "những", "một", "được", "trong", "khi",
+    "là", "có", "không", "tại", "về", "theo", "này", "đó", "từ", "đến",
+    "như", "hoặc", "nếu", "thì", "để", "hay", "bởi", "cần", "nên", "gì",
+    "nào", "sao", "bao", "nhiêu", "tôi", "bạn", "em", "anh", "chị",
+}
+
+
+def _strip_accents(text: str) -> str:
+    s = unicodedata.normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
+    return "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+
+
+def _tokenize_vi(text: str) -> List[str]:
+    low = text.lower()
+    raw_tokens = [t for t in re.findall(r"[a-zA-Z0-9à-ỹ]{2,}", low) if t not in VN_STOPWORDS]
+    folded = [_strip_accents(t) for t in raw_tokens]
+    bigrams = [f"{folded[i]}_{folded[i+1]}" for i in range(len(folded) - 1)]
+    return folded + bigrams
+
+
 class PolicyRAG:
+    """BM25 + Vietnamese synonym/bigram retriever with relevance threshold (no unrelated top-k fallback)."""
+
+    SYNONYM_EXPANSIONS: Dict[str, List[str]] = {
+        "nuot the": ["nuot the", "atm", "khoa the", "tra soat", "dieu 8", "dieu 11"],
+        "dung ban": ["dung ban", "chan ban", "dieu 11", "48 gio", "ha nhiet"],
+        "chan ban": ["chan ban", "dung ban", "dieu 11", "su co"],
+        "48h": ["48 gio", "ha nhiet", "dieu 12"],
+        "ha nhiet": ["ha nhiet", "48 gio", "dieu 12"],
+        "phi": ["bieu phi", "phi thuong nien", "phi phat hanh", "ngoai te", "dieu 5"],
+        "the tin dung": ["visa", "platinum", "classic", "phat hanh the", "dieu 3", "dieu 4", "dieu 5"],
+        "mo the": ["phat hanh the", "thu tuc", "ho so", "dieu kien", "dieu 3", "dieu 4"],
+        "dao han": ["dao han", "tai tuc", "tiet kiem", "dieu 6"],
+        "tiet kiem": ["tiet kiem", "dao han", "tai tuc", "dieu 6"],
+        "vay": ["cho vay", "tin dung", "tsbd", "dieu 7"],
+        "bao mat": ["bao mat", "pii", "masking", "rls", "phan quyen", "dieu 13", "dieu 14"],
+        "khieu nai": ["khieu nai", "tra soat", "su co", "dieu 9", "dieu 11"],
+    }
+
     def __init__(self) -> None:
-        self.articles: List[Dict[str, str]] = []
+        self.articles: List[Dict[str, Any]] = []
         self.raw_text: str = ""
+        self._doc_tf: List[Counter] = []
+        self._doc_len: List[int] = []
+        self._df: Counter = Counter()
+        self._avgdl: float = 1.0
         self._load_pdf()
+        self._build_bm25_index()
 
     def _load_pdf(self) -> None:
         if not os.path.exists(PDF_PATH):
@@ -42,7 +90,6 @@ class PolicyRAG:
             pages.append((idx + 1, txt))
         self.raw_text = "\n\n".join(f"[Trang {p}] {t}" for p, t in pages)
 
-        # Split by "Điều <num>."
         full_with_page = []
         for pno, txt in pages:
             for line in txt.splitlines():
@@ -64,50 +111,70 @@ class PolicyRAG:
             del current["lines"]
             self.articles.append(current)
 
-    def retrieve(self, query: str, top_k: int = 3) -> List[Dict[str, Any]]:
-        q_lower = query.lower()
-        scored = []
-        keyword_boosts = {
-            "nuốt thẻ": ["Điều 8", "Điều 11", "Điều 12", "Điều 1"],
-            "atm": ["Điều 8", "Điều 11", "Điều 1"],
-            "dừng bán": ["Điều 10", "Điều 11", "Điều 12"],
-            "chặn": ["Điều 11", "Điều 12"],
-            "48": ["Điều 12"],
-            "hạ nhiệt": ["Điều 12"],
-            "tra soát": ["Điều 8", "Điều 9", "Điều 1"],
-            "khiếu nại": ["Điều 9", "Điều 11"],
-            "visa": ["Điều 3", "Điều 4", "Điều 5"],
-            "platinum": ["Điều 3", "Điều 4", "Điều 5"],
-            "biểu phí": ["Điều 5"],
-            "thường niên": ["Điều 5"],
-            "thủ tục": ["Điều 3", "Điều 4"],
-            "điều kiện": ["Điều 3", "Điều 7"],
-            "tiết kiệm": ["Điều 6"],
-            "đáo hạn": ["Điều 6"],
-            "tái tục": ["Điều 6"],
-            "vay": ["Điều 7"],
-            "bảo mật": ["Điều 13", "Điều 14"],
-            "masking": ["Điều 13"],
-            "lead": ["Điều 4", "Điều 14"],
-        }
-        boosted_prefixes = set()
-        for kw, arts in keyword_boosts.items():
-            if kw in q_lower:
-                boosted_prefixes.update(arts)
-
-        q_tokens = set(re.findall(r"\w{2,}", q_lower))
+    def _build_bm25_index(self) -> None:
+        self._doc_tf = []
+        self._doc_len = []
+        self._df = Counter()
         for art in self.articles:
-            hay = (art["title"] + " " + art["content"]).lower()
-            score = sum(1 for tok in q_tokens if tok in hay)
-            for pref in boosted_prefixes:
-                if art["title"].startswith(pref + ".") or art["title"].startswith(pref + " "):
-                    score += 8
-            if score > 0:
-                scored.append((score, art))
+            text = f"{art['title']} {art['title']} {art['content']}"
+            toks = _tokenize_vi(text)
+            tf = Counter(toks)
+            self._doc_tf.append(tf)
+            self._doc_len.append(max(1, len(toks)))
+            for term in tf:
+                self._df[term] += 1
+        self._avgdl = (sum(self._doc_len) / len(self._doc_len)) if self._doc_len else 1.0
+
+    def _expand_query(self, query: str) -> List[str]:
+        folded_q = _strip_accents(query.lower())
+        extra: List[str] = []
+        for phrase, syns in self.SYNONYM_EXPANSIONS.items():
+            if phrase in folded_q:
+                extra.extend(syns)
+        return _tokenize_vi(query + " " + " ".join(extra))
+
+    def retrieve(
+        self, query: str, top_k: int = 3, min_score: float = 8.0
+    ) -> List[Dict[str, Any]]:
+        """BM25 retrieval with Vietnamese synonym expansion and strict minimum relevance threshold."""
+        if not self.articles or not (query or "").strip():
+            return []
+
+        q_tokens = self._expand_query(query)
+        if not q_tokens:
+            return []
+
+        folded_q = _strip_accents(query.lower())
+        explicit_articles = set(re.findall(r"dieu\s+(\d+)", folded_q))
+
+        n_docs = len(self.articles)
+        k1 = 1.5
+        b = 0.75
+        scored: List[Tuple[float, Dict[str, Any]]] = []
+
+        for idx, art in enumerate(self.articles):
+            tf = self._doc_tf[idx]
+            dl = self._doc_len[idx]
+            score = 0.0
+            for term in set(q_tokens):
+                f = tf.get(term, 0)
+                if f <= 0:
+                    continue
+                df = self._df.get(term, 0)
+                idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+                denom = f + k1 * (1.0 - b + b * (dl / self._avgdl))
+                score += idf * ((f * (k1 + 1.0)) / denom)
+
+            m_art = re.match(r"^Điều\s+(\d+)", art.get("title", ""))
+            if m_art and m_art.group(1) in explicit_articles:
+                score += 8.0
+
+            if score >= min_score:
+                art_copy = dict(art)
+                art_copy["score"] = round(score, 3)
+                scored.append((score, art_copy))
 
         scored.sort(key=lambda x: -x[0])
-        if not scored and self.articles:
-            return self.articles[:top_k]
         return [a for _, a in scored[:top_k]]
 
     def list_articles(self) -> List[Dict[str, Any]]:
@@ -117,6 +184,8 @@ class PolicyRAG:
 class AICopilotService:
     def __init__(self, rag: PolicyRAG) -> None:
         self.rag = rag
+        self.gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
+        self.gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
         self.oci_client = None
         self.oci_compartment_id: Optional[str] = None
         self.oci_region: str = os.getenv("OCI_REGION", "uk-london-1")
@@ -125,7 +194,142 @@ class AICopilotService:
         )
         self.ai_mode: str = "LOCAL_RAG_FALLBACK"
         self.ai_error: Optional[str] = None
-        self._init_oci_genai()
+        # --- Switched to Google Gemini API (OCI GenAI commented out below) ---
+        self._init_gemini()
+        # self._init_oci_genai()
+
+    def _init_gemini(self) -> None:
+        if not self.gemini_api_key:
+            self.ai_mode = "LOCAL_RAG_FALLBACK"
+            self.ai_error = "GEMINI_API_KEY chưa được cấu hình trong .env"
+            return
+        self.ai_mode = "GEMINI_LIVE"
+        self.ai_error = None
+
+    def call_gemini(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+        max_tokens: int = 1024,
+        json_mode: bool = False,
+    ) -> str:
+        import httpx
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent"
+        gen_cfg: Dict[str, Any] = {
+            "temperature": temperature,
+            "maxOutputTokens": max_tokens,
+        }
+        if json_mode:
+            gen_cfg["responseMimeType"] = "application/json"
+
+        payload = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": gen_cfg,
+        }
+        resp = httpx.post(
+            url,
+            headers={
+                "x-goog-api-key": self.gemini_api_key,
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise RuntimeError("Gemini returned empty candidates")
+        parts = candidates[0].get("content", {}).get("parts") or []
+        text = "".join(
+            str(part.get("text") or "") for part in parts if not part.get("thought")
+        ).strip()
+        if not text:
+            raise RuntimeError("Gemini returned empty text")
+        return text
+
+    def call_gemini_with_tools(
+        self,
+        system_prompt: str,
+        contents: List[Dict[str, Any]],
+        function_declarations: Optional[List[Dict[str, Any]]] = None,
+        temperature: float = 0.2,
+        max_tokens: int = 1536,
+    ) -> Dict[str, Any]:
+        """Native Gemini Function Calling turn with automatic 429 retry backoff."""
+        import httpx
+
+        t0 = time.perf_counter()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent"
+        payload: Dict[str, Any] = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": contents,
+            "generationConfig": {
+                "temperature": temperature,
+                "maxOutputTokens": max_tokens,
+            },
+        }
+        if function_declarations:
+            payload["tools"] = [{"functionDeclarations": function_declarations}]
+            payload["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
+
+        resp = None
+        for attempt in range(3):
+            resp = httpx.post(
+                url,
+                headers={
+                    "x-goog-api-key": self.gemini_api_key,
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=35.0,
+            )
+            if resp.status_code in (429, 503) and attempt < 2:
+                time.sleep(2.0 * (attempt + 1))
+                continue
+            break
+        assert resp is not None
+        resp.raise_for_status()
+        data = resp.json()
+        dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
+
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise RuntimeError("Gemini returned empty candidates")
+
+        raw_content = candidates[0].get("content") or {"role": "model", "parts": []}
+        parts = raw_content.get("parts") or []
+
+        text_chunks: List[str] = []
+        fn_calls: List[Dict[str, Any]] = []
+        for part in parts:
+            if part.get("thought"):
+                continue
+            if "functionCall" in part and isinstance(part["functionCall"], dict):
+                fc = part["functionCall"]
+                fn_calls.append(
+                    {
+                        "name": str(fc.get("name") or ""),
+                        "args": fc.get("args") if isinstance(fc.get("args"), dict) else {},
+                    }
+                )
+            elif "text" in part and part["text"]:
+                text_chunks.append(str(part["text"]))
+
+        usage_raw = data.get("usageMetadata") or {}
+        return {
+            "text": "".join(text_chunks).strip(),
+            "function_calls": fn_calls,
+            "raw_model_content": raw_content,
+            "usage": {
+                "tokens_in": int(usage_raw.get("promptTokenCount") or 0),
+                "tokens_out": int(usage_raw.get("candidatesTokenCount") or 0),
+            },
+            "duration_ms": dur_ms,
+        }
 
     def _init_oci_genai(self) -> None:
         user = os.getenv("OCI_USER", "").strip()
@@ -177,6 +381,13 @@ class AICopilotService:
             self.ai_error = str(exc)
 
     def get_status(self) -> Dict[str, Any]:
+        if self.ai_mode == "GEMINI_LIVE":
+            return {
+                "ai_mode": "GEMINI_LIVE",
+                "ai_model": self.gemini_model,
+                "ai_region": "google-ai",
+                "ai_error": self.ai_error,
+            }
         return {
             "ai_mode": self.ai_mode,
             "ai_model": self.oci_model_id if self.ai_mode == "OCI_GENAI_LIVE" else "Local Deterministic RAG",
@@ -190,7 +401,7 @@ class AICopilotService:
         customer_bundle: Dict[str, Any],
         citations: List[Dict[str, Any]],
     ) -> str:
-        import oci
+        # import oci  # Commented out while using Google Gemini Live
 
         p = customer_bundle["profile"]
         deposits = customer_bundle.get("deposits", [])
@@ -262,39 +473,44 @@ class AICopilotService:
             f"=== CÂU HỎI CỦA RM ===\n{question}"
         )
 
-        if self.oci_model_id.startswith("cohere."):
-            chat_req = oci.generative_ai_inference.models.CohereChatRequest(
-                preamble_override=system_prompt,
-                message=user_prompt,
-                max_tokens=700,
-                temperature=0.2,
-            )
-        else:
-            chat_req = oci.generative_ai_inference.models.GenericChatRequest(
-                messages=[
-                    oci.generative_ai_inference.models.SystemMessage(
-                        content=[oci.generative_ai_inference.models.TextContent(text=system_prompt)]
-                    ),
-                    oci.generative_ai_inference.models.UserMessage(
-                        content=[oci.generative_ai_inference.models.TextContent(text=user_prompt)]
-                    ),
-                ],
-                max_tokens=700,
-                temperature=0.2,
-            )
+        # --- Active: Google Gemini Live ---
+        if self.ai_mode == "GEMINI_LIVE" and self.gemini_api_key:
+            return self.call_gemini(system_prompt, user_prompt, temperature=0.2, max_tokens=900)
 
-        details = oci.generative_ai_inference.models.ChatDetails(
-            compartment_id=self.oci_compartment_id,
-            serving_mode=oci.generative_ai_inference.models.OnDemandServingMode(
-                model_id=self.oci_model_id
-            ),
-            chat_request=chat_req,
-        )
-        resp = self.oci_client.chat(details)
-        cr = resp.data.chat_response
-        if hasattr(cr, "text") and cr.text:
-            return cr.text.strip()
-        return cr.choices[0].message.content[0].text.strip()
+        # --- Commented out: OCI GenAI SDK call ---
+        # if self.oci_model_id.startswith("cohere."):
+        #     chat_req = oci.generative_ai_inference.models.CohereChatRequest(
+        #         preamble_override=system_prompt,
+        #         message=user_prompt,
+        #         max_tokens=700,
+        #         temperature=0.2,
+        #     )
+        # else:
+        #     chat_req = oci.generative_ai_inference.models.GenericChatRequest(
+        #         messages=[
+        #             oci.generative_ai_inference.models.SystemMessage(
+        #                 content=[oci.generative_ai_inference.models.TextContent(text=system_prompt)]
+        #             ),
+        #             oci.generative_ai_inference.models.UserMessage(
+        #                 content=[oci.generative_ai_inference.models.TextContent(text=user_prompt)]
+        #             ),
+        #         ],
+        #         max_tokens=700,
+        #         temperature=0.2,
+        #     )
+        # details = oci.generative_ai_inference.models.ChatDetails(
+        #     compartment_id=self.oci_compartment_id,
+        #     serving_mode=oci.generative_ai_inference.models.OnDemandServingMode(
+        #         model_id=self.oci_model_id
+        #     ),
+        #     chat_request=chat_req,
+        # )
+        # resp = self.oci_client.chat(details)
+        # cr = resp.data.chat_response
+        # if hasattr(cr, "text") and cr.text:
+        #     return cr.text.strip()
+        # return cr.choices[0].message.content[0].text.strip()
+        return ""
 
     @staticmethod
     def _fmt_vnd(amount: float) -> str:
@@ -347,76 +563,93 @@ class AICopilotService:
             for c in citations
         ]
 
-        # Try LIVE OCI Generative AI first (with Gold + PDF RAG grounding)
+        # Try LIVE Gemini AI first (with Gold + PDF RAG grounding)
         t0 = time.perf_counter()
-        if self.oci_client is not None and self.ai_mode == "OCI_GENAI_LIVE":
+        if self.ai_mode == "GEMINI_LIVE" and self.gemini_api_key:
             try:
                 live_answer = self._call_oci_genai(question, customer_bundle, citations)
                 if live_answer:
+                    self.ai_error = None
                     return {
                         "answer": live_answer,
                         "can_create_lead": can_create_lead,
                         "suggested_lead": suggested_lead,
                         "citations": citation_payload,
-                        "engine": f"OCI Generative AI Live ({self.oci_model_id})",
-                        "ai_mode": "OCI_GENAI_LIVE",
+                        "engine": f"Google Gemini Live ({self.gemini_model})",
+                        "ai_mode": "GEMINI_LIVE",
                         "latency_ms": int((time.perf_counter() - t0) * 1000),
                     }
             except Exception as exc:
-                logger.warning("OCI GenAI call failed, falling back to Local RAG: %s", exc)
+                logger.warning("Gemini call failed, falling back to Local RAG: %s", exc)
                 self.ai_error = str(exc)
+        # --- Commented out: OCI GenAI live branch ---
+        # if self.oci_client is not None and self.ai_mode == "OCI_GENAI_LIVE":
+        #     try:
+        #         live_answer = self._call_oci_genai(question, customer_bundle, citations)
+        #         if live_answer:
+        #             return {
+        #                 "answer": live_answer,
+        #                 "can_create_lead": can_create_lead,
+        #                 "suggested_lead": suggested_lead,
+        #                 "citations": citation_payload,
+        #                 "engine": f"OCI Generative AI Live ({self.oci_model_id})",
+        #                 "ai_mode": "OCI_GENAI_LIVE",
+        #                 "latency_ms": int((time.perf_counter() - t0) * 1000),
+        #             }
+        #     except Exception as exc:
+        #         logger.warning("OCI GenAI call failed, falling back to Local RAG: %s", exc)
+        #         self.ai_error = str(exc)
 
-        # Build crisp, business-ready Vietnamese response grounded 100% in Gold + PDF (Fallback)
+        # Build Vietnamese fallback grounded dynamically in Gold + retrieved PDF excerpts (ZERO hardcoded fees)
         lines: List[str] = []
+
+        def _quote_policy(max_items: int = 2) -> List[str]:
+            quoted: List[str] = []
+            for c in citations[:max_items]:
+                snippet = re.sub(r"\s+", " ", c["content"]).strip()[:280]
+                quoted.append(
+                    f"- **{c['title']}** *(Trang {c['page']} — `Quy_Dinh_San_Pham_va_CSKH_VietABank.pdf`)*: {snippet}..."
+                )
+            return quoted
 
         if p["sales_suppressed"] == 1:
             lines.append(
-                f"🚫 **CẢNH BÁO CHẶN BÁN HÀNG — TUYỆT ĐỐI KHÔNG GỌI CHÀO BÁN SẢN PHẨM!**"
+                "🚫 **CẢNH BÁO CHẶN BÁN HÀNG — TUYỆT ĐỐI KHÔNG GỌI CHÀO BÁN SẢN PHẨM!**"
             )
             lines.append(
-                f"- **Tình trạng hiện tại (`{p['cif']} — {p['full_name']}`):** Khách hàng phân khúc **{p['segment']}** (tổng tài sản **{self._fmt_vnd(p['total_assets'])}**) đang có **{p['open_incident_count']} sự cố mức độ cao đang xử lý** — mã phiếu **`{p.get('open_ticket_id') or 'N/A'}`** ({p.get('open_incident_purpose') or 'Sự cố thẻ/giao dịch'})."
+                f"- **Tình trạng hiện tại (`{p['cif']} — {p['full_name']}`):** Khách hàng phân khúc **{p['segment']}** "
+                f"(tổng tài sản **{self._fmt_vnd(p['total_assets'])}**) đang có **{p['open_incident_count']} sự cố đang mở** "
+                f"— mã phiếu **`{p.get('open_ticket_id') or 'N/A'}`** ({p.get('open_incident_purpose') or 'Sự cố cần xử lý'})."
             )
             lines.append(
-                f"- **Hành động ưu tiên (NBA):** **Xử lý sự cố & Chăm sóc khôi phục** — Chủ động gọi xin lỗi, xác nhận thẻ đã được khóa khẩn cấp qua Tổng đài **1900 555 590**, cập nhật tiến độ trả/cấp lại thẻ (**3–5 ngày làm việc**, **miễn 100% phí** nếu do lỗi kỹ thuật cây ATM)."
+                f"- **Hành động ưu tiên:** Tạm dừng chào bán, ưu tiên xử lý sự cố và chăm sóc khôi phục cho khách hàng "
+                f"(Hướng dẫn hệ thống: {p.get('rm_action_guidance') or 'Xử lý triệt để sự cố trước khi liên hệ bán hàng'})."
             )
-            lines.append(
-                f"- **Khuyến nghị sản phẩm (NBO):** **Tạm dừng chào bán** *(theo **Điều 11** Quy định `VAB-CSKH-C360-2026-01`, kể cả khi trước đó RM đang tư vấn Visa Platinum)*. Chỉ được nối lại tư vấn sau khi sự cố xử lý xong và qua tối thiểu **48 giờ hạ nhiệt** *(**Điều 12**)*."
-            )
-            lines.append(
-                f"- **Gợi ý câu mở lời cho RM:** *\"Em chào anh {p['full_name'].split()[-1]}, em là {p['rm_name']} tại {p['branch_name']}. VietABank thành thật xin lỗi anh về sự cố nuốt thẻ ATM vừa qua. Em gọi cập nhật mã tra soát {p.get('open_ticket_id')} đã được khóa an toàn và đang ưu tiên cấp lại thẻ miễn phí cho anh trong 3–5 ngày làm việc ạ.\"*"
-            )
+            lines.extend(_quote_policy(2))
         elif p.get("post_incident_ready", 0) > 0:
+            lines.append("✅ **ĐỦ ĐIỀU KIỆN MỞ LẠI TƯ VẤN (ĐÃ QUA THỜI GIAN HẠ NHIỆT)**")
             lines.append(
-                f"✅ **ĐỦ ĐIỀU KIỆN MỞ LẠI TƯ VẤN (ĐÃ QUA 48 GIỜ HẠ NHIỆT)**"
+                f"- **Hồ sơ (`{p['cif']} — {p['full_name']}`):** Phân khúc **{p['segment']}**, tổng tài sản "
+                f"**{self._fmt_vnd(p['total_assets'])}**, xếp hạng **{p['credit_rating']}**."
             )
             lines.append(
-                f"- **Hồ sơ (`{p['cif']} — {p['full_name']}`):** Phân khúc **{p['segment']}**, tổng tài sản **{self._fmt_vnd(p['total_assets'])}**, xếp hạng **{p['credit_rating']}**. Sự cố nuốt thẻ ATM trước đây đã đóng hoàn tất và đã qua hơn **48 giờ hạ nhiệt**."
+                f"- **Khuyến nghị sản phẩm (NBO):** **`{p['next_best_offer']}`** — {p.get('rm_action_guidance') or ''}."
             )
-            lines.append(
-                f"- **Hành động ưu tiên (NBA):** **Hỏi thăm sau sự cố & Mở lại tư vấn** *(theo **Điều 12**)* — Gọi hỏi thăm xác nhận thẻ mới hoạt động ổn định trước; khi khách hài lòng mới nối lại tư vấn sản phẩm."
-            )
-            lines.append(
-                f"- **Next Best Offer (NBO):** **`{p['next_best_offer']}`** (phí phát hành thường **miễn phí**, phí thường niên 800.000 VND — có ưu đãi miễn năm đầu theo điều kiện tại **Điều 5**)."
-            )
-            lines.append(
-                f"- **Gợi ý câu mở lời cho RM:** *\"Em chào anh {p['full_name'].split()[-1]}, em gọi hỏi thăm chiếc thẻ ghi nợ mới cấp lại của anh mấy hôm nay giao dịch đã thuận tiện chưa ạ? Nhân tiện cảm ơn anh đã thông cảm cho sự cố vừa rồi, em xin gửi lại anh gói ưu đãi Thẻ tín dụng VietABank Visa Platinum miễn phí phát hành hôm trước anh đang quan tâm ạ.\"*"
-            )
+            lines.extend(_quote_policy(2))
         elif any(k in q_lower for k in ["thủ tục", "biểu phí", "điều kiện", "hồ sơ", "phí"]):
             lines.append(
-                f"📘 **TRA CỨU QUY ĐỊNH & BIỂU PHÍ VIETABANK (CÓ TRÍCH DẪN PDF) CHO `{p['cif']} — {p['full_name']}`**"
+                f"📘 **TRA CỨU QUY ĐỊNH VIETABANK (TRÍCH NGUYÊN VĂN PDF) CHO `{p['cif']} — {p['full_name']}`**"
             )
             lines.append(
-                f"- **Sản phẩm khuyến nghị (NBO):** **`{p['next_best_offer']}`**" + (f" *(kèm **{p['secondary_offer']}**)*" if p.get("secondary_offer") else "")
+                f"- **Sản phẩm khuyến nghị (NBO):** **`{p['next_best_offer']}`**"
+                + (f" *(kèm **{p['secondary_offer']}**)*" if p.get("secondary_offer") else "")
             )
-            lines.append(
-                "- **Điều kiện & Hồ sơ *(Điều 3 & Điều 4)*:** Chủ thẻ chính từ đủ **18 tuổi**, xếp hạng tín dụng **AA/A** (hiện tại khách đạt hạng **" + str(p["credit_rating"]) + "**). Hồ sơ gồm: Giấy đề nghị phát hành thẻ kiêm hợp đồng + CCCD/Hộ chiếu gốc + Chứng minh thu nhập *hoặc* Sổ tiết kiệm VietABank làm TSBĐ."
-            )
-            lines.append(
-                "- **Biểu phí tham khảo *(Điều 5)*:** Phí phát hành thường **Miễn phí** (nhanh 200.000–300.000 VND); Phí thường niên thẻ chính **800.000 VND** (Visa Platinum, có chính sách miễn năm đầu cho KH Priority/đạt điều kiện) hoặc **250.000 VND** (Classic); Phí chuyển đổi ngoại tệ **2,5% – 2,7%**; Rút tiền mặt 4% (tối thiểu 60.000 VND)."
-            )
-            lines.append(
-                "- **Bước tiếp theo (*Điều 14*):** Bạn có thể bấm nút **\"Tạo Lead ngay\"** bên dưới — hệ thống điền sẵn thông tin để bạn kiểm tra và xác nhận lưu vào CRM."
-            )
+            if citations:
+                lines.extend(_quote_policy(3))
+            else:
+                lines.append(
+                    "- Không tìm thấy điều khoản khớp ngưỡng trong văn bản quy định hiện hành. Vui lòng đối chiếu trực tiếp PDF chính sách."
+                )
         elif any(k in q_lower for k in ["tương tác", "lịch sử", "gần nhất"]):
             lines.append(f"🗂️ **LỊCH SỬ TƯƠNG TÁC GẦN NHẤT CỦA `{p['cif']} — {p['full_name']}`**")
             for it in interactions[:4]:
@@ -424,24 +657,22 @@ class AICopilotService:
         else:
             mat_note = ""
             if p.get("days_to_next_maturity") is not None and 0 <= p["days_to_next_maturity"] <= 15:
-                mat_note = f" Đặc biệt có sổ tiết kiệm sắp đáo hạn sau **{p['days_to_next_maturity']} ngày** (`{p.get('next_maturity_date')}`)."
+                mat_note = f" Có sổ tiết kiệm sắp đáo hạn sau **{p['days_to_next_maturity']} ngày** (`{p.get('next_maturity_date')}`)."
             lines.append(
                 f"🎯 **PHÂN TÍCH CUSTOMER 360 & ĐỀ XUẤT NBO/NBA CHO `{p['cif']} — {p['full_name']}`**"
             )
             lines.append(
-                f"- **Chân dung tài chính:** Phân khúc **{p['segment']}** ({p.get('tier_name') or 'Chuẩn'}), chi nhánh **{p['branch_name']}**, tổng tài sản **{self._fmt_vnd(p['total_assets'])}**, xếp hạng **{p['credit_rating']}**, hiện có **{len(deposits)}** sổ tiết kiệm, **{len(cards)}** thẻ, **0 sự cố đang mở**.{mat_note}"
+                f"- **Chân dung tài chính:** Phân khúc **{p['segment']}** ({p.get('tier_name') or 'Chuẩn'}), chi nhánh **{p['branch_name']}**, "
+                f"tổng tài sản **{self._fmt_vnd(p['total_assets'])}**, xếp hạng **{p['credit_rating']}**, hiện có **{len(deposits)}** sổ tiết kiệm, "
+                f"**{len(cards)}** thẻ.{mat_note}"
             )
             lines.append(
-                f"- **Next Best Offer (NBO):** **`{p['next_best_offer']}`**" + (f" + **Ưu đãi phụ:** **`{p['secondary_offer']}`**" if p.get("secondary_offer") else "") + "."
+                f"- **Khuyến nghị sản phẩm (NBO):** **`{p['next_best_offer']}`**"
+                + (f" + **Ưu đãi phụ:** **`{p['secondary_offer']}`**" if p.get("secondary_offer") else "")
+                + "."
             )
-            lines.append(
-                f"- **Next Best Action (NBA):** **`{p['next_best_action']}`** — {p['rm_action_guidance']}"
-            )
-            lines.append(
-                f"- **Gợi ý câu mở lời cho RM:** *\"Em chào anh/chị {p['full_name'].split()[-1]}, em là {p['rm_name']} phụ trách tài khoản của anh/chị tại VietABank. Nhận thấy hồ sơ tài chính của anh/chị đang rất tốt"
-                + (f" và sổ tiết kiệm sắp đến ngày đáo hạn {p.get('next_maturity_date')}" if mat_note else "")
-                + f", em xin phép tư vấn gói **{p['next_best_offer']}** với nhiều đặc quyền dành riêng cho khách hàng {p['segment']} ạ.\"*"
-            )
+            lines.append(f"- **Hành động ưu tiên:** {p['rm_action_guidance']}")
+            lines.extend(_quote_policy(1))
 
         return {
             "answer": "\n".join(lines),
@@ -473,11 +704,9 @@ class AICopilotService:
         matched_incidents = [kw for kw in incident_keywords if kw in text_lower]
         incident_detected = len(matched_incidents) > 0 or int(p.get("sales_suppressed") or 0) == 1
 
-        # Try live OCI GenAI structured JSON extraction
-        if self.oci_client is not None and self.ai_mode == "OCI_GENAI_LIVE" and text:
+        # Try live Google Gemini structured JSON extraction (OCI GenAI commented out)
+        if self.ai_mode == "GEMINI_LIVE" and self.gemini_api_key and text:
             try:
-                import oci
-
                 sys_prompt = (
                     "Bạn là AI phân tích ghi chú tương tác RM (Smart Note) của VietABank.\n"
                     "Hãy đọc nội dung cuộc gặp/cuộc gọi và CHỈ TRẢ VỀ ĐÚNG 1 ĐỐI TƯỢNG JSON hợp lệ (không thêm markdown, không giải thích ngoài JSON) theo schema:\n"
@@ -501,36 +730,18 @@ class AICopilotService:
                     f"Tài sản {self._fmt_vnd(float(p.get('total_assets') or 0))}, NBO hiện tại: {p.get('next_best_offer')}).\n"
                     f"Nội dung ghi chú của RM:\n{text}"
                 )
-                if self.oci_model_id.startswith("cohere."):
-                    chat_req = oci.generative_ai_inference.models.CohereChatRequest(
-                        preamble_override=sys_prompt,
-                        message=usr_prompt,
-                        max_tokens=700,
-                        temperature=0.1,
-                    )
-                else:
-                    chat_req = oci.generative_ai_inference.models.GenericChatRequest(
-                        messages=[
-                            oci.generative_ai_inference.models.SystemMessage(
-                                content=[oci.generative_ai_inference.models.TextContent(text=sys_prompt)]
-                            ),
-                            oci.generative_ai_inference.models.UserMessage(
-                                content=[oci.generative_ai_inference.models.TextContent(text=usr_prompt)]
-                            ),
-                        ],
-                        max_tokens=700,
-                        temperature=0.1,
-                    )
-                details = oci.generative_ai_inference.models.ChatDetails(
-                    compartment_id=self.oci_compartment_id,
-                    serving_mode=oci.generative_ai_inference.models.OnDemandServingMode(
-                        model_id=self.oci_model_id
-                    ),
-                    chat_request=chat_req,
+                raw_out = self.call_gemini(
+                    sys_prompt,
+                    usr_prompt,
+                    temperature=0.1,
+                    max_tokens=900,
+                    json_mode=True,
                 )
-                resp = self.oci_client.chat(details)
-                cr = resp.data.chat_response
-                raw_out = cr.text.strip() if hasattr(cr, "text") and cr.text else cr.choices[0].message.content[0].text.strip()
+                # --- Commented out: OCI GenAI Smart Note call ---
+                # import oci
+                # resp = self.oci_client.chat(details)
+                # cr = resp.data.chat_response
+                # raw_out = cr.text.strip() if hasattr(cr, "text") and cr.text else cr.choices[0].message.content[0].text.strip()
                 m = re.search(r"\{.*\}", raw_out, re.S)
                 if m:
                     parsed = json.loads(m.group(0))
@@ -548,12 +759,12 @@ class AICopilotService:
                             parsed.get("incident_reason")
                             or (f"Phát hiện dấu hiệu sự cố ({', '.join(matched_incidents)}) — Áp dụng Điều 11 tạm dừng chào bán." if is_inc else "")
                         ),
-                        "ai_mode": "OCI_GENAI_LIVE",
-                        "engine": f"OCI Generative AI Live ({self.oci_model_id})",
+                        "ai_mode": "GEMINI_LIVE",
+                        "engine": f"Google Gemini Live ({self.gemini_model})",
                         "latency_ms": int((time.perf_counter() - t0) * 1000),
                     }
             except Exception as exc:
-                logger.warning("OCI Smart Note analyze failed, using deterministic fallback: %s", exc)
+                logger.warning("Gemini Smart Note analyze failed, using deterministic fallback: %s", exc)
 
         # Deterministic smart fallback (rich Vietnamese extraction)
         expected_value = 0

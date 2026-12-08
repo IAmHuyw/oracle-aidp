@@ -384,6 +384,7 @@ export default function AiAgentWorkspace({
   const [showTools, setShowTools] = useState(false)
   const [messages, setMessages] = useState([])
   const [activeCif, setActiveCif] = useState(null)
+  const [sessionId, setSessionId] = useState(() => `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`)
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [selectedTraceIdx, setSelectedTraceIdx] = useState(null)
@@ -426,6 +427,7 @@ export default function AiAgentWorkspace({
   useEffect(() => {
     setMessages([])
     setActiveCif(null)
+    setSessionId(`sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`)
     setSelectedTraceIdx(null)
     setExpandedSteps({})
     setFeedbackMap({})
@@ -435,7 +437,7 @@ export default function AiAgentWorkspace({
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, loading])
 
-  const sendMessage = async (qText, overrideCif = null) => {
+  const sendMessage = async (qText, overrideCif = null, overrideSessionId = null) => {
     const q = String(qText ?? input).trim()
     if (!q || loading) return
     setInput('')
@@ -449,6 +451,8 @@ export default function AiAgentWorkspace({
     setMessages((prev) => [...prev, userMsg])
     setLoading(true)
 
+    const effectiveSessionId = overrideSessionId || sessionId
+
     try {
       const res = await api.agentChat({
         question: q,
@@ -457,6 +461,7 @@ export default function AiAgentWorkspace({
         active_cif: overrideCif ?? activeCif,
         history: historyPayload,
         enabled_tools: enabledTools ?? undefined,
+        session_id: effectiveSessionId,
       })
       const assistantMsg = {
         id: `a-${Date.now()}`,
@@ -468,6 +473,9 @@ export default function AiAgentWorkspace({
         setSelectedTraceIdx(next.length - 1)
         return next
       })
+      if (res.session_id && res.session_id !== sessionId) {
+        setSessionId(res.session_id)
+      }
       if (res.active_cif) {
         setActiveCif(String(res.active_cif))
       }
@@ -488,11 +496,13 @@ export default function AiAgentWorkspace({
     setSelectedAgentId('general_rm')
     setMessages([])
     setSelectedTraceIdx(null)
+    const freshSid = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+    setSessionId(freshSid)
     setActiveCif(launchPayload.cif ? String(launchPayload.cif) : null)
     const prompt =
       launchPayload.prompt ||
       `Hồ sơ 360 khách hàng CIF ${launchPayload.cif}${launchPayload.full_name ? ` (${launchPayload.full_name})` : ''}: tổng quan tiền gửi, thẻ, tương tác và các lưu ý rủi ro?`
-    sendMessage(prompt, launchPayload.cif ? String(launchPayload.cif) : null)
+    sendMessage(prompt, launchPayload.cif ? String(launchPayload.cif) : null, freshSid)
     onClearLaunch?.()
   }, [launchPayload])
 
@@ -510,6 +520,7 @@ export default function AiAgentWorkspace({
   const handleNewChat = () => {
     setMessages([])
     setActiveCif(null)
+    setSessionId(`sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`)
     setSelectedTraceIdx(null)
     setExpandedSteps({})
   }
@@ -638,9 +649,11 @@ export default function AiAgentWorkspace({
             </span>
           </div>
           <span className="text-[10.5px] font-semibold shrink-0" style={{ color: T.textMuted }}>
-            {catalog?.ai_status?.ai_mode === 'OCI_GENAI_LIVE'
-              ? `OCI GenAI Live · ${catalog.ai_status.ai_model}`
-              : 'Oracle AIDP Grounded RAG'}
+            {catalog?.ai_status?.ai_mode === 'GEMINI_LIVE'
+              ? `Gemini Live · ${catalog.ai_status.ai_model}`
+              : catalog?.ai_status?.ai_mode === 'OCI_GENAI_LIVE'
+                ? `OCI GenAI Live · ${catalog.ai_status.ai_model}`
+                : 'Oracle AIDP Grounded RAG'}
           </span>
         </div>
 
@@ -1213,6 +1226,29 @@ export default function AiAgentWorkspace({
                     )}
                   </div>
                 ))}
+
+                {/* Structured Conversation State Snapshot */}
+                {activeTraceMsg?.conversation_state?.active_customer?.cif && (
+                  <div className="rounded-xl border p-2.5 space-y-1 text-[10.5px]" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
+                    <div className="font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
+                      Bộ nhớ hội thoại (State)
+                    </div>
+                    <div style={{ color: T.textBody }}>
+                      KH hiện tại:{' '}
+                      <strong className="font-mono" style={{ color: T.textHeading }}>
+                        CIF {activeTraceMsg.conversation_state.active_customer.cif}
+                      </strong>
+                      {activeTraceMsg.conversation_state.active_customer.full_name
+                        ? ` · ${activeTraceMsg.conversation_state.active_customer.full_name}`
+                        : ''}
+                    </div>
+                    {activeTraceMsg.conversation_state.current_goal && (
+                      <div style={{ color: T.textSecondary }}>
+                        Mục tiêu: <span className="font-mono font-semibold">{activeTraceMsg.conversation_state.current_goal}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Quick Citation Links inside Trace Pane */}
                 {activeTraceMsg?.citations?.length > 0 && (

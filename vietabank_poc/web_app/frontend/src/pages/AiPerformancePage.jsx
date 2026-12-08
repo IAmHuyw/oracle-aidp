@@ -76,7 +76,7 @@ export default function AiPerformanceView({ username, showToast }) {
   }
 
   return (
-    <div className="space-y-4 fade-up">
+    <div className="space-y-6 fade-up">
       {/* Header Filters */}
       <div className="flex items-center justify-end gap-2 flex-wrap">
         <VabSelect
@@ -108,72 +108,70 @@ export default function AiPerformanceView({ username, showToast }) {
         />
       </div>
 
-      {/* Row 1: 6 AI KPI Cards */}
-      <div className="bg-white rounded-2xl border p-4" style={{ borderColor: T.cardBorder }}>
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-          {(data.kpis || []).slice(0, 6).map((k) => {
-            const Icon = KPI_ICONS[k.key] || Zap
-            const up = !String(k.delta || '').startsWith('-')
-            return (
-              <div
-                key={k.key}
-                className="p-3.5 rounded-xl border bg-white flex flex-col justify-between"
-                style={{ borderColor: T.cardBorder, borderTopWidth: 3, borderTopColor: k.color }}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-[10.5px] font-bold uppercase tracking-wide leading-snug line-clamp-2" style={{ color: T.textMuted }}>
-                    {k.label}
-                  </span>
-                  <span
-                    className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-                    style={{
-                      backgroundColor: isDark ? 'rgba(148,163,184,0.14)' : k.bg,
-                      color: isDark && k.color === '#1e4485' ? '#60a5fa' : k.color,
-                    }}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                  </span>
-                </div>
-                <div className="mt-2 flex items-baseline gap-1 flex-wrap">
-                  <span className="text-[24px] font-extrabold tabular-nums leading-none" style={{ color: T.textHeading }}>
-                    {k.value}
-                  </span>
-                  {k.unit && (
-                    <span className="text-xs font-bold" style={{ color: T.textSecondary }}>
-                      {k.unit}
-                    </span>
-                  )}
-                </div>
-                {k.base && (
-                  <div className="text-[10.5px] mt-1 truncate" style={{ color: T.textLight }}>
-                    {k.base}
-                  </div>
-                )}
-                <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-                  <span
-                    className="px-1.5 py-0.5 rounded-md text-[10px] font-bold"
-                    style={{
-                      backgroundColor: up ? T.successBg : T.errorBg,
-                      color: up ? T.successDark : T.errorDark,
-                    }}
-                  >
-                    {up ? '↗' : '↘'} {k.delta}
-                  </span>
-                  <span className="text-[10px] truncate" style={{ color: T.textMuted }}>
-                    {k.compare}
-                  </span>
-                </div>
+      {/* Row 1: 6 AI KPI Cards (spacious 3x2 up to 2xl -> zero truncated labels) */}
+      <div className="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-4">
+        {(data.kpis || []).slice(0, 6).map((k) => {
+          const Icon = KPI_ICONS[k.key] || Zap
+          const up = !String(k.delta || '').startsWith('-')
+          return (
+            <div
+              key={k.key}
+              className="p-4.5 rounded-2xl border bg-white flex flex-col justify-between"
+              style={{ borderColor: T.cardBorder, borderTopWidth: 3, borderTopColor: k.color }}
+            >
+              <div className="flex items-start justify-between gap-2.5">
+                <span className="text-[11px] font-bold uppercase tracking-wide leading-snug" style={{ color: T.textMuted }}>
+                  {k.label}
+                </span>
+                <span
+                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                  style={{
+                    backgroundColor: isDark ? 'rgba(148,163,184,0.14)' : k.bg,
+                    color: isDark && k.color === '#1e4485' ? '#60a5fa' : k.color,
+                  }}
+                >
+                  <Icon className="w-4 h-4" />
+                </span>
               </div>
-            )
-          })}
-        </div>
+              <div className="mt-2.5 flex items-baseline gap-1.5 flex-wrap">
+                <span className="text-[26px] font-extrabold tabular-nums leading-none" style={{ color: T.textHeading }}>
+                  {k.value}
+                </span>
+                {k.unit && (
+                  <span className="text-xs font-bold" style={{ color: T.textSecondary }}>
+                    {k.unit}
+                  </span>
+                )}
+              </div>
+              {k.base && (
+                <div className="text-[11px] mt-1.5 truncate" style={{ color: T.textLight }}>
+                  {k.base}
+                </div>
+              )}
+              <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
+                <span
+                  className="px-2 py-0.5 rounded-md text-[10.5px] font-bold"
+                  style={{
+                    backgroundColor: up ? T.successBg : T.errorBg,
+                    color: up ? T.successDark : T.errorDark,
+                  }}
+                >
+                  {up ? '↗' : '↘'} {k.delta}
+                </span>
+                <span className="text-[10.5px] truncate" style={{ color: T.textMuted }}>
+                  {k.compare}
+                </span>
+              </div>
+            </div>
+          )
+        })}
       </div>
 
-      {/* Row 2: Recommendation Funnel + Conversion Rate Trend + Key Insights */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Left-Aligned Horizontal Progress Funnel (5 cols) */}
+      {/* Row 2: Conversion Funnel (6 cols) + Conversion Rate Trend (6 cols) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Left-Aligned Horizontal Progress Funnel (6 cols) */}
         <SectionCard
-          className="lg:col-span-5"
+          className="lg:col-span-6"
           title="Phễu chuyển đổi đề xuất"
           action={
             <span
@@ -183,7 +181,7 @@ export default function AiPerformanceView({ username, showToast }) {
               Chốt {funnel[funnel.length - 1]?.percent || 0}%
             </span>
           }
-          bodyClassName="px-4 pb-4 pt-1"
+          bodyClassName="px-5 pb-5 pt-2"
         >
           <div className="space-y-3">
             {funnel.map((st, idx) => {
@@ -232,13 +230,13 @@ export default function AiPerformanceView({ username, showToast }) {
           </div>
         </SectionCard>
 
-        {/* Conversion Rate Trend (4 cols) */}
+        {/* Conversion Rate Trend (6 cols) */}
         <SectionCard
-          className="lg:col-span-4"
+          className="lg:col-span-6"
           title="Xu hướng tỷ lệ chuyển đổi"
-          bodyClassName="px-4 pb-4 pt-1"
+          bodyClassName="px-5 pb-5 pt-2"
         >
-          <div className="h-[248px]">
+          <div className="h-[268px]">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={data.conversion_trend}>
                 <defs>
@@ -248,8 +246,8 @@ export default function AiPerformanceView({ username, showToast }) {
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2eaf4" vertical={false} />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: T.textMuted }} axisLine={{ stroke: T.cardBorder }} tickLine={false} />
-                <YAxis unit="%" tick={{ fontSize: 11, fill: T.textMuted }} axisLine={false} tickLine={false} />
+                <XAxis dataKey="label" tick={{ fontSize: 11.5, fill: T.textMuted }} axisLine={{ stroke: T.cardBorder }} tickLine={false} />
+                <YAxis unit="%" tick={{ fontSize: 11.5, fill: T.textMuted }} axisLine={false} tickLine={false} />
                 <Tooltip
                   formatter={(v) => [`${v}%`, 'Tỷ lệ chuyển đổi']}
                   contentStyle={{ borderRadius: 12, border: `1px solid ${T.cardBorder}`, fontSize: 12 }}
@@ -266,29 +264,70 @@ export default function AiPerformanceView({ username, showToast }) {
             </ResponsiveContainer>
           </div>
         </SectionCard>
+      </div>
 
-        {/* Key Insights (3 cols) */}
+      {/* Row 3: Revenue by Product (7 cols) + Key Insights (5 cols) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Revenue by Product (AI) (7 cols — horizontal donut + roomy legend) */}
         <SectionCard
-          className="lg:col-span-3"
+          className="lg:col-span-7"
+          title="Doanh thu AI theo sản phẩm"
+          bodyClassName="px-5 pb-5 pt-2"
+        >
+          <div className="flex flex-col sm:flex-row items-center gap-6 py-2">
+            <SvgDonut
+              data={(data.revenue_by_product || []).map((r) => ({
+                name: r.name,
+                value: r.revenue,
+                color: r.color,
+              }))}
+              centerLabel="DOANH THU AI"
+              centerValue={data.total_revenue_bn}
+              centerUnit="Tỷ VND"
+              size={168}
+              strokeWidth={24}
+            />
+            <div className="flex-1 w-full min-w-0 space-y-2 text-xs">
+              {(data.revenue_by_product || []).map((r) => (
+                <div key={r.code} className="flex items-center justify-between gap-3 py-1.5 border-b last:border-b-0" style={{ borderColor: T.divider }}>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: r.color }} />
+                    <span className="truncate font-semibold" style={{ color: T.textBody }} title={r.name}>
+                      {r.name}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                    <span className="font-bold" style={{ color: T.textHeading }}>{fmtVnd(r.revenue)}</span>
+                    <span className="font-extrabold w-11 text-right" style={{ color: r.color }}>{r.percent}%</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </SectionCard>
+
+        {/* Key Insights (5 cols) */}
+        <SectionCard
+          className="lg:col-span-5"
           title="Nhận định nổi bật"
-          bodyClassName="px-4 pb-4 pt-1 space-y-3"
+          bodyClassName="px-5 pb-5 pt-2 space-y-3"
         >
           {(data.key_insights || []).map((ins, i) => {
             const st = toneMap[ins.tone] || toneMap.info
             const Icon = st.icon
             return (
-              <div key={i} className="flex items-start gap-2.5 pb-2.5 border-b last:border-b-0 last:pb-0" style={{ borderColor: T.divider }}>
+              <div key={i} className="flex items-start gap-3 pb-3 border-b last:border-b-0 last:pb-0" style={{ borderColor: T.divider }}>
                 <span
-                  className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
                   style={{ backgroundColor: st.bg, color: st.fg }}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-4 h-4" />
                 </span>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold leading-snug" style={{ color: T.textHeading }}>
+                  <div className="text-[12.5px] font-bold leading-snug" style={{ color: T.textHeading }}>
                     {ins.title}
                   </div>
-                  <p className="text-[11px] mt-0.5 leading-relaxed" style={{ color: T.textMuted }}>
+                  <p className="text-[11.5px] mt-0.5 leading-relaxed" style={{ color: T.textMuted }}>
                     {ins.desc}
                   </p>
                 </div>
@@ -298,51 +337,51 @@ export default function AiPerformanceView({ username, showToast }) {
         </SectionCard>
       </div>
 
-      {/* Row 3: Top Performing Recommendations + Top RM Performance + Revenue by Product */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Top Performing Recommendations (5 cols) */}
+      {/* Row 4: Top Performing Recommendations (6 cols) + Top RM Performance (6 cols) — zero clipped columns */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Top Performing Recommendations (6 cols) */}
         <SectionCard
-          className="lg:col-span-5"
+          className="lg:col-span-6"
           title="Sản phẩm đề xuất hiệu quả"
-          bodyClassName="px-4 pb-4 pt-1"
+          bodyClassName="px-5 pb-5 pt-2"
         >
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left border-collapse">
               <thead>
                 <tr style={{ borderBottom: `1px solid ${T.cardBorder}`, backgroundColor: T.deepWarmBg }}>
-                  <th className="py-2 px-2 lbl">Sản phẩm</th>
-                  <th className="py-2 px-2 lbl text-right">Đề xuất</th>
-                  <th className="py-2 px-2 lbl text-right">Tỷ lệ</th>
-                  <th className="py-2 px-2 lbl text-right">Chốt</th>
-                  <th className="py-2 px-2 lbl text-right">Doanh thu</th>
+                  <th className="py-2.5 px-2.5 lbl">Sản phẩm</th>
+                  <th className="py-2.5 px-2.5 lbl text-right">Đề xuất</th>
+                  <th className="py-2.5 px-2.5 lbl text-right">Tỷ lệ</th>
+                  <th className="py-2.5 px-2.5 lbl text-right">Chốt</th>
+                  <th className="py-2.5 px-2.5 lbl text-right">Doanh thu</th>
                 </tr>
               </thead>
               <tbody>
                 {(data.top_recommendations || []).map((p) => (
                   <tr key={p.code} style={{ borderBottom: `1px solid ${T.divider}` }}>
-                    <td className="py-2.5 px-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                    <td className="py-3 px-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <span
                           className="w-7 h-7 rounded-lg flex items-center justify-center text-sm shrink-0"
                           style={{ backgroundColor: isDark ? 'rgba(148,163,184,0.14)' : p.bg }}
                         >
                           {p.icon}
                         </span>
-                        <span className="font-bold truncate" style={{ color: T.textHeading }} title={p.name}>
+                        <span className="font-bold truncate max-w-[200px]" style={{ color: T.textHeading }} title={p.name}>
                           {p.name}
                         </span>
                       </div>
                     </td>
-                    <td className="py-2.5 px-2 text-right font-bold tabular-nums" style={{ color: T.textHeading }}>
+                    <td className="py-3 px-2.5 text-right font-bold tabular-nums" style={{ color: T.textHeading }}>
                       {p.recs}
                     </td>
-                    <td className="py-2.5 px-2 text-right font-extrabold tabular-nums" style={{ color: T.successDark }}>
+                    <td className="py-3 px-2.5 text-right font-extrabold tabular-nums" style={{ color: T.successDark }}>
                       {p.conv_rate}%
                     </td>
-                    <td className="py-2.5 px-2 text-right font-bold tabular-nums" style={{ color: T.textBody }}>
+                    <td className="py-3 px-2.5 text-right font-bold tabular-nums" style={{ color: T.textBody }}>
                       {p.converted}
                     </td>
-                    <td className="py-2.5 px-2 text-right font-extrabold tabular-nums" style={{ color: T.primaryDark }}>
+                    <td className="py-3 px-2.5 text-right font-extrabold tabular-nums whitespace-nowrap" style={{ color: T.primaryDark }}>
                       {fmtVnd(p.revenue)}
                     </td>
                   </tr>
@@ -352,33 +391,33 @@ export default function AiPerformanceView({ username, showToast }) {
           </div>
         </SectionCard>
 
-        {/* Top RM Performance (4 cols) */}
+        {/* Top RM Performance (6 cols) */}
         <SectionCard
-          className="lg:col-span-4"
+          className="lg:col-span-6"
           title="Hiệu quả RM tiêu biểu"
-          bodyClassName="px-4 pb-4 pt-1"
+          bodyClassName="px-5 pb-5 pt-2"
         >
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left border-collapse">
               <thead>
                 <tr style={{ borderBottom: `1px solid ${T.cardBorder}`, backgroundColor: T.deepWarmBg }}>
-                  <th className="py-2 px-2 lbl">#</th>
-                  <th className="py-2 px-2 lbl">Chuyên viên RM</th>
-                  <th className="py-2 px-2 lbl text-right">Đề xuất</th>
-                  <th className="py-2 px-2 lbl text-right">Tỷ lệ</th>
-                  <th className="py-2 px-2 lbl text-right">Chốt</th>
+                  <th className="py-2.5 px-2.5 lbl">#</th>
+                  <th className="py-2.5 px-2.5 lbl">Chuyên viên RM</th>
+                  <th className="py-2.5 px-2.5 lbl text-right">Đề xuất</th>
+                  <th className="py-2.5 px-2.5 lbl text-right">Tỷ lệ</th>
+                  <th className="py-2.5 px-2.5 lbl text-right">Chốt</th>
                 </tr>
               </thead>
               <tbody>
                 {(data.top_rms || []).map((rm) => (
                   <tr key={rm.rm_name} style={{ borderBottom: `1px solid ${T.divider}` }}>
-                    <td className="py-2.5 px-2 font-bold" style={{ color: T.textMuted }}>
+                    <td className="py-3 px-2.5 font-bold" style={{ color: T.textMuted }}>
                       {String(rm.no).padStart(2, '0')}
                     </td>
-                    <td className="py-2.5 px-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                    <td className="py-3 px-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <span
-                          className="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0"
+                          className="w-7 h-7 rounded-full flex items-center justify-center text-[10.5px] font-bold text-white shrink-0"
                           style={{ backgroundColor: avatarColor(rm.rm_name) }}
                         >
                           {getInitials(rm.rm_name)}
@@ -388,12 +427,12 @@ export default function AiPerformanceView({ username, showToast }) {
                         </span>
                       </div>
                     </td>
-                    <td className="py-2.5 px-2 text-right font-semibold tabular-nums" style={{ color: T.textBody }}>
+                    <td className="py-3 px-2.5 text-right font-semibold tabular-nums" style={{ color: T.textBody }}>
                       {rm.recs}
                     </td>
-                    <td className="py-2.5 px-2 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <div className="w-8 h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: T.divider }}>
+                    <td className="py-3 px-2.5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2">
+                        <div className="w-10 h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: T.divider }}>
                           <div
                             className="h-full rounded-full"
                             style={{ width: `${Math.min(100, rm.conv_rate * 2)}%`, backgroundColor: T.success }}
@@ -404,49 +443,13 @@ export default function AiPerformanceView({ username, showToast }) {
                         </span>
                       </div>
                     </td>
-                    <td className="py-2.5 px-2 text-right font-extrabold tabular-nums" style={{ color: T.textHeading }}>
+                    <td className="py-3 px-2.5 text-right font-extrabold tabular-nums" style={{ color: T.textHeading }}>
                       {rm.converted}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
-        </SectionCard>
-
-        {/* Revenue by Product (AI) (3 cols) */}
-        <SectionCard
-          className="lg:col-span-3"
-          title="Doanh thu AI theo sản phẩm"
-          bodyClassName="px-4 pb-4 pt-1 flex flex-col items-center"
-        >
-          <SvgDonut
-            data={(data.revenue_by_product || []).map((r) => ({
-              name: r.name,
-              value: r.revenue,
-              color: r.color,
-            }))}
-            centerLabel="DOANH THU AI"
-            centerValue={data.total_revenue_bn}
-            centerUnit="Tỷ VND"
-            size={138}
-            strokeWidth={22}
-          />
-          <div className="w-full mt-3 space-y-1.5 text-xs">
-            {(data.revenue_by_product || []).map((r) => (
-              <div key={r.code} className="flex items-center justify-between gap-2 py-1 border-b last:border-b-0" style={{ borderColor: T.divider }}>
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: r.color }} />
-                  <span className="truncate font-medium" style={{ color: T.textBody }} title={r.name}>
-                    {r.name}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0 tabular-nums">
-                  <span className="font-bold" style={{ color: T.textHeading }}>{fmtVnd(r.revenue)}</span>
-                  <span className="font-bold w-10 text-right" style={{ color: r.color }}>{r.percent}%</span>
-                </div>
-              </div>
-            ))}
           </div>
         </SectionCard>
       </div>
