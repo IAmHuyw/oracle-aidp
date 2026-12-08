@@ -58,7 +58,7 @@ def compute_propensity_score(row: Dict[str, Any], offer_stats: Dict[str, float])
     return max(42, min(97, int(round(score + jitter))))
 
 
-def load_offer_conversion_priors(conn: sqlite3.Connection) -> Dict[str, float]:
+def load_offer_conversion_priors(conn: Any) -> Dict[str, float]:
     priors: Dict[str, float] = {}
     try:
         rows = conn.execute(

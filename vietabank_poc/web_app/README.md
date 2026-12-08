@@ -1,28 +1,63 @@
-# VietABank Customer 360 Web App (React + FastAPI nối Oracle AIDP)
+# VietABank Customer 360 — Decoupled Architecture (PostgreSQL + FastAPI + React)
 
-## Kết quả Demo (Video & Ảnh chụp màn hình)
-Xem đầy đủ kết quả chạy thực tế hệ thống (AIDP Delta Sharing Live + OCI Generative AI Live + 3 kịch bản `200001`/`200002`/`200003` + RLS & Che PII) tại Google Drive:
+Hệ thống được tách thành **3 thành phần chạy độc lập**:
 
-- **Thư mục kết quả (`vietabank_c360`):** [Mở Google Drive](https://drive.google.com/drive/folders/1aZBaNvbVD7WA3Cze3ziLB60ewYuhQrjl)
-- **Video Demo toàn luồng:** [2026-11-30 14-29-43.mov](https://drive.google.com/file/d/1hTMe0aW_ALu7lqfa1kOW8txRPmvZeMPG/view)
-- **Ảnh chụp màn hình kết quả:** 8 ảnh (`Screenshot 2026-11-30 at 14.05.13.png` → `14.25.08.png`) nằm trực tiếp trong thư mục Drive trên.
+1. **PostgreSQL 16** (`5432`) — CSDL nghiệp vụ & bộ nhớ hội thoại AI (thay thế hoàn toàn SQLite)
+2. **Backend FastAPI** (`http://127.0.0.1:8000`) — API, JWT/RBAC/RLS, Gemini Native Function Calling
+3. **Frontend React + Vite** (`http://127.0.0.1:5173`) — Giao diện độc lập gọi trực tiếp `VITE_API_BASE_URL`
 
 ---
 
-## 1. Chạy nhanh toàn bộ hệ thống (1 lệnh)
+## 1. Khởi chạy PostgreSQL & Import file SQL
+
+### Cách A — Dùng Docker Compose (tự động import `vietabank_c360_postgres.sql` lần đầu)
 ```bash
-chmod +x start.sh
-./start.sh
+cd vietabank_poc/web_app
+docker compose -f docker-compose.postgres.yml up -d
 ```
-- **Giao diện Web CRM:** `http://127.0.0.1:5173`
-- **API Docs (Swagger):** `http://127.0.0.1:8000/docs`
 
-## 2. Kết nối dữ liệu LIVE từ Oracle AIDP (Delta Sharing)
-- **Cách 1 (Ngay trên giao diện Web):** Bấm nút **`Nối AIDP (.share)`** ở góc trên bên phải → dán nội dung Credential Profile (JSON) lấy từ `AIDP → Data sharing → user01_vietabank_nbo_share → Recipients → vietabank_crm_team` → bấm **Lưu & Đồng bộ Live từ AIDP**.
-- **Cách 2 (Đặt file thủ công):** Lưu file vào `backend/config/vietabank_aidp.share` (xem mẫu tại `backend/config/vietabank_aidp.share.example`) rồi bấm tải lại.
+### Cách B — Import vào PostgreSQL có sẵn của bạn (pgAdmin / DBeaver / `psql`)
+File SQL đầy đủ (18 bảng + 2.013 dòng dữ liệu + index + sequence):
+- `vietabank_poc/data/vietabank_c360_postgres.sql`
 
-*(Khi chưa nạp file `.share`, ứng dụng tự động đọc bản dữ liệu đồng bộ `vietabank_c360.db` để chạy đầy đủ 100 KH, 3 kịch bản chuẩn `200001`/`200002`/`200003`, trích dẫn PDF, RLS & Data Masking.)*
+```bash
+psql -h 127.0.0.1 -U vietabank -d vietabank_c360 -f ../data/vietabank_c360_postgres.sql
+```
 
-## 3. Kết nối LIVE OCI Generative AI (AI Copilot Chat)
-- Sao chép `backend/.env.example` thành `backend/.env`, điền thông tin OCI API Key (`OCI_USER`, `OCI_FINGERPRINT`, `OCI_TENANCY`, `OCI_REGION`, `OCI_COMPARTMENT_ID`, `OCI_KEY_FILE`, `OCI_GENAI_MODEL=meta.llama-4-scout-17b-16e-instruct`) và đặt private key vào `backend/config/oci_api_key.pem`.
-- Khi cấu hình hợp lệ, khung chat sẽ hiển thị nhãn **`OCI GenAI Live`**; nếu không có kết nối hoặc hết hạn Lab, hệ thống tự động fallback sang Local Policy PDF RAG.
+*(Có thể xuất lại file SQL bất cứ lúc nào bằng `python ../scripts/export_sqlite_to_postgres_sql.py`.)*
+
+---
+
+## 2. Chạy riêng Backend (FastAPI)
+
+Cấu hình `backend/.env` (tham khảo `backend/.env.example`):
+```env
+DATABASE_URL=postgresql://vietabank:vietabank_dev_2026@127.0.0.1:5432/vietabank_c360
+CORS_ALLOWED_ORIGINS=http://127.0.0.1:5173,http://localhost:5173
+GEMINI_API_KEY=...
+GEMINI_MODEL=gemini-3.5-flash-lite
+```
+
+Khởi chạy độc lập:
+```bash
+cd vietabank_poc/web_app/backend
+.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
+```
+- API Docs: `http://127.0.0.1:8000/docs`
+- Health/Status: `http://127.0.0.1:8000/api/system/status`
+
+---
+
+## 3. Chạy riêng Frontend (React + Vite)
+
+Cấu hình `frontend/.env` (tham khảo `frontend/.env.example`):
+```env
+VITE_API_BASE_URL=http://127.0.0.1:8000/api
+```
+
+Khởi chạy độc lập:
+```bash
+cd vietabank_poc/web_app/frontend
+npm run dev
+```
+- Web UI: `http://127.0.0.1:5173`

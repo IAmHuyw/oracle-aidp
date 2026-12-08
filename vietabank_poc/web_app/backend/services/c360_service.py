@@ -1,9 +1,9 @@
 """
-Data service for VietABank Customer 360 Web App.
-- Primary mode: Live Oracle AIDP Delta Sharing (reads Gold tables via backend/config/vietabank_aidp.share)
-- Automatic fallback: Local SQLite (vietabank_poc/data/vietabank_c360.db) with identical Gold NBO/NBA logic
+Data service for VietABank Customer 360 Web App (PostgreSQL + Oracle AIDP Delta Sharing).
+- Primary operational store: PostgreSQL (`DATABASE_URL` in .env)
+- Optional live Gold overlay: Oracle AIDP Delta Sharing (reads Gold tables via backend/config/vietabank_aidp.share)
 - Enforces Row-Level Security (RLS by branch_id) and Data Masking (can_view_pii) from data_grant
-- Persists RM-confirmed Leads (Human-in-the-Loop) into SQLite leads table
+- Persists RM-confirmed Leads (Human-in-the-Loop) into PostgreSQL leads table
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import io
 import json
 import os
 import re
-import sqlite3
 import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -27,12 +26,12 @@ from services.c360_enrichment import (
     load_offer_conversion_priors,
     make_csv_bytes,
 )
+from services.db import pg_connect
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 load_dotenv(os.path.join(BACKEND_DIR, ".env"))
 WEB_APP_DIR = os.path.dirname(BACKEND_DIR)
 POC_DIR = os.path.dirname(WEB_APP_DIR)
-DB_PATH = os.path.join(POC_DIR, "data", "vietabank_c360.db")
 _raw_share_path = os.environ.get(
     "AIDP_SHARE_PROFILE",
     os.path.join(BACKEND_DIR, "config", "vietabank_aidp.share"),
@@ -46,8 +45,8 @@ SHARE_SCHEMA = os.environ.get("AIDP_SHARE_SCHEMA", "gold")
 
 class DataService:
     def __init__(self) -> None:
-        self.mode: str = "LOCAL_SQLITE"
-        self.aidp_status_message: str = "Chưa có file vietabank_aidp.share — đang dùng dữ liệu đồng bộ SQLite local."
+        self.mode: str = "POSTGRESQL"
+        self.aidp_status_message: str = "Đang vận hành trực tiếp trên PostgreSQL (100 KH chuẩn)."
         self.aidp_tables_loaded: List[str] = []
         self.last_sync_at: Optional[str] = None
         self._aidp_rec_cache: Optional[List[Dict[str, Any]]] = None
@@ -55,17 +54,13 @@ class DataService:
         self._ensure_phase2_tables()
         self._try_load_delta_sharing()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(DB_PATH, timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA busy_timeout=5000;")
-        return conn
+    def _connect(self):
+        return pg_connect()
 
     def _ensure_phase2_tables(self) -> None:
-        """Create Phase 2 operational tables if not present (non-destructive)."""
+        """Create Phase 2 operational tables in PostgreSQL if not present (non-destructive)."""
         with self._connect() as conn:
-            conn.executescript(
+            conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS smart_notes (
                     note_id TEXT PRIMARY KEY,
@@ -82,7 +77,7 @@ class DataService:
                     ai_summary TEXT,
                     customer_need TEXT,
                     interested_products_json TEXT,
-                    expected_value REAL DEFAULT 0,
+                    expected_value DOUBLE PRECISION DEFAULT 0,
                     actions_json TEXT,
                     recommended_products_json TEXT,
                     sentiment TEXT,
@@ -90,18 +85,24 @@ class DataService:
                     status TEXT DEFAULT 'COMPLETED',
                     created_by TEXT,
                     created_at TEXT
-                );
-
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS rm_work_queue_status (
                     item_key TEXT PRIMARY KEY,
                     cif TEXT NOT NULL,
                     status TEXT NOT NULL,
                     updated_by TEXT,
                     updated_at TEXT
-                );
-
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS ai_telemetry (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id SERIAL PRIMARY KEY,
                     event_type TEXT NOT NULL,
                     cif TEXT,
                     username TEXT,
@@ -111,23 +112,33 @@ class DataService:
                     accepted INTEGER DEFAULT 0,
                     feedback INTEGER DEFAULT 0,
                     created_at TEXT
-                );
-
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS audit_log (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id SERIAL PRIMARY KEY,
                     username TEXT NOT NULL,
                     role_name TEXT,
                     action TEXT NOT NULL,
                     target_cif TEXT,
                     details TEXT,
                     created_at TEXT NOT NULL
-                );
+                )
                 """
             )
-            # Migration-safe: ensure feedback column exists on existing DBs
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(ai_telemetry)").fetchall()}
-            if "feedback" not in cols:
-                conn.execute("ALTER TABLE ai_telemetry ADD COLUMN feedback INTEGER DEFAULT 0")
+            conn.execute("ALTER TABLE ai_telemetry ADD COLUMN IF NOT EXISTS feedback INTEGER DEFAULT 0")
+            try:
+                conn.execute(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_leads_open_cif_product
+                    ON leads (cif, product_code)
+                    WHERE status NOT IN ('CLOSED', 'CANCELLED', 'REJECTED', 'CONVERTED')
+                    """
+                )
+            except Exception:
+                pass
             conn.commit()
 
     def log_audit(
@@ -142,7 +153,7 @@ class DataService:
             conn.execute(
                 """
                 INSERT INTO audit_log (username, role_name, action, target_cif, details, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 """,
                 (
                     username,
@@ -169,7 +180,8 @@ class DataService:
             cur = conn.execute(
                 """
                 INSERT INTO ai_telemetry (event_type, cif, username, latency_ms, ai_mode, product_code, accepted, feedback, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 0, %s)
+                RETURNING id
                 """,
                 (
                     event_type,
@@ -182,14 +194,15 @@ class DataService:
                     datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 ),
             )
+            row = cur.fetchone()
             conn.commit()
-            return int(cur.lastrowid or 0)
+            return int((row or {}).get("id") or 0)
 
     def record_ai_feedback(self, event_id: int, rating: int, username: str) -> Dict[str, Any]:
         rating_val = 1 if int(rating) > 0 else (-1 if int(rating) < 0 else 0)
         with self._connect() as conn:
             conn.execute(
-                "UPDATE ai_telemetry SET feedback = ?, accepted = CASE WHEN ? > 0 THEN 1 ELSE accepted END WHERE id = ?",
+                "UPDATE ai_telemetry SET feedback = %s, accepted = CASE WHEN %s > 0 THEN 1 ELSE accepted END WHERE id = %s",
                 (rating_val, rating_val, int(event_id)),
             )
             conn.commit()
@@ -202,11 +215,11 @@ class DataService:
         with self._connect() as conn:
             if grant["branch_id"] == "ALL":
                 rows = conn.execute(
-                    "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
+                    "SELECT * FROM audit_log ORDER BY id DESC LIMIT %s", (limit,)
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM audit_log WHERE username = ? ORDER BY id DESC LIMIT ?",
+                    "SELECT * FROM audit_log WHERE username = %s ORDER BY id DESC LIMIT %s",
                     (username, limit),
                 ).fetchall()
             return [dict(r) for r in rows]
@@ -254,17 +267,17 @@ class DataService:
 
     def _try_load_delta_sharing(self) -> None:
         if not os.path.exists(SHARE_PROFILE_PATH):
-            self.mode = "LOCAL_SQLITE"
+            self.mode = "POSTGRESQL"
             self.aidp_tables_loaded = []
-            self.aidp_status_message = "Chưa nạp file vietabank_aidp.share — đang chạy bản dữ liệu đồng bộ local (100 KH chuẩn)."
+            self.aidp_status_message = "Đang vận hành trên PostgreSQL (chưa nạp file vietabank_aidp.share)."
             return
 
         try:
             with open(SHARE_PROFILE_PATH, "r", encoding="utf-8") as f:
                 prof = json.load(f)
             if not prof.get("endpoint") or "<PASTE" in str(prof.get("bearerToken", "")):
-                self.mode = "LOCAL_SQLITE"
-                self.aidp_status_message = "File vietabank_aidp.share chưa điền bearerToken thật — đang dùng SQLite local."
+                self.mode = "POSTGRESQL"
+                self.aidp_status_message = "File vietabank_aidp.share chưa điền bearerToken thật — đang dùng PostgreSQL."
                 return
 
             import requests  # type: ignore
@@ -283,7 +296,7 @@ class DataService:
             client = delta_sharing.SharingClient(SHARE_PROFILE_PATH)
             all_shared_tables = client.list_all_tables()
             if not all_shared_tables:
-                self.mode = "LOCAL_SQLITE"
+                self.mode = "POSTGRESQL"
                 self.aidp_tables_loaded = []
                 self.aidp_status_message = (
                     "Token kết nối Oracle AIDP hợp lệ, nhưng Recipient chưa được gắn Share/Assets nào (SHARES=[]). "
@@ -313,11 +326,11 @@ class DataService:
             self.last_sync_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             self.aidp_status_message = f"Đang kết nối LIVE tới Oracle AIDP Delta Sharing ({', '.join(loaded)})."
         except Exception as exc:
-            self.mode = "LOCAL_SQLITE"
+            self.mode = "POSTGRESQL"
             self.aidp_tables_loaded = []
             self._aidp_rec_cache = None
             self._aidp_kpi_cache = None
-            self.aidp_status_message = f"Không đọc được Delta Sharing ({exc}) — tự động chuyển về SQLite local."
+            self.aidp_status_message = f"Không đọc được Delta Sharing ({exc}) — tự động dùng PostgreSQL."
 
     def save_share_profile(self, profile_json: str, share_name: Optional[str] = None) -> Dict[str, Any]:
         global SHARE_NAME
@@ -355,7 +368,7 @@ class DataService:
     def get_grant(self, username: str) -> Dict[str, Any]:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT username, role_name, branch_id, can_view_pii FROM data_grant WHERE username = ?",
+                "SELECT username, role_name, branch_id, can_view_pii FROM data_grant WHERE username = %s",
                 (username,),
             ).fetchone()
             if not row:
@@ -380,7 +393,7 @@ class DataService:
             SELECT cif,
                    COUNT(*) AS deposit_count,
                    COALESCE(SUM(balance), 0) AS deposit_balance,
-                   MIN(CAST(julianday(maturity_date) - julianday('2026-11-27') AS INTEGER)) AS days_to_next_maturity,
+                   MIN(CAST((maturity_date::date - DATE '2026-11-27') AS INTEGER)) AS days_to_next_maturity,
                    MIN(maturity_date) AS next_maturity_date
             FROM deposit_account
             WHERE status = 'ACTIVE'
@@ -399,7 +412,7 @@ class DataService:
                    COUNT(*) AS card_count,
                    MAX(CASE WHEN card_type LIKE '%Visa%' OR card_type LIKE '%Credit%' THEN 1 ELSE 0 END) AS has_credit_card,
                    MAX(CASE WHEN status = 'LOCKED_ATM_RETAINED' THEN 1 ELSE 0 END) AS has_retained_card,
-                   MAX(CASE WHEN credit_limit > 0 THEN ROUND(current_balance * 1.0 / credit_limit, 4) ELSE 0 END) AS max_card_utilization
+                   MAX(CASE WHEN credit_limit > 0 THEN ROUND((current_balance * 1.0 / credit_limit)::numeric, 4) ELSE 0 END) AS max_card_utilization
             FROM card_account
             GROUP BY cif
         ),
@@ -426,11 +439,11 @@ class DataService:
                 crm.email, m.address, m.region, m.branch_id, m.branch_name,
                 m.department_id, m.portfolio_id, m.rm_name, m.segment, m.tier_name,
                 COALESCE(c.credit_rating, 'UNKNOWN') AS credit_rating,
-                ROUND(m.total_assets, 2) AS total_assets,
-                ROUND(MAX(m.total_assets - COALESCE(d.deposit_balance, 0), 0), 2) AS casa_balance,
+                ROUND(m.total_assets::numeric, 2) AS total_assets,
+                ROUND(GREATEST(m.total_assets - COALESCE(d.deposit_balance, 0), 0)::numeric, 2) AS casa_balance,
                 c.total_balance AS core_balance,
                 crm.crm_balance AS crm_balance,
-                ROUND(COALESCE(c.total_balance, 0) - COALESCE(crm.crm_balance, 0), 2) AS balance_diff,
+                ROUND((COALESCE(c.total_balance, 0) - COALESCE(crm.crm_balance, 0))::numeric, 2) AS balance_diff,
                 CASE
                     WHEN c.cif IS NULL THEN 'MISSING_IN_CORE'
                     WHEN ABS(COALESCE(c.total_balance, 0) - COALESCE(crm.crm_balance, 0)) > 1000000 THEN 'BALANCE_MISMATCH'
@@ -556,7 +569,7 @@ class DataService:
                     else:
                         r["policy_citation"] = "Điều 3-7 (VAB-CSKH-C360-2026-01): Khách hàng sạch sự cố, đủ điều kiện tiếp cận bán chéo chuẩn."
                         r["rm_action_guidance"] = f"Chủ động liên hệ tư vấn {r['next_best_offer']} theo phân khúc {seg}."
-                r["data_origin"] = "LOCAL_SQLITE_MIRROR"
+                r["data_origin"] = "POSTGRESQL_MIRROR"
 
             # Phase 2 enriched fields (Propensity Score, Care Status, Event, Insurance)
             r["propensity_score"] = self._compute_propensity_score(r, aidp_by_cif.get(cif))
@@ -702,14 +715,14 @@ class DataService:
 
         profile = self._apply_security(match, grant)
         with self._connect() as conn:
-            deposits = [dict(r) for r in conn.execute("SELECT * FROM deposit_account WHERE cif = ? ORDER BY maturity_date", (cif,)).fetchall()]
-            loans = [dict(r) for r in conn.execute("SELECT * FROM loan_account WHERE cif = ?", (cif,)).fetchall()]
-            cards = [dict(r) for r in conn.execute("SELECT * FROM card_account WHERE cif = ?", (cif,)).fetchall()]
-            holdings = [dict(r) for r in conn.execute("SELECT * FROM product_holding WHERE cif = ?", (cif,)).fetchall()]
-            interactions = [dict(r) for r in conn.execute("SELECT * FROM interaction_history WHERE cif = ? ORDER BY interaction_date DESC, interaction_id DESC", (cif,)).fetchall()]
-            offers = [dict(r) for r in conn.execute("SELECT * FROM offer_history WHERE cif = ? ORDER BY offer_date DESC", (cif,)).fetchall()]
-            cust_leads = [dict(r) for r in conn.execute("SELECT * FROM leads WHERE cif = ? ORDER BY created_at DESC", (cif,)).fetchall()]
-            smart_notes = [dict(r) for r in conn.execute("SELECT * FROM smart_notes WHERE cif = ? ORDER BY created_at DESC", (cif,)).fetchall()]
+            deposits = [dict(r) for r in conn.execute("SELECT * FROM deposit_account WHERE cif = %s ORDER BY maturity_date", (cif,)).fetchall()]
+            loans = [dict(r) for r in conn.execute("SELECT * FROM loan_account WHERE cif = %s", (cif,)).fetchall()]
+            cards = [dict(r) for r in conn.execute("SELECT * FROM card_account WHERE cif = %s", (cif,)).fetchall()]
+            holdings = [dict(r) for r in conn.execute("SELECT * FROM product_holding WHERE cif = %s", (cif,)).fetchall()]
+            interactions = [dict(r) for r in conn.execute("SELECT * FROM interaction_history WHERE cif = %s ORDER BY interaction_date DESC, interaction_id DESC", (cif,)).fetchall()]
+            offers = [dict(r) for r in conn.execute("SELECT * FROM offer_history WHERE cif = %s ORDER BY offer_date DESC", (cif,)).fetchall()]
+            cust_leads = [dict(r) for r in conn.execute("SELECT * FROM leads WHERE cif = %s ORDER BY created_at DESC", (cif,)).fetchall()]
+            smart_notes = [dict(r) for r in conn.execute("SELECT * FROM smart_notes WHERE cif = %s ORDER BY created_at DESC", (cif,)).fetchall()]
 
         for sn in smart_notes:
             sn["interested_products"] = json.loads(sn.get("interested_products_json") or "[]")
@@ -957,8 +970,145 @@ class DataService:
             if grant["branch_id"] == "ALL":
                 rows = conn.execute("SELECT * FROM leads ORDER BY created_at DESC").fetchall()
             else:
-                rows = conn.execute("SELECT * FROM leads WHERE branch_id = ? ORDER BY created_at DESC", (grant["branch_id"],)).fetchall()
+                rows = conn.execute("SELECT * FROM leads WHERE branch_id = %s ORDER BY created_at DESC", (grant["branch_id"],)).fetchall()
             return [dict(r) for r in rows]
+
+    OPEN_LEAD_EXCLUDED_STATUSES = ("CLOSED", "CANCELLED", "REJECTED", "CONVERTED")
+    CARD_PRODUCT_MATCH_MAP = {
+        "VAB_VISA_PLATINUM": ("visa platinum", "Thẻ tín dụng quốc tế VietABank Visa Platinum"),
+        "VAB_VISA_CLASSIC": ("visa classic", "Thẻ tín dụng VietABank Visa Classic"),
+    }
+    MAX_OPEN_LEADS_PER_CUSTOMER = 3
+
+    def check_lead_eligibility(
+        self, cif: str, product_code: str, username: str
+    ) -> Dict[str, Any]:
+        """Authoritative 3-rule Banking Lead Governance check (live PostgreSQL):
+        0. Branch RLS + Live Điều 11 compliance
+        1. Duplicate open Lead for same (cif, product_code)
+        2. Already owns active card product (for single-instance card products)
+        3. Contact Policy: max 3 open leads per customer + soft warning if 1..2 other open leads exist
+        """
+        grant, rec, err = self._assert_customer_rls(cif, username)
+        if err:
+            code = "FORBIDDEN" if str(err).startswith("FORBIDDEN") else "NOT_FOUND"
+            return {"eligible": False, "code": code, "message": err}
+
+        comp, _ = self.tool_check_live_compliance(cif, username)
+        if comp and int(comp.get("sales_suppressed") or 0) == 1:
+            return {
+                "eligible": False,
+                "code": "BLOCKED_ARTICLE_11",
+                "rule": "Điều 11 · Tr.5",
+                "cif": str(cif),
+                "full_name": rec["full_name"],
+                "ticket_id": comp.get("open_ticket_id") or "INC-OPEN",
+                "reason": comp.get("open_incident_purpose") or "Sự cố đang mở chưa xử lý xong",
+                "message": (
+                    f"VI PHẠM ĐIỀU 11 QUY ĐỊNH VIETABANK: Khách hàng CIF {cif} ({rec['full_name']}) "
+                    f"đang ở trạng thái chặn bán hàng (mã sự cố {comp.get('open_ticket_id') or 'INC-OPEN'}). "
+                    "Hệ thống CHẶN tạo Lead bán hàng cho tới khi sự cố đóng và qua 48 giờ hạ nhiệt!"
+                ),
+            }
+
+        eff_code = str(product_code or "").strip().upper()
+        with self._connect() as conn:
+            # Rule 3: Check if customer ALREADY owns an active card of this exact product
+            if eff_code in self.CARD_PRODUCT_MATCH_MAP:
+                needle, label = self.CARD_PRODUCT_MATCH_MAP[eff_code]
+                active_cards = conn.execute(
+                    "SELECT card_id, card_type, status FROM card_account WHERE cif = %s AND UPPER(status) = 'ACTIVE'",
+                    (str(cif),),
+                ).fetchall()
+                for c in active_cards:
+                    if needle in str(c.get("card_type") or "").lower():
+                        return {
+                            "eligible": False,
+                            "code": "ALREADY_OWNED",
+                            "rule": "Đã sở hữu sản phẩm",
+                            "cif": str(cif),
+                            "full_name": rec["full_name"],
+                            "ticket_id": c["card_id"],
+                            "reason": f"Khách hàng đang sở hữu thẻ {c['card_type']} ở trạng thái hoạt động",
+                            "message": (
+                                f"KHÔNG TẠO LEAD TRÙNG SẢN PHẨM: Khách hàng {rec['full_name']} (CIF {cif}) "
+                                f"hiện đã sở hữu {c['card_type']} (Mã thẻ {c['card_id']}) đang hoạt động. "
+                                "Vui lòng chuyển sang tư vấn nâng hạn mức hoặc sản phẩm bán chéo khác."
+                            ),
+                        }
+
+            # Rule 1: Duplicate open Lead for same (cif, product_code)
+            open_leads = conn.execute(
+                """
+                SELECT lead_id, product_code, product_name, status, created_by, created_at
+                FROM leads
+                WHERE cif = %s
+                  AND status NOT IN ('CLOSED', 'CANCELLED', 'REJECTED', 'CONVERTED')
+                ORDER BY created_at DESC
+                """,
+                (str(cif),),
+            ).fetchall()
+
+        same_prod = next(
+            (l for l in open_leads if str(l.get("product_code") or "").upper() == eff_code),
+            None,
+        )
+        if same_prod:
+            return {
+                "eligible": False,
+                "code": "DUPLICATE_OPEN_LEAD",
+                "rule": "Chống trùng Lead mở",
+                "cif": str(cif),
+                "full_name": rec["full_name"],
+                "ticket_id": same_prod["lead_id"],
+                "existing_lead": dict(same_prod),
+                "reason": (
+                    f"Đã có Lead mở {same_prod['lead_id']} cho {same_prod['product_name']} "
+                    f"(tạo bởi {same_prod['created_by']} lúc {same_prod['created_at']})"
+                ),
+                "message": (
+                    f"TRÙNG LEAD ĐANG MỞ: Khách hàng {rec['full_name']} (CIF {cif}) hiện đã có Lead "
+                    f"{same_prod['lead_id']} cho sản phẩm '{same_prod['product_name']}' "
+                    f"(tạo bởi {same_prod['created_by']} ngày {same_prod['created_at']}). "
+                    "Vui lòng cập nhật trên Lead hiện có thay vì tạo trùng."
+                ),
+            }
+
+        # Rule 2: Contact Policy (Max 3 open leads / customer across all products)
+        if len(open_leads) >= self.MAX_OPEN_LEADS_PER_CUSTOMER:
+            existing_ids = ", ".join(l["lead_id"] for l in open_leads[:3])
+            return {
+                "eligible": False,
+                "code": "CONTACT_POLICY_LIMIT",
+                "rule": "Contact Policy (Trần 3 Lead mở)",
+                "cif": str(cif),
+                "full_name": rec["full_name"],
+                "ticket_id": existing_ids,
+                "reason": f"Khách hàng đã đạt trần {self.MAX_OPEN_LEADS_PER_CUSTOMER} Lead đang mở ({existing_ids})",
+                "message": (
+                    f"VƯỢT TRẦN CONTACT POLICY: Khách hàng {rec['full_name']} (CIF {cif}) "
+                    f"hiện đã có {len(open_leads)} Lead đang mở ({existing_ids}). "
+                    "Vui lòng xử lý hoặc đóng bớt Lead cũ trước khi tạo thêm để tránh gọi chào dồn dập."
+                ),
+            }
+
+        contact_warning = None
+        if open_leads:
+            other_prods = ", ".join(f"{l['product_name']} ({l['lead_id']})" for l in open_leads)
+            contact_warning = (
+                f"Lưu ý Contact Policy: Khách hàng hiện đã có {len(open_leads)} Lead mở khác "
+                f"[{other_prods}] — RM nên gộp tư vấn trong cùng 1 cuộc gọi để tránh làm phiền khách hàng."
+            )
+
+        return {
+            "eligible": True,
+            "code": "OK",
+            "cif": str(cif),
+            "full_name": rec["full_name"],
+            "branch_id": rec["branch_id"],
+            "open_leads_count": len(open_leads),
+            "contact_warning": contact_warning,
+        }
 
     def create_lead(
         self,
@@ -972,46 +1122,56 @@ class DataService:
         if err:
             return None, err
         profile = detail["profile"]
-        if profile["sales_suppressed"] == 1:
-            return None, (
-                f"VI PHẠM ĐIỀU 11 QUY ĐỊNH VIETABANK: Khách hàng CIF {cif} ({profile['full_name']}) "
-                f"đang ở trạng thái chặn bán hàng (mã sự cố {profile.get('open_ticket_id')}). "
-                "Hệ thống CHẶN tạo Lead bán hàng cho tới khi sự cố đóng và qua 48 giờ hạ nhiệt!"
-            )
+        eff_prod_code = (product_code or profile["next_best_offer_code"] or "").strip()
+        eff_prod_name = (product_name or profile["next_best_offer"] or "").strip()
+
+        elig = self.check_lead_eligibility(cif, eff_prod_code, username)
+        if not elig["eligible"]:
+            prefix = "CONFLICT: " if elig["code"] in ("DUPLICATE_OPEN_LEAD", "ALREADY_OWNED", "CONTACT_POLICY_LIMIT") else ""
+            self.log_audit(username, f"LEAD_BLOCKED_{elig['code']}", cif, elig["message"][:180])
+            return None, f"{prefix}{elig['message']}"
 
         lead_id = f"LD-{datetime.now().strftime('%Y%m%d')}-{str(uuid.uuid4())[:4].upper()}"
         created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO leads (lead_id, cif, full_name, branch_id, rm_name, product_code, product_name, action_type, status, notes, created_by, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    lead_id,
-                    cif,
-                    profile["full_name"],
-                    profile["branch_id"],
-                    profile["rm_name"],
-                    product_code or profile["next_best_offer_code"],
-                    product_name or profile["next_best_offer"],
-                    profile["next_best_action"],
-                    "CONFIRMED_BY_RM",
-                    notes or profile["rm_action_guidance"],
-                    username,
-                    created_at,
-                ),
-            )
-            conn.commit()
-            row = conn.execute("SELECT * FROM leads WHERE lead_id = ?", (lead_id,)).fetchone()
-            out = dict(row)
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO leads (lead_id, cif, full_name, branch_id, rm_name, product_code, product_name, action_type, status, notes, created_by, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        lead_id,
+                        cif,
+                        profile["full_name"],
+                        profile["branch_id"],
+                        profile["rm_name"],
+                        eff_prod_code,
+                        eff_prod_name,
+                        profile["next_best_action"],
+                        "CONFIRMED_BY_RM",
+                        notes or profile["rm_action_guidance"],
+                        username,
+                        created_at,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM leads WHERE lead_id = %s", (lead_id,)).fetchone()
+                out = dict(row)
+        except Exception as exc:
+            if "uq_leads_open_cif_product" in str(exc) or "unique" in str(exc).lower():
+                return None, f"CONFLICT: Khách hàng CIF {cif} đã có Lead đang mở cho sản phẩm {eff_prod_name}."
+            raise
+
+        if elig.get("contact_warning"):
+            out["contact_warning"] = elig["contact_warning"]
         self.log_audit(username, "LEAD_CREATED", cif, f"Tạo Lead {lead_id} · {out['product_name']}")
         self.log_ai_event("LEAD_ACCEPTED", cif, username, 0, "CRM", out["product_code"], accepted=1)
         return out, None
 
     def delete_lead(self, lead_id: str, username: str = "admin_vietabank") -> bool:
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM leads WHERE lead_id = ?", (lead_id,))
+            cur = conn.execute("DELETE FROM leads WHERE lead_id = %s", (lead_id,))
             conn.commit()
             ok = cur.rowcount > 0
         if ok:
@@ -1050,7 +1210,7 @@ class DataService:
                     interaction_type, channel, location, raw_content, ai_summary, customer_need,
                     interested_products_json, expected_value, actions_json, recommended_products_json,
                     sentiment, trigger_suppression, status, created_by, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     note_id, cif, profile["full_name"], profile["branch_id"], profile["rm_name"],
@@ -1060,7 +1220,7 @@ class DataService:
                     sentiment, trigger_sup, "COMPLETED", username, created_at,
                 ),
             )
-            next_id = int(conn.execute("SELECT COALESCE(MAX(interaction_id), 90000) + 1 FROM interaction_history").fetchone()[0])
+            next_id = int(conn.execute("SELECT COALESCE(MAX(interaction_id), 90000) + 1 AS next_id FROM interaction_history").fetchone()["next_id"])
             if trigger_sup:
                 ticket_code = f"TS-{datetime.now().strftime('%Y%m%d')}-{str(uuid.uuid4())[:3].upper()}"
                 note_body = f"[TICKET:{ticket_code} | STATUS:OPEN | SEVERITY:HIGH] Smart Note AI phát hiện sự cố: {ai_summary or raw_content}"
@@ -1073,7 +1233,7 @@ class DataService:
                 INSERT INTO interaction_history (
                     interaction_id, cif, interaction_date, channel, purpose, notes,
                     branch_id, department_id, portfolio_id, source_system
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     next_id, cif, int_date, channel, purpose, note_body,
@@ -1082,7 +1242,7 @@ class DataService:
                 ),
             )
             conn.commit()
-            row = dict(conn.execute("SELECT * FROM smart_notes WHERE note_id = ?", (note_id,)).fetchone())
+            row = dict(conn.execute("SELECT * FROM smart_notes WHERE note_id = %s", (note_id,)).fetchone())
 
         row["interested_products"] = interested
         row["actions"] = actions
@@ -1101,10 +1261,10 @@ class DataService:
             q = "SELECT * FROM smart_notes WHERE 1=1"
             params: List[Any] = []
             if grant["branch_id"] != "ALL":
-                q += " AND branch_id = ?"
+                q += " AND branch_id = %s"
                 params.append(grant["branch_id"])
             if cif:
-                q += " AND cif = ?"
+                q += " AND cif = %s"
                 params.append(str(cif))
             q += " ORDER BY created_at DESC LIMIT 50"
             rows = [dict(r) for r in conn.execute(q, params).fetchall()]
@@ -1369,7 +1529,7 @@ class DataService:
             conn.execute(
                 """
                 INSERT INTO rm_work_queue_status (item_key, cif, status, updated_by, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT(item_key) DO UPDATE SET status=excluded.status, updated_by=excluded.updated_by, updated_at=excluded.updated_at
                 """,
                 (item_key, str(cif), status, username, now),
@@ -1397,7 +1557,7 @@ class DataService:
             offers = [dict(r) for r in conn.execute("SELECT * FROM offer_history").fetchall()]
             leads = [dict(r) for r in conn.execute("SELECT * FROM leads").fetchall()]
             telemetry = [dict(r) for r in conn.execute("SELECT * FROM ai_telemetry").fetchall()]
-            notes_cnt = int(conn.execute("SELECT COUNT(*) FROM smart_notes").fetchone()[0])
+            notes_cnt = int(conn.execute("SELECT COUNT(*) AS cnt FROM smart_notes").fetchone()["cnt"])
 
         offers = [o for o in offers if str(o["cif"]) in visible_cifs]
         leads = [l for l in leads if str(l["cif"]) in visible_cifs]
@@ -1573,16 +1733,16 @@ class DataService:
         key = f"careplan:{cif}:{datetime.now().strftime('%H%M%S')}"
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO rm_work_queue_status (item_key, cif, status, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO rm_work_queue_status (item_key, cif, status, updated_by, updated_at) VALUES (%s, %s, %s, %s, %s)",
                 (key, str(cif), "Đang triển khai", username, now),
             )
-            next_id = int(conn.execute("SELECT COALESCE(MAX(interaction_id), 90000) + 1 FROM interaction_history").fetchone()[0])
+            next_id = int(conn.execute("SELECT COALESCE(MAX(interaction_id), 90000) + 1 AS next_id FROM interaction_history").fetchone()["next_id"])
             conn.execute(
                 """
                 INSERT INTO interaction_history (
                     interaction_id, cif, interaction_date, channel, purpose, notes,
                     branch_id, department_id, portfolio_id, source_system
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     next_id, str(cif), datetime.now().strftime("%Y-%m-%d"), "CRM",
@@ -1609,7 +1769,7 @@ class DataService:
             return None, "Vui lòng nhập họ tên khách hàng."
 
         with self._connect() as conn:
-            max_cif = conn.execute("SELECT MAX(CAST(cif AS INTEGER)) FROM customer_master").fetchone()[0] or 200100
+            max_cif = conn.execute("SELECT MAX(CAST(cif AS INTEGER)) AS max_cif FROM customer_master").fetchone()["max_cif"] or 200100
             new_cif = str(int(max_cif) + 1)
             today = datetime.now().strftime("%Y-%m-%d")
             total_assets = float(payload.get("total_assets") or 500_000_000)
@@ -1627,7 +1787,7 @@ class DataService:
                     data_date, region, department_id, branch_name, branch_id, portfolio_id, rm_name,
                     cif, id_card, full_name, dob, age, phone, gender, segment, tier_name,
                     tier_start_date, tier_end_date, total_assets, address
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     today, region_map.get(branch_id, "Miền Bắc"), "DEP01",
@@ -1639,14 +1799,14 @@ class DataService:
             conn.execute(
                 """
                 INSERT INTO core_customer (cif, full_name, id_card, created_date, credit_rating, branch_id, department_id, portfolio_id, total_balance, source_system)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (new_cif, full_name, id_card, today, "A", branch_id, "DEP01", "PF01", total_assets, "CORE_BANKING"),
             )
             conn.execute(
                 """
                 INSERT INTO crm_customer (cif, full_name, id_card, dob, phone, email, address, segment, branch_id, department_id, portfolio_id, crm_balance, source_system)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (new_cif, full_name, id_card, dob, phone, email, address, segment, branch_id, "DEP01", "PF01", total_assets, "CRM_WEB"),
             )
@@ -1660,9 +1820,9 @@ class DataService:
         today = datetime.now().strftime("%Y-%m-%d")
         count = 0
         with self._connect() as conn:
-            next_id = int(conn.execute("SELECT COALESCE(MAX(interaction_id), 90000) + 1 FROM interaction_history").fetchone()[0])
+            next_id = int(conn.execute("SELECT COALESCE(MAX(interaction_id), 90000) + 1 AS next_id FROM interaction_history").fetchone()["next_id"])
             for cif in cifs:
-                row = conn.execute("SELECT branch_id, department_id, portfolio_id FROM customer_master WHERE cif = ?", (str(cif),)).fetchone()
+                row = conn.execute("SELECT branch_id, department_id, portfolio_id FROM customer_master WHERE cif = %s", (str(cif),)).fetchone()
                 if not row:
                     continue
                 if grant["branch_id"] != "ALL" and row["branch_id"] != grant["branch_id"]:
@@ -1672,7 +1832,7 @@ class DataService:
                     INSERT INTO interaction_history (
                         interaction_id, cif, interaction_date, channel, purpose, notes,
                         branch_id, department_id, portfolio_id, source_system
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (next_id, str(cif), today, "CRM Bulk", "Ghi chú hàng loạt", note, row["branch_id"], row["department_id"], row["portfolio_id"], "BULK_ACTION"),
                 )
@@ -1688,10 +1848,10 @@ class DataService:
         with self._connect() as conn:
             for cif in cifs:
                 if grant["branch_id"] == "ALL":
-                    cur = conn.execute("UPDATE customer_master SET rm_name = ? WHERE cif = ?", (new_rm, str(cif)))
+                    cur = conn.execute("UPDATE customer_master SET rm_name = %s WHERE cif = %s", (new_rm, str(cif)))
                 else:
                     cur = conn.execute(
-                        "UPDATE customer_master SET rm_name = ? WHERE cif = ? AND branch_id = ?",
+                        "UPDATE customer_master SET rm_name = %s WHERE cif = %s AND branch_id = %s",
                         (new_rm, str(cif), grant["branch_id"]),
                     )
                 count += cur.rowcount
@@ -1760,7 +1920,7 @@ class DataService:
         branch_scope = grant.get("branch_id", "ALL")
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT cif, full_name, branch_id, branch_name, segment, tier_name, rm_name FROM customer_master WHERE cif = ?",
+                "SELECT cif, full_name, branch_id, branch_name, segment, tier_name, rm_name FROM customer_master WHERE cif = %s",
                 (str(cif),),
             ).fetchone()
         if not row:
@@ -1786,7 +1946,7 @@ class DataService:
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT cif, full_name, branch_id FROM customer_master WHERE branch_id = ? ORDER BY cif",
+                    "SELECT cif, full_name, branch_id FROM customer_master WHERE branch_id = %s ORDER BY cif",
                     (branch_scope,),
                 ).fetchall()
         return [dict(r) for r in rows]
@@ -1802,17 +1962,17 @@ class DataService:
             inc = conn.execute(
                 """
                 SELECT
-                    SUM(CASE WHEN notes LIKE '%STATUS:OPEN%' THEN 1 ELSE 0 END) AS open_incident_count,
-                    SUM(CASE WHEN notes LIKE '%COOLING_OFF_PASSED:TRUE%' THEN 1 ELSE 0 END) AS post_incident_ready,
-                    MAX(CASE WHEN notes LIKE '%STATUS:OPEN%' THEN purpose END) AS open_incident_purpose,
-                    MAX(CASE WHEN notes LIKE '%STATUS:OPEN%' THEN notes END) AS open_incident_notes
+                    SUM(CASE WHEN notes LIKE '%%STATUS:OPEN%%' THEN 1 ELSE 0 END) AS open_incident_count,
+                    SUM(CASE WHEN notes LIKE '%%COOLING_OFF_PASSED:TRUE%%' THEN 1 ELSE 0 END) AS post_incident_ready,
+                    MAX(CASE WHEN notes LIKE '%%STATUS:OPEN%%' THEN purpose END) AS open_incident_purpose,
+                    MAX(CASE WHEN notes LIKE '%%STATUS:OPEN%%' THEN notes END) AS open_incident_notes
                 FROM interaction_history
-                WHERE cif = ?
+                WHERE cif = %s
                 """,
                 (str(cif),),
             ).fetchone()
             retained = conn.execute(
-                "SELECT MAX(CASE WHEN status = 'LOCKED_ATM_RETAINED' THEN 1 ELSE 0 END) AS r FROM card_account WHERE cif = ?",
+                "SELECT MAX(CASE WHEN status = 'LOCKED_ATM_RETAINED' THEN 1 ELSE 0 END) AS r FROM card_account WHERE cif = %s",
                 (str(cif),),
             ).fetchone()
         open_inc = int((inc["open_incident_count"] if inc else 0) or 0)
@@ -1850,15 +2010,15 @@ class DataService:
                 crm.email, m.address, m.region, m.branch_id, m.branch_name,
                 m.department_id, m.portfolio_id, m.rm_name, m.segment, m.tier_name,
                 COALESCE(c.credit_rating, 'UNKNOWN') AS credit_rating,
-                ROUND(m.total_assets, 2) AS total_assets
+                ROUND(m.total_assets::numeric, 2) AS total_assets
             FROM customer_master m
             LEFT JOIN core_customer c ON m.cif = c.cif
             LEFT JOIN crm_customer crm ON m.cif = crm.cif
-            WHERE m.cif = ?
+            WHERE m.cif = %s
         """
         params: List[Any] = [str(cif)]
         if branch_scope != "ALL":
-            sql += " AND m.branch_id = ?"
+            sql += " AND m.branch_id = %s"
             params.append(branch_scope)
 
         with self._connect() as conn:
@@ -1892,7 +2052,7 @@ class DataService:
                 dict(r)
                 for r in conn.execute(
                     "SELECT account_id, product_name, balance, currency, interest_rate, open_date, maturity_date, status "
-                    "FROM deposit_account WHERE cif = ? ORDER BY maturity_date",
+                    "FROM deposit_account WHERE cif = %s ORDER BY maturity_date",
                     (str(cif),),
                 ).fetchall()
             ]
@@ -1900,7 +2060,7 @@ class DataService:
                 dict(r)
                 for r in conn.execute(
                     "SELECT loan_id, loan_type, principal_amount, remaining_balance, interest_rate, status "
-                    "FROM loan_account WHERE cif = ?",
+                    "FROM loan_account WHERE cif = %s",
                     (str(cif),),
                 ).fetchall()
             ]
@@ -1908,15 +2068,15 @@ class DataService:
                 dict(r)
                 for r in conn.execute(
                     "SELECT card_id, card_type, credit_limit, current_balance, status "
-                    "FROM card_account WHERE cif = ?",
+                    "FROM card_account WHERE cif = %s",
                     (str(cif),),
                 ).fetchall()
             ]
             core = conn.execute(
-                "SELECT total_balance FROM core_customer WHERE cif = ?", (str(cif),)
+                "SELECT total_balance FROM core_customer WHERE cif = %s", (str(cif),)
             ).fetchone()
             crm = conn.execute(
-                "SELECT crm_balance FROM crm_customer WHERE cif = ?", (str(cif),)
+                "SELECT crm_balance FROM crm_customer WHERE cif = %s", (str(cif),)
             ).fetchone()
 
         core_bal = float((core["total_balance"] if core else 0) or 0)
@@ -1950,7 +2110,7 @@ class DataService:
                 dict(r)
                 for r in conn.execute(
                     "SELECT interaction_id, interaction_date, channel, purpose, notes "
-                    "FROM interaction_history WHERE cif = ? ORDER BY interaction_date DESC, interaction_id DESC LIMIT ?",
+                    "FROM interaction_history WHERE cif = %s ORDER BY interaction_date DESC, interaction_id DESC LIMIT %s",
                     (str(cif), lim),
                 ).fetchall()
             ]
@@ -1958,7 +2118,7 @@ class DataService:
                 dict(r)
                 for r in conn.execute(
                     "SELECT note_id, interaction_date, channel, ai_summary, customer_need, sentiment "
-                    "FROM smart_notes WHERE cif = ? ORDER BY created_at DESC LIMIT 5",
+                    "FROM smart_notes WHERE cif = %s ORDER BY created_at DESC LIMIT 5",
                     (str(cif),),
                 ).fetchall()
             ]

@@ -1,7 +1,7 @@
-"""3-Layer Conversation Manager for VietABank AI Copilot.
+"""3-Layer Conversation Manager for VietABank AI Copilot (PostgreSQL-backed).
 
 Implements:
-1. Short-term memory: recent user/assistant messages persisted in SQLite per (session_id, username).
+1. Short-term memory: recent user/assistant messages persisted in PostgreSQL per (session_id, username).
 2. Conversation summary: rolling compact summary for longer conversations (> 6 messages).
 3. Structured state: active_customer, current_goal, customer_needs, completed_steps,
    pending_steps, last_recommended_product, mentioned_cifs.
@@ -15,12 +15,12 @@ Security & Compliance invariant:
 from __future__ import annotations
 
 import json
-import os
 import re
-import sqlite3
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
+
+from services.db import pg_connect
 
 
 DEFAULT_STATE: Dict[str, Any] = {
@@ -54,45 +54,49 @@ PRONOUN_HINTS = (
 
 
 class ConversationManager:
-    def __init__(self, db_path: str) -> None:
-        self.db_path = db_path
+    def __init__(self, database_url: Optional[str] = None) -> None:
+        self.database_url = database_url
         self._ensure_tables()
 
-    def _connect(self) -> sqlite3.Connection:
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _connect(self):
+        return pg_connect(self.database_url)
 
     def _ensure_tables(self) -> None:
         with self._connect() as conn:
-            conn.executescript(
+            conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS agent_sessions (
                     session_id TEXT NOT NULL,
-                    username TEXT NOT NULL,
-                    agent_id TEXT NOT NULL DEFAULT 'general_rm',
-                    summary TEXT NOT NULL DEFAULT '',
+                    username   TEXT NOT NULL,
+                    agent_id   TEXT NOT NULL DEFAULT 'general_rm',
+                    summary    TEXT NOT NULL DEFAULT '',
                     state_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (session_id, username)
-                );
-
-                CREATE TABLE IF NOT EXISTS agent_messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    session_id TEXT NOT NULL,
-                    username TEXT NOT NULL,
-                    role TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    meta_json TEXT NOT NULL DEFAULT '{}',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_agent_messages_session
-                ON agent_messages (session_id, username, id);
+                )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agent_messages (
+                    id         SERIAL PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    username   TEXT NOT NULL,
+                    role       TEXT NOT NULL,
+                    content    TEXT NOT NULL,
+                    meta_json  TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_agent_messages_session
+                ON agent_messages (session_id, username, id)
+                """
+            )
+            conn.commit()
 
     @staticmethod
     def _now() -> str:
@@ -133,7 +137,7 @@ class ConversationManager:
 
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT session_id, agent_id, summary, state_json FROM agent_sessions WHERE session_id = ? AND username = ?",
+                "SELECT session_id, agent_id, summary, state_json FROM agent_sessions WHERE session_id = %s AND username = %s",
                 (sid, username),
             ).fetchone()
 
@@ -145,11 +149,10 @@ class ConversationManager:
                 conn.execute(
                     """
                     INSERT INTO agent_sessions (session_id, username, agent_id, summary, state_json, created_at, updated_at)
-                    VALUES (?, ?, ?, '', ?, ?, ?)
+                    VALUES (%s, %s, %s, '', %s, %s, %s)
                     """,
                     (sid, username, agent_id, json.dumps(state, ensure_ascii=False), now, now),
                 )
-                # Bootstrap from client-provided history if this is a first request on an older client
                 for msg in (fallback_history or [])[-8:]:
                     role = str(msg.get("role") or "user")
                     content = str(msg.get("content") or "").strip()
@@ -157,10 +160,11 @@ class ConversationManager:
                         conn.execute(
                             """
                             INSERT INTO agent_messages (session_id, username, role, content, meta_json, created_at)
-                            VALUES (?, ?, ?, ?, '{}', ?)
+                            VALUES (%s, %s, %s, %s, '{}', %s)
                             """,
                             (sid, username, role, content[:2500], now),
                         )
+                conn.commit()
                 summary = ""
             else:
                 summary = str(row["summary"] or "")
@@ -175,7 +179,7 @@ class ConversationManager:
                 """
                 SELECT role, content, created_at
                 FROM agent_messages
-                WHERE session_id = ? AND username = ?
+                WHERE session_id = %s AND username = %s
                 ORDER BY id DESC
                 LIMIT 12
                 """,
@@ -199,13 +203,14 @@ class ConversationManager:
     def clear_session(self, session_id: str, username: str) -> bool:
         with self._connect() as conn:
             conn.execute(
-                "DELETE FROM agent_messages WHERE session_id = ? AND username = ?",
+                "DELETE FROM agent_messages WHERE session_id = %s AND username = %s",
                 (session_id, username),
             )
             cur = conn.execute(
-                "DELETE FROM agent_sessions WHERE session_id = ? AND username = ?",
+                "DELETE FROM agent_sessions WHERE session_id = %s AND username = %s",
                 (session_id, username),
             )
+            conn.commit()
             return cur.rowcount > 0
 
     def resolve_context(
@@ -415,14 +420,14 @@ class ConversationManager:
             conn.execute(
                 """
                 INSERT INTO agent_messages (session_id, username, role, content, meta_json, created_at)
-                VALUES (?, ?, 'user', ?, '{}', ?)
+                VALUES (%s, %s, 'user', %s, '{}', %s)
                 """,
                 (sid, username, user_question[:2500], now),
             )
             conn.execute(
                 """
                 INSERT INTO agent_messages (session_id, username, role, content, meta_json, created_at)
-                VALUES (?, ?, 'assistant', ?, ?, ?)
+                VALUES (%s, %s, 'assistant', %s, %s, %s)
                 """,
                 (
                     sid,
@@ -436,7 +441,7 @@ class ConversationManager:
             all_msgs = conn.execute(
                 """
                 SELECT role, content FROM agent_messages
-                WHERE session_id = ? AND username = ?
+                WHERE session_id = %s AND username = %s
                 ORDER BY id ASC
                 """,
                 (sid, username),
@@ -455,11 +460,12 @@ class ConversationManager:
             conn.execute(
                 """
                 UPDATE agent_sessions
-                SET summary = ?, state_json = ?, updated_at = ?
-                WHERE session_id = ? AND username = ?
+                SET summary = %s, state_json = %s, updated_at = %s
+                WHERE session_id = %s AND username = %s
                 """,
                 (summary, json.dumps(state, ensure_ascii=False), now, sid, username),
             )
+            conn.commit()
 
         session["state"] = state
         session["summary"] = summary

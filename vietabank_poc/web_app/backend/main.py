@@ -7,11 +7,15 @@ and mounts modular API routers.
 from __future__ import annotations
 
 import json
+import os
 from urllib.parse import parse_qsl, urlencode
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 from routers.agent import create_agent_router
 from routers.auth import create_auth_router
@@ -23,13 +27,19 @@ from services.c360_service import DataService
 from services.copilot_service import AICopilotService, PolicyRAG
 
 app = FastAPI(
-    title="VietABank Customer 360 — Oracle AIDP & AI Agent API",
-    version="3.1.0",
+    title="VietABank Customer 360 — PostgreSQL & AI Agent API",
+    version="3.2.0",
 )
+
+_cors_raw = os.getenv(
+    "CORS_ALLOWED_ORIGINS",
+    "http://127.0.0.1:5173,http://localhost:5173",
+)
+_cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -109,3 +119,10 @@ app.include_router(create_system_router(data_svc, rag_svc, ai_svc))
 app.include_router(create_customers_router(data_svc))
 app.include_router(create_workspace_router(data_svc, ai_svc))
 app.include_router(create_agent_router(data_svc, rag_svc, ai_svc))
+
+if __name__ == "__main__":
+    import uvicorn
+
+    host = os.getenv("BACKEND_HOST", "127.0.0.1")
+    port = int(os.getenv("BACKEND_PORT", "8000"))
+    uvicorn.run("main:app", host=host, port=port, reload=False)

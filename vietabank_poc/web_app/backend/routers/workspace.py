@@ -114,9 +114,17 @@ def create_workspace_router(data_svc: Any, ai_svc: Any) -> APIRouter:
             notes=req.notes,
         )
         if err:
-            code = 403 if err.startswith("FORBIDDEN") else 400
-            raise HTTPException(status_code=code, detail=err)
-        return {"lead": lead}
+            if err.startswith("FORBIDDEN"):
+                code = 403
+                detail = err
+            elif err.startswith("CONFLICT:"):
+                code = 409
+                detail = err.replace("CONFLICT:", "", 1).strip()
+            else:
+                code = 400
+                detail = err
+            raise HTTPException(status_code=code, detail=detail)
+        return {"lead": lead, "warning": lead.get("contact_warning")}
 
     @router.delete("/leads/{lead_id}")
     def delete_lead(lead_id: str, username: str = Query("admin_vietabank")):
