@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from 'react'
 import {
   AlertTriangle,
+  Bell,
   Calendar,
+  CalendarClock,
+  CheckCircle2,
   DollarSign,
   Filter,
   Heart,
   Info,
   Sparkles,
   Target,
+  ThumbsDown,
   TrendingUp,
   Users,
   Zap,
@@ -34,7 +38,7 @@ const KPI_ICONS = {
   acc: Target,
 }
 
-export default function AiPerformanceView({ username, showToast }) {
+export default function AiPerformanceView({ username, canFilterBranch = true, showToast }) {
   const { isDark } = useTheme()
   const [dateRange, setDateRange] = useState('7d')
   const [branchId, setBranchId] = useState('ALL')
@@ -87,50 +91,52 @@ export default function AiPerformanceView({ username, showToast }) {
           align="right"
           menuMinWidth={240}
           options={[
-            { value: '7d', label: '01/06/2026 · 07/06/2026 (7 ngày)' },
-            { value: '30d', label: 'Tháng 06/2026 (30 ngày)' },
-            { value: '90d', label: 'Quý II / 2026 (90 ngày)' },
+            { value: '7d', label: '03/12/2026 · 09/12/2026 (7 ngày)' },
+            { value: '30d', label: 'Tháng 12/2026 (30 ngày)' },
+            { value: '90d', label: 'Quý IV / 2026 (90 ngày)' },
           ]}
         />
-        <VabSelect
-          value={branchId}
-          onChange={setBranchId}
-          icon={Filter}
-          align="right"
-          menuMinWidth={210}
-          options={[
-            { value: 'ALL', label: 'Tất cả chi nhánh' },
-            ...(data.branches || []).map((b) => ({
-              value: b.id,
-              label: `${b.id} · ${b.name}`,
-            })),
-          ]}
-        />
+        {canFilterBranch && (
+          <VabSelect
+            value={branchId}
+            onChange={setBranchId}
+            icon={Filter}
+            align="right"
+            menuMinWidth={210}
+            options={[
+              { value: 'ALL', label: 'Tất cả chi nhánh' },
+              ...(data.branches || []).map((b) => ({
+                value: b.id,
+                label: `${b.id} · ${b.name}`,
+              })),
+            ]}
+          />
+        )}
       </div>
 
-      {/* Row 1: 6 AI KPI Cards (spacious 3x2 up to 2xl -> zero truncated labels) */}
-      <div className="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-4">
+      {/* Row 1: 6 AI KPI Cards on 1 single row */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         {(data.kpis || []).slice(0, 6).map((k) => {
           const Icon = KPI_ICONS[k.key] || Zap
           const up = !String(k.delta || '').startsWith('-')
           return (
             <div
               key={k.key}
-              className="p-4.5 rounded-2xl border bg-white flex flex-col justify-between"
+              className="px-3.5 py-3 rounded-xl border bg-white flex flex-col justify-between min-w-0"
               style={{ borderColor: T.cardBorder, borderTopWidth: 3, borderTopColor: k.color }}
             >
-              <div className="flex items-start justify-between gap-2.5">
-                <span className="text-[11px] font-bold uppercase tracking-wide leading-snug" style={{ color: T.textMuted }}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wide leading-snug truncate" style={{ color: T.textMuted }}>
                   {k.label}
                 </span>
                 <span
-                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                  className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
                   style={{
                     backgroundColor: isDark ? 'rgba(148,163,184,0.14)' : k.bg,
                     color: isDark && k.color === '#1e4485' ? '#60a5fa' : k.color,
                   }}
                 >
-                  <Icon className="w-4 h-4" />
+                  <Icon className="w-3.5 h-3.5" />
                 </span>
               </div>
               <div className="mt-2.5 flex items-baseline gap-1.5 flex-wrap">
@@ -451,6 +457,99 @@ export default function AiPerformanceView({ username, showToast }) {
               </tbody>
             </table>
           </div>
+        </SectionCard>
+      </div>
+
+      {/* Row 5: Feedback Loop (Rejected Reasons + Alert Handling & Recent RM Feedback) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <SectionCard
+          className="lg:col-span-6"
+          title="Phân bổ lý do RM từ chối khuyến nghị"
+          action={
+            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full" style={{ backgroundColor: T.errorBg, color: T.errorDark }}>
+              {data.rejected_count || 0} từ chối · {data.followup_count || 0} hẹn gọi
+            </span>
+          }
+          bodyClassName="px-5 pb-5 pt-2 space-y-3"
+        >
+          {(data.rejected_reasons || []).length === 0 ? (
+            <div className="py-8 text-center text-xs" style={{ color: T.textMuted }}>
+              Chưa có phản hồi từ chối nào trong phạm vi này.
+            </div>
+          ) : (
+            (data.rejected_reasons || []).map((item) => (
+              <div key={item.reason} className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="font-semibold truncate" style={{ color: T.textHeading }}>
+                    {item.reason}
+                  </span>
+                  <span className="font-bold tabular-nums shrink-0" style={{ color: T.textSecondary }}>
+                    {item.count} ca ({item.percent}%)
+                  </span>
+                </div>
+                <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: T.divider }}>
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{ width: `${Math.max(8, item.percent)}%`, backgroundColor: T.error }}
+                  />
+                </div>
+              </div>
+            ))
+          )}
+        </SectionCard>
+
+        <SectionCard
+          className="lg:col-span-6"
+          title="Xử lý Cảnh báo Real-time & Phản hồi RM gần đây"
+          action={
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full" style={{ backgroundColor: T.successBg, color: T.successDark }}>
+              <Bell className="w-3 h-3" />
+              Đã xử lý {data.alert_stats?.handled ?? 0}/{data.alert_stats?.total ?? 0} ({data.alert_stats?.handling_rate ?? 100}%)
+            </span>
+          }
+          bodyClassName="px-5 pb-5 pt-2 space-y-2.5"
+        >
+          {(data.recent_feedback || []).length === 0 ? (
+            <div className="py-8 text-center text-xs" style={{ color: T.textMuted }}>
+              Chưa có phản hồi gần đây.
+            </div>
+          ) : (
+            (data.recent_feedback || []).slice(0, 5).map((fb) => {
+              const isRej = fb.action_type === 'REJECTED'
+              return (
+                <div
+                  key={fb.feedback_id}
+                  className="flex items-start justify-between gap-3 py-2 border-b last:border-b-0 text-xs"
+                  style={{ borderColor: T.divider }}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold" style={{ color: T.textHeading }}>
+                        {fb.full_name}
+                      </span>
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold"
+                        style={{
+                          backgroundColor: isRej ? T.errorBg : T.blueBg,
+                          color: isRej ? T.errorDark : T.blue,
+                        }}
+                      >
+                        {isRej ? <ThumbsDown className="w-2.5 h-2.5" /> : <CalendarClock className="w-2.5 h-2.5" />}
+                        {isRej ? 'Từ chối' : `Hẹn ${fb.followup_date || 'follow-up'}`}
+                      </span>
+                    </div>
+                    <div className="text-[11px] truncate" style={{ color: T.textSecondary }}>
+                      {isRej ? fb.reject_reason : fb.product_name}
+                      {fb.note ? ` · ${fb.note}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-[10.5px] font-mono shrink-0 text-right" style={{ color: T.textLight }}>
+                    {fb.rm_name}
+                  </div>
+                </div>
+              )
+            })
+          )}
         </SectionCard>
       </div>
     </div>

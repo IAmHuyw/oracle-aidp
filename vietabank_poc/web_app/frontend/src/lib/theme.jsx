@@ -110,13 +110,58 @@ export const LEAD_STATUS_LABELS = {
   NEW: 'Mới tạo',
   CONTACTED: 'Đã liên hệ',
   CONVERTED: 'Đã chốt',
+  CLOSED: 'Đã đóng',
+}
+
+export function ConfirmModal({ open, title, message, confirmLabel = 'Xác nhận', danger = false, onCancel, onConfirm }) {
+  if (!open) return null
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[2px]" onClick={onCancel} />
+      <div
+        className="relative z-10 w-full max-w-sm rounded-2xl border shadow-2xl overflow-hidden"
+        style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }}
+      >
+        <div className="px-5 py-4 space-y-1.5">
+          <h3 className="text-[14.5px] font-extrabold" style={{ color: T.textHeading }}>
+            {title}
+          </h3>
+          <p className="text-xs leading-relaxed" style={{ color: T.textSecondary }}>
+            {message}
+          </p>
+        </div>
+        <div
+          className="px-5 py-3 flex items-center justify-end gap-2"
+          style={{ backgroundColor: T.deepWarmBg, borderTop: `1px solid ${T.cardBorder}` }}
+        >
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-3.5 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
+            style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.textSecondary }}
+          >
+            Hủy
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer hover:opacity-95"
+            style={{ backgroundColor: danger ? T.error : T.primary }}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 export const ROLE_LABELS = {
   HO_ADMIN: 'Quản trị Hội sở',
+  BRANCH_MANAGER: 'Quản lý Chi nhánh',
   BRANCH_RM: 'Chuyên viên QHKH',
+  BRANCH_TELESALES: 'Telesales / CSKH',
   DATA_ANALYST: 'Chuyên viên Phân tích',
-  BRANCH_TELESALES: 'Telesales Chi nhánh',
 }
 
 export const parseInteractionNote = (raw = '') => {
@@ -189,14 +234,14 @@ export function SectionCard({ title, subtitle, action, accent = true, children, 
       style={{ borderColor: T.cardBorder }}
     >
       {(title || action) && (
-        <div className="px-5 pt-4.5 pb-3 flex items-start justify-between gap-3">
+        <div className="px-4 pt-3.5 pb-2.5 flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
               {accent && (
-                <span className="w-1 h-4.5 rounded-xs shrink-0" style={{ backgroundColor: T.primary }} />
+                <span className="w-1 h-4 rounded-xs shrink-0" style={{ backgroundColor: T.primary }} />
               )}
               {title && (
-                <h3 className="text-[15px] font-extrabold tracking-tight truncate" style={{ color: T.textHeading }}>
+                <h3 className="text-[14.5px] font-extrabold tracking-tight truncate" style={{ color: T.textHeading }}>
                   {title}
                 </h3>
               )}
@@ -215,9 +260,13 @@ export function SectionCard({ title, subtitle, action, accent = true, children, 
   )
 }
 
-export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = 'success', topColor, iconBg, iconColor, icon: Icon, urgent = false, onClick }) {
+export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = 'success', topColor, iconBg, iconColor, icon: Icon, urgent = false, compact = false, onClick }) {
   const { isDark } = useTheme()
-  const isNeg = String(delta || '').trim().startsWith('-')
+  const rawDelta = String(delta || '').trim()
+  const cleanDelta = rawDelta.replace(/^[↗↘]\s*/, '')
+  const isNeg = cleanDelta.startsWith('-') || pillTone === 'error'
+  const isAlertPill = pillTone === 'error' || pillTone === 'warning'
+  const showArrow = !isAlertPill && (cleanDelta.startsWith('+') || cleanDelta.startsWith('-'))
   const tones = {
     success: { bg: T.successBg, fg: T.successDark },
     error: { bg: T.errorBg, fg: T.errorDark },
@@ -231,7 +280,7 @@ export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = '
   return (
     <div
       onClick={onClick}
-      className={`bg-white rounded-2xl border p-4.5 transition ${onClick ? 'cursor-pointer hover:shadow-sm' : ''}`}
+      className={`bg-white rounded-xl border transition min-w-0 flex flex-col justify-between ${compact ? 'px-3 py-2.5' : 'px-3.5 py-3'} ${onClick ? 'cursor-pointer hover:shadow-sm' : ''}`}
       style={{
         borderColor: T.cardBorder,
         borderTopWidth: 3,
@@ -239,48 +288,48 @@ export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = '
         boxShadow: urgent ? '0 4px 12px rgba(208,86,63,0.08)' : undefined,
       }}
     >
-      <div className="flex items-start justify-between gap-2.5 mb-2.5">
-        <span className="lbl leading-snug">{label}</span>
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <span className={`lbl leading-snug truncate ${compact ? 'text-[10.5px]' : 'text-[11px]'}`}>{label}</span>
         {Icon && (
           <span
-            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
             style={{ backgroundColor: resolvedIconBg, color: resolvedIconColor }}
           >
-            <Icon className="w-4 h-4" />
+            <Icon className="w-3.5 h-3.5" />
           </span>
         )}
       </div>
-      <div className="flex items-baseline gap-1.5 flex-wrap">
-        <span className="text-[24px] font-extrabold tabular-nums leading-tight" style={{ color: T.textHeading }}>
+      <div className="flex items-baseline gap-1 flex-wrap">
+        <span className={`${compact ? 'text-[22px]' : 'text-[26px]'} font-extrabold tabular-nums tracking-tight leading-none`} style={{ color: T.textHeading }}>
           {value}
         </span>
         {unit && (
-          <span className="text-xs font-medium" style={{ color: T.textMuted }}>
+          <span className="text-xs font-semibold" style={{ color: T.textMuted }}>
             {unit}
           </span>
         )}
       </div>
-      {(delta || compare || pill) && (
-        <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-          {delta && (
+      {(cleanDelta || compare || pill) && (
+        <div className="mt-2 flex items-center gap-1.5 min-w-0">
+          {cleanDelta && (
             <span
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10.5px] font-bold"
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-bold shrink-0 whitespace-nowrap"
               style={{
-                backgroundColor: isNeg ? T.errorBg : T.successBg,
-                color: isNeg ? T.errorDark : T.successDark,
+                backgroundColor: isAlertPill ? tone.bg : isNeg ? T.errorBg : T.successBg,
+                color: isAlertPill ? tone.fg : isNeg ? T.errorDark : T.successDark,
               }}
             >
-              {isNeg ? '↘' : '↗'} {delta}
+              {showArrow ? `${cleanDelta.startsWith('-') ? '↘' : '↗'} ${cleanDelta}` : cleanDelta}
             </span>
           )}
           {compare && (
-            <span className="text-[10.5px] truncate" style={{ color: T.textMuted }}>
+            <span className="text-[11px] truncate min-w-0" title={compare} style={{ color: T.textMuted }}>
               {compare}
             </span>
           )}
-          {!delta && pill && (
+          {!cleanDelta && pill && (
             <span
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-bold"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold shrink-0 whitespace-nowrap"
               style={{ backgroundColor: tone.bg, color: tone.fg }}
             >
               {pill}
@@ -398,24 +447,5 @@ export function Sparkline({ color = T.primary, up = true, width = 76, height = 2
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="block opacity-85">
       <polyline points={pts} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
-  )
-}
-
-export function MarkdownText({ text }) {
-  if (!text) return null
-  return (
-    <div className="space-y-1.5 text-[12.5px] leading-relaxed" style={{ color: T.textBody }}>
-      {text.split('\n').map((line, i) => {
-        if (!line.trim()) return <div key={i} className="h-1" />
-        const html = line
-          .replace(/\*\*(.+?)\*\*/g, '<strong style="color:#0f1f3d">$1</strong>')
-          .replace(/\*(.+?)\*/g, '<em style="color:#4b5f7c">$1</em>')
-          .replace(
-            /`([^`]+)`/g,
-            '<code style="padding:1px 5px;border-radius:4px;background:#eef3fa;font-size:11.5px;color:#0f1f3d;font-weight:600">$1</code>'
-          )
-        return <p key={i} dangerouslySetInnerHTML={{ __html: html }} />
-      })}
-    </div>
   )
 }

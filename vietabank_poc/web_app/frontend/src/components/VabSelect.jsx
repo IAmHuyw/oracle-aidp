@@ -172,7 +172,7 @@ export default function VabSelect({
         aria-label={ariaLabel}
         onClick={() => !disabled && setOpen((o) => !o)}
         onKeyDown={handleKeyDown}
-        className={`inline-flex items-center justify-between gap-2 border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${sizeClasses} ${className}`}
+        className={`inline-flex items-center justify-between gap-2 border whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${sizeClasses} ${className}`}
         style={{
           backgroundColor: isDark ? '#0d182d' : '#ffffff',
           borderColor: open ? T.primary : T.cardBorder,

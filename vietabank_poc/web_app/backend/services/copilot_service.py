@@ -22,6 +22,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 from pypdf import PdfReader
 
+from services.privacy_gateway import scrub_for_llm
+
 logger = logging.getLogger(__name__)
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -213,6 +215,7 @@ class AICopilotService:
         temperature: float = 0.2,
         max_tokens: int = 1024,
         json_mode: bool = False,
+        allow_pii_restore: bool = True,
     ) -> str:
         import httpx
 
@@ -224,11 +227,13 @@ class AICopilotService:
         if json_mode:
             gen_cfg["responseMimeType"] = "application/json"
 
-        payload = {
+        raw_payload = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": gen_cfg,
         }
+        # LLM Egress Privacy Gateway: 0% raw PII leaves server to external Gemini API
+        payload, privacy = scrub_for_llm(raw_payload)
         resp = httpx.post(
             url,
             headers={
@@ -249,7 +254,7 @@ class AICopilotService:
         ).strip()
         if not text:
             raise RuntimeError("Gemini returned empty text")
-        return text
+        return privacy.detokenize(text, allow_restore=allow_pii_restore)
 
     def call_gemini_with_tools(
         self,
@@ -258,13 +263,16 @@ class AICopilotService:
         function_declarations: Optional[List[Dict[str, Any]]] = None,
         temperature: float = 0.2,
         max_tokens: int = 1536,
+        model_override: Optional[str] = None,
+        allow_pii_restore: bool = True,
     ) -> Dict[str, Any]:
-        """Native Gemini Function Calling turn with automatic 429 retry backoff."""
+        """Native Gemini Function Calling turn with Zero-PII Egress Gateway and 429/503 retry backoff."""
         import httpx
 
         t0 = time.perf_counter()
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent"
-        payload: Dict[str, Any] = {
+        active_model = (model_override or self.gemini_model).strip() or self.gemini_model
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent"
+        raw_payload: Dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
             "generationConfig": {
@@ -273,8 +281,11 @@ class AICopilotService:
             },
         }
         if function_declarations:
-            payload["tools"] = [{"functionDeclarations": function_declarations}]
-            payload["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
+            raw_payload["tools"] = [{"functionDeclarations": function_declarations}]
+            raw_payload["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
+
+        # LLM Egress Privacy Gateway: strip PII fields & tokenize free-text PII before leaving server
+        payload, privacy = scrub_for_llm(raw_payload)
 
         resp = None
         for attempt in range(3):
@@ -291,7 +302,8 @@ class AICopilotService:
                 time.sleep(2.0 * (attempt + 1))
                 continue
             break
-        assert resp is not None
+        if resp is None:
+            raise RuntimeError("Gemini HTTP request failed without response")
         resp.raise_for_status()
         data = resp.json()
         dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
@@ -317,7 +329,7 @@ class AICopilotService:
                     }
                 )
             elif "text" in part and part["text"]:
-                text_chunks.append(str(part["text"]))
+                text_chunks.append(privacy.detokenize(str(part["text"]), allow_restore=allow_pii_restore))
 
         usage_raw = data.get("usageMetadata") or {}
         return {
@@ -329,6 +341,7 @@ class AICopilotService:
                 "tokens_out": int(usage_raw.get("candidatesTokenCount") or 0),
             },
             "duration_ms": dur_ms,
+            "pii_redacted_count": privacy.redacted_count,
         }
 
     def _init_oci_genai(self) -> None:

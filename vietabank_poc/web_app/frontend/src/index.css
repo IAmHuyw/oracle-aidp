@@ -188,11 +188,16 @@ html.dark .recharts-tooltip-label {
 }
 
 .lbl {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--vab-text-muted);
+}
+
+thead th,
+th.lbl {
+  white-space: nowrap;
 }
 
 ::-webkit-scrollbar {

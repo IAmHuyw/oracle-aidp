@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   Bot,
   Briefcase,
   CheckCircle2,
+  Cpu,
   FileEdit,
   Gauge,
   LogOut,
@@ -14,6 +15,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
+  Search,
   Shield,
   Sparkles,
   Sun,
@@ -29,14 +31,18 @@ import ExecutiveDashboardView from './pages/DashboardPage'
 import CustomerListView from './pages/CustomerListPage'
 import Customer360View from './pages/Customer360Page'
 import AiAgentWorkspace from './pages/AiAgentPage'
+import AgentBuilderPage from './pages/AgentBuilderPage'
 import RmPortfolioView from './pages/RmPortfolioPage'
 import SmartNoteWorkspace from './pages/SmartNotePage'
 import AiPerformanceView from './pages/AiPerformancePage'
 import GovernanceView from './pages/GovernancePage'
+import AdminPage from './pages/AdminPage'
 import SourceDocDrawer from './components/SourceDocDrawer'
+import CustomerQuickDrawer from './components/CustomerQuickDrawer'
+import AlertBellMenu from './components/AlertBellMenu'
 import { AidpShareModal, LeadConfirmationModal } from './components/SharedModals'
 
-const VALID_TABS = new Set(['dashboard', 'list', 'c360', 'agent', 'portfolio', 'smart-note', 'ai', 'governance'])
+const VALID_TABS = new Set(['dashboard', 'list', 'c360', 'agent', 'agents', 'portfolio', 'smart-note', 'ai', 'leads', 'governance', 'admin'])
 
 function readInitialRoute() {
   if (typeof window === 'undefined') return { tab: 'dashboard', cif: '200001' }
@@ -62,7 +68,13 @@ export default function App() {
   const [tab, setTab] = useState(initialRoute.tab)
   const [status, setStatus] = useState(null)
 
-  const [period, setPeriod] = useState('06/2026')
+  const [period, setPeriod] = useState('12/2026')
+  const [dashboardBranch, setDashboardBranch] = useState('ALL')
+  const [globalQuery, setGlobalQuery] = useState('')
+  const [globalOpen, setGlobalOpen] = useState(false)
+  const globalInputRef = useRef(null)
+  const isPopNavRef = useRef(false)
+  const hasSyncedUrlRef = useRef(false)
   const [dashboard, setDashboard] = useState(null)
   const [customerListData, setCustomerListData] = useState(null)
 
@@ -94,6 +106,7 @@ export default function App() {
   const [leadModal, setLeadModal] = useState(null)
   const [leadSaving, setLeadSaving] = useState(false)
   const [sourceDocState, setSourceDocState] = useState(null)
+  const [quickDrawerCif, setQuickDrawerCif] = useState(null)
   const [toast, setToast] = useState(null)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -145,11 +158,11 @@ export default function App() {
     }
   }
 
-  const loadWorkspaceData = async (u = username, p = period) => {
+  const loadWorkspaceData = async (u = username, p = period, br = dashboardBranch) => {
     if (!u) return null
     try {
       const [dash, custs, lds, logs] = await Promise.all([
-        api.getDashboard(u, p),
+        api.getDashboard(u, p, br),
         api.listCustomers({
           username: u,
           search,
@@ -186,18 +199,12 @@ export default function App() {
     }
   }
 
-  // Bootstrap authentication session on mount
+  // Bootstrap authentication session via HttpOnly Cookie on mount
   useEffect(() => {
-    const token = getAuthToken()
-    if (!token) {
-      setAuthChecking(false)
-      return
-    }
     api
       .getMe()
       .then((res) => setAuthUser(res.user))
       .catch(() => {
-        clearAuthToken()
         setAuthUser(null)
       })
       .finally(() => setAuthChecking(false))
@@ -215,7 +222,7 @@ export default function App() {
     return () => window.removeEventListener('vab:unauthorized', onUnauth)
   }, [])
 
-  // Sync clean URL path (/dashboard, /c360/200001, /agent...) & handle browser Back/Forward
+  // Sync clean URL path (/dashboard, /c360/200001, /agent...) & push onto browser history for Back (<) / Forward (>)
   useEffect(() => {
     if (typeof window === 'undefined' || authChecking) return
     const nextPath = !authUser
@@ -224,31 +231,58 @@ export default function App() {
         ? `/c360/${selectedCif}`
         : `/${tab}`
     if (window.location.pathname !== nextPath || window.location.hash) {
-      window.history.replaceState(null, '', nextPath)
+      if (!authUser || !hasSyncedUrlRef.current || isPopNavRef.current) {
+        window.history.replaceState(null, '', nextPath)
+      } else {
+        window.history.pushState(null, '', nextPath)
+      }
     }
+    hasSyncedUrlRef.current = true
+    isPopNavRef.current = false
   }, [tab, selectedCif, authUser, authChecking])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
     const onPopState = () => {
+      isPopNavRef.current = true
       const r = readInitialRoute()
       setTab(r.tab)
-      if (r.cif) setSelectedCif(r.cif)
+      if (r.cif) {
+        setSelectedCif(r.cif)
+        if (r.tab === 'c360' && authUser?.username) {
+          loadCustomer(r.cif, authUser.username)
+        }
+      }
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
+  }, [authUser?.username])
+
+  // Cmd+K / Ctrl+K shortcut for Global Customer Search
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        globalInputRef.current?.focus()
+        setGlobalOpen(true)
+      } else if (e.key === 'Escape') {
+        setGlobalOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
   }, [])
 
   useEffect(() => {
     if (!authUser) return
     loadMeta()
-    loadWorkspaceData(authUser.username, period).then((custs) => {
+    loadWorkspaceData(authUser.username, period, dashboardBranch).then((custs) => {
       const list = custs?.customers || []
       const hasCurrent = list.some((c) => String(c.cif) === String(selectedCif))
       const targetCif = hasCurrent ? selectedCif : list[0]?.cif
       if (targetCif) loadCustomer(targetCif, authUser.username)
     })
-  }, [authUser, period])
+  }, [authUser, period, dashboardBranch])
 
   useEffect(() => {
     if (!authUser) return
@@ -260,6 +294,7 @@ export default function App() {
 
   const handleLoginSuccess = (user) => {
     setSearch('')
+    setDashboardBranch('ALL')
     setSegmentFilter('ALL')
     setBranchFilter('ALL')
     setRmFilter('ALL')
@@ -340,9 +375,15 @@ export default function App() {
   }
 
   const openCustomerIn360 = (cif) => {
+    setQuickDrawerCif(null)
     setTab('c360')
     setMobileMenuOpen(false)
     loadCustomer(cif, username)
+  }
+
+  const previewCustomer = (cif) => {
+    if (!cif) return
+    setQuickDrawerCif(String(cif))
   }
 
   const askAiForCustomer = (custOrCif) => {
@@ -368,26 +409,66 @@ export default function App() {
     setTab('list')
   }
 
-  const navItems = [
-    { key: 'dashboard', label: 'Tổng quan điều hành', icon: Gauge },
-    { key: 'list', label: 'Danh sách khách hàng', icon: Users },
-    { key: 'c360', label: 'Hồ sơ 360', icon: UserCheck },
-    { key: 'agent', label: 'Trợ lý AI', icon: Bot, badge: 'Live' },
-    { key: 'portfolio', label: 'Danh mục RM', icon: Target },
-    { key: 'smart-note', label: 'Smart Note', icon: FileEdit, badge: 'AI' },
-    { key: 'ai', label: 'Hiệu quả AI', icon: BarChart3 },
-    { key: 'governance', label: 'Lead & Quản trị', icon: Briefcase },
+  const perms = currentUser?.permissions
+  const allowedTabs = new Set(
+    perms?.tabs || ['dashboard', 'list', 'c360', 'portfolio', 'leads', 'agent', 'agents', 'smart-note', 'ai']
+  )
+  const caps = new Set(perms?.capabilities || [])
+  const canAccessAdmin = allowedTabs.has('admin') || currentUser?.role_name === 'HO_ADMIN' || currentUser?.role_name === 'BRANCH_MANAGER'
+
+  useEffect(() => {
+    if (!authUser || !perms?.tabs?.length) return
+    const normalized = tab === 'governance' ? 'leads' : tab
+    if (!allowedTabs.has(normalized)) {
+      setTab(perms.default_tab || perms.tabs[0] || 'list')
+    }
+  }, [authUser?.username, tab])
+
+  const allNavGroups = [
+    {
+      label: 'Business',
+      items: [
+        { key: 'dashboard', label: 'Executive View', icon: Gauge },
+        { key: 'list', label: 'Customer List', icon: Users },
+        { key: 'c360', label: 'Customer 360', icon: UserCheck },
+        { key: 'portfolio', label: 'RM Portfolio', icon: Target },
+        { key: 'leads', label: 'Leads', icon: Briefcase },
+      ],
+    },
+    {
+      label: 'AI Copilot',
+      items: [
+        { key: 'agent', label: 'AI Assistant', icon: Bot, badge: 'Live' },
+        { key: 'agents', label: 'My Agents', icon: Cpu },
+        { key: 'smart-note', label: 'Smart Note', icon: FileEdit, badge: 'AI' },
+        { key: 'ai', label: 'AI Performance', icon: BarChart3 },
+      ],
+    },
+    {
+      label: 'Admin',
+      items: [{ key: 'admin', label: 'System Admin', icon: Shield }],
+    },
   ]
 
+  const navGroups = allNavGroups
+    .map((g) => ({
+      ...g,
+      items: g.items.filter((it) => allowedTabs.has(it.key)),
+    }))
+    .filter((g) => g.items.length > 0)
+
   const pageTitles = {
-    dashboard: 'Tổng quan điều hành',
-    list: 'Danh sách khách hàng',
-    c360: 'Hồ sơ 360',
-    agent: 'Trợ lý AI · Hồ sơ 360 & Quy định',
-    portfolio: 'Danh mục RM',
+    dashboard: 'Executive View',
+    list: 'Customer List',
+    c360: 'Customer 360',
+    agent: 'AI Assistant · C360 & Policy RAG',
+    agents: 'My Agents',
+    portfolio: 'RM Portfolio',
     'smart-note': 'Smart Note',
-    ai: 'Hiệu quả AI',
-    governance: 'Lead & Quản trị',
+    ai: 'AI Performance',
+    leads: 'Leads',
+    governance: 'Leads',
+    admin: 'System Admin',
   }
 
   const allVisibleCustomers = customerListData?.customers || []
@@ -471,105 +552,117 @@ export default function App() {
           </button>
         </div>
 
-        {/* Navigation (6 Template Screens + AI Agent + Governance) */}
-        <nav className={`flex-1 pt-2 flex flex-col gap-1 overflow-y-auto ${sidebarCollapsed ? 'lg:px-2 px-3' : 'px-3'}`}>
-          {navItems.map((item) => {
-            const Icon = item.icon
-            const active = tab === item.key
-            return (
-              <button
-                key={item.key}
-                type="button"
-                title={sidebarCollapsed ? item.label : undefined}
-                onClick={() => {
-                  if (item.key === 'smart-note') setSmartNoteTarget(null)
-                  setTab(item.key)
-                  setMobileMenuOpen(false)
-                }}
-                className={`w-full flex items-center gap-3 rounded-lg text-[13.5px] transition text-left cursor-pointer hover:bg-white/6 ${
-                  sidebarCollapsed ? 'lg:justify-center lg:px-0 px-3.5 py-2.5' : 'px-3.5 py-2.5'
-                }`}
-                style={{
-                  backgroundColor: active ? 'rgba(255,255,255,0.12)' : 'transparent',
-                  color: active ? '#ffffff' : 'rgba(255,255,255,0.78)',
-                  fontWeight: active ? 700 : 500,
-                  borderLeft: active ? `3px solid ${T.accent}` : '3px solid transparent',
-                }}
-              >
-                <Icon
-                  className="w-4 h-4 shrink-0"
-                  style={{ color: active ? '#ffffff' : 'rgba(255,255,255,0.70)' }}
-                />
-                <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
-                {item.badge && (
-                  <span
-                    className={`ml-auto text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-full text-white ${
-                      sidebarCollapsed ? 'lg:hidden' : ''
+        {/* Navigation grouped by domain: Kinh doanh · Trợ lý AI · Quản trị */}
+        <nav className={`flex-1 pt-2 flex flex-col gap-3 overflow-y-auto ${sidebarCollapsed ? 'lg:px-2 px-3' : 'px-3'}`}>
+          {navGroups.map((group) => (
+            <div key={group.label} className="space-y-0.5">
+              {!sidebarCollapsed && (
+                <div className="px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-white/45">
+                  {group.label}
+                </div>
+              )}
+              {group.items.map((item) => {
+                const Icon = item.icon
+                const active = tab === item.key || (item.key === 'leads' && tab === 'governance')
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    title={sidebarCollapsed ? item.label : undefined}
+                    onClick={() => {
+                      if (item.key === 'smart-note') setSmartNoteTarget(null)
+                      setTab(item.key)
+                      setMobileMenuOpen(false)
+                    }}
+                    className={`w-full flex items-center gap-3 rounded-lg text-[13.5px] transition text-left cursor-pointer hover:bg-white/6 ${
+                      sidebarCollapsed ? 'lg:justify-center lg:px-0 px-3.5 py-2.5' : 'px-3.5 py-2'
                     }`}
-                    style={{ backgroundColor: T.accent }}
+                    style={{
+                      backgroundColor: active ? 'rgba(255,255,255,0.12)' : 'transparent',
+                      color: active ? '#ffffff' : 'rgba(255,255,255,0.78)',
+                      fontWeight: active ? 700 : 500,
+                      borderLeft: active ? `3px solid ${T.accent}` : '3px solid transparent',
+                    }}
                   >
-                    {item.badge}
-                  </span>
-                )}
-                {item.key === 'governance' && leads.length > 0 && (
-                  <span
-                    className={`ml-auto text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white ${
-                      sidebarCollapsed ? 'lg:hidden' : ''
-                    }`}
-                    style={{ backgroundColor: 'rgba(236,34,39,0.85)' }}
-                  >
-                    {leads.length}
-                  </span>
-                )}
-              </button>
-            )
-          })}
+                    <Icon
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: active ? '#ffffff' : 'rgba(255,255,255,0.70)' }}
+                    />
+                    <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
+                    {item.badge && (
+                      <span
+                        className={`ml-auto text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-full text-white ${
+                          sidebarCollapsed ? 'lg:hidden' : ''
+                        }`}
+                        style={{ backgroundColor: T.accent }}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                    {item.key === 'leads' && leads.length > 0 && (
+                      <span
+                        className={`ml-auto text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white ${
+                          sidebarCollapsed ? 'lg:hidden' : ''
+                        }`}
+                        style={{ backgroundColor: 'rgba(236,34,39,0.85)' }}
+                      >
+                        {leads.length}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          ))}
         </nav>
 
         {/* Bottom Authenticated User Profile & Logout */}
         <div
-          className={`space-y-2.5 ${sidebarCollapsed ? 'lg:p-2.5 p-3.5' : 'p-3.5'}`}
+          className={`${sidebarCollapsed ? 'lg:px-2 lg:py-3 px-3.5 py-3' : 'px-3.5 py-3'}`}
           style={{ borderTop: `1px solid ${T.sidebarBorder}` }}
         >
-          <div className={`flex items-center gap-2.5 ${sidebarCollapsed ? 'lg:justify-center' : ''}`}>
-            <div
-              className="w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs text-white shrink-0"
-              style={{ backgroundColor: T.accent }}
-              title={`${currentUser.display_name || currentUser.username} (${currentUser.username})`}
-            >
-              {(currentUser.display_name || currentUser.username).slice(0, 2).toUpperCase()}
-            </div>
-            <div className={`min-w-0 flex-1 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-              <div className="text-[13px] font-semibold text-white truncate">
-                {currentUser.display_name || currentUser.username}
+          {(() => {
+            const fullName = (currentUser.display_name || currentUser.username || '').trim()
+            const parts = fullName.split(/\s+/).filter(Boolean)
+            const initials =
+              parts.length >= 2
+                ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+                : fullName.slice(0, 2).toUpperCase()
+            const roleMeta = `${ROLE_LABELS[currentUser.role_name] || currentUser.role_name} · ${
+              currentUser.branch_id === 'ALL' ? 'Toàn hàng' : currentUser.branch_id
+            }`
+            return (
+              <div
+                className={`flex items-center ${
+                  sidebarCollapsed ? 'lg:flex-col lg:gap-2.5 gap-2.5' : 'gap-2.5'
+                }`}
+              >
+                <div
+                  className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-[11px] tracking-wide text-white shrink-0 bg-white/15"
+                  title={`${fullName} (@${currentUser.username}) · ${roleMeta}`}
+                >
+                  {initials}
+                </div>
+                <div className={`min-w-0 flex-1 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                  <div className="text-[12.5px] font-semibold text-white truncate leading-tight" title={fullName}>
+                    {fullName}
+                  </div>
+                  <div className="text-[10.5px] text-white/60 truncate mt-0.5 leading-tight" title={`${roleMeta} (@${currentUser.username})`}>
+                    {roleMeta}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-7 h-7 rounded-lg flex items-center justify-center text-white/60 hover:text-white hover:bg-white/10 transition shrink-0 cursor-pointer"
+                  title={`Đăng xuất (${currentUser.username})`}
+                  aria-label="Đăng xuất"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
               </div>
-              <div className="text-[11px] text-white/60 truncate">
-                {ROLE_LABELS[currentUser.role_name] || currentUser.role_name} ·{' '}
-                {currentUser.branch_id === 'ALL' ? 'Toàn hàng' : currentUser.branch_id}
-                {currentUser.can_view_pii ? '' : ' · Che PII'}
-              </div>
-            </div>
-          </div>
-
-          <div
-            className={`flex items-center gap-2 bg-white/8 border border-white/12 rounded-lg py-1.5 ${
-              sidebarCollapsed ? 'lg:justify-center lg:px-1 px-2.5 justify-between' : 'justify-between px-2.5'
-            }`}
-          >
-            <span className={`inline-flex items-center gap-1.5 text-[11px] text-white/75 font-mono truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-              <Shield className="w-3.5 h-3.5 shrink-0" style={{ color: '#93c5fd' }} />
-              {currentUser.username}
-            </span>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold text-white/90 hover:text-white hover:bg-white/15 transition shrink-0 cursor-pointer"
-              title="Đăng xuất khỏi hệ thống"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Đăng xuất</span>
-            </button>
-          </div>
+            )
+          })()}
         </div>
       </aside>
 
@@ -622,6 +715,96 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Global Customer Quick Search (Cmd+K) */}
+            <div className="relative hidden md:block w-56 lg:w-64">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 pointer-events-none" style={{ color: T.textLight }} />
+              <input
+                ref={globalInputRef}
+                value={globalQuery}
+                onFocus={() => setGlobalOpen(true)}
+                onBlur={() => setTimeout(() => setGlobalOpen(false), 160)}
+                onChange={(e) => {
+                  setGlobalQuery(e.target.value)
+                  setGlobalOpen(true)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && globalQuery.trim()) {
+                    const q = globalQuery.trim().toLowerCase()
+                    const first = allVisibleCustomers.find(
+                      (c) => String(c.cif).includes(q) || (c.full_name || '').toLowerCase().includes(q)
+                    )
+                    if (first) {
+                      previewCustomer(first.cif)
+                      setGlobalQuery('')
+                      setGlobalOpen(false)
+                    }
+                  }
+                }}
+                placeholder="Tìm nhanh CIF / Tên KH... (⌘K)"
+                className="w-full pl-8 pr-3 py-1.5 rounded-full text-xs border bg-white focus:outline-none transition"
+                style={{ borderColor: T.cardBorder, color: T.textHeading }}
+              />
+              {globalOpen && globalQuery.trim().length > 0 && (
+                <div
+                  className="absolute right-0 mt-1.5 w-80 rounded-xl border shadow-xl overflow-hidden z-50 bg-white"
+                  style={{ borderColor: T.cardBorder }}
+                >
+                  {(() => {
+                    const q = globalQuery.trim().toLowerCase()
+                    const hits = allVisibleCustomers
+                      .filter((c) => String(c.cif).includes(q) || (c.full_name || '').toLowerCase().includes(q))
+                      .slice(0, 6)
+                    if (hits.length === 0) {
+                      return (
+                        <div className="px-3 py-3 text-xs text-center" style={{ color: T.textMuted }}>
+                          Không tìm thấy khách hàng khớp "{globalQuery}"
+                        </div>
+                      )
+                    }
+                    return hits.map((c) => (
+                      <button
+                        key={c.cif}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault()
+                          previewCustomer(c.cif)
+                          setGlobalQuery('')
+                          setGlobalOpen(false)
+                        }}
+                        className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-[#f0f5fc] transition cursor-pointer"
+                        style={{ borderBottom: `1px solid ${T.divider}` }}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate" style={{ color: T.textHeading }}>
+                            {c.full_name}
+                          </div>
+                          <div className="text-[10.5px]" style={{ color: T.textMuted }}>
+                            CIF {c.cif} · {c.branch_id} · {c.segment}
+                          </div>
+                        </div>
+                        {c.sales_suppressed ? (
+                          <span className="text-[10px] font-bold shrink-0" style={{ color: T.errorDark }}>
+                            Chặn bán
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-semibold shrink-0" style={{ color: T.primary }}>
+                            Xem 360 ›
+                          </span>
+                        )}
+                      </button>
+                    ))
+                  })()}
+                </div>
+              )}
+            </div>
+
+            {/* Real-time RM Alert Bell */}
+            <AlertBellMenu
+              username={username}
+              onPreviewCustomer={previewCustomer}
+              showToast={showToast}
+            />
+
             {/* Light / Dark Mode Icon Button */}
             <button
               type="button"
@@ -641,69 +824,69 @@ export default function App() {
               )}
             </button>
 
-            {/* Live AI Engine Pill (Gemini Live / OCI GenAI Live / Local RAG) */}
-            <div
-              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-semibold border bg-white"
-              style={{
-                borderColor:
-                  status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
-                    ? '#b8e4cf'
-                    : T.cardBorder,
-                color:
-                  status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
-                    ? T.successDark
-                    : T.textSecondary,
-              }}
-              title={status?.ai_model || 'Local RAG'}
-            >
-              <span
-                className="w-1.5 h-1.5 rounded-full"
-                style={{
-                  backgroundColor:
-                    status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
-                      ? T.success
-                      : T.primary,
-                }}
-              />
-              {status?.ai_mode === 'GEMINI_LIVE'
-                ? 'Gemini Live'
-                : status?.ai_mode === 'OCI_GENAI_LIVE'
-                  ? 'OCI GenAI Live'
-                  : 'Local Policy RAG'}
-            </div>
+            {/* Technical AI Engine & AIDP Pills — shown ONLY to HO_ADMIN to keep RM/Business topbar clean */}
+            {currentUser?.role_name === 'HO_ADMIN' && (
+              <>
+                <div
+                  className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-semibold border bg-white"
+                  style={{
+                    borderColor:
+                      status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
+                        ? '#b8e4cf'
+                        : T.cardBorder,
+                    color:
+                      status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
+                        ? T.successDark
+                        : T.textSecondary,
+                  }}
+                  title={status?.ai_model || 'Local RAG'}
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full"
+                    style={{
+                      backgroundColor:
+                        status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
+                          ? T.success
+                          : T.primary,
+                    }}
+                  />
+                  {status?.ai_mode === 'GEMINI_LIVE'
+                    ? 'Gemini Live'
+                    : status?.ai_mode === 'OCI_GENAI_LIVE'
+                      ? 'OCI GenAI Live'
+                      : 'Local Policy RAG'}
+                </div>
 
-            {/* Live AIDP Delta Sharing Pill */}
-            <button
-              type="button"
-              onClick={() => setShowShareModal(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-[11.5px] font-semibold border transition hover:shadow-xs cursor-pointer"
-              style={{
-                backgroundColor:
-                  status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? T.successBg : T.primaryLight,
-                borderColor:
-                  status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? '#b8e4cf' : '#c3d6f5',
-                color:
-                  status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? T.successDark : T.primaryDark,
-              }}
-            >
-              <span
-                className="w-1.5 h-1.5 rounded-full shrink-0"
-                style={{
-                  backgroundColor:
-                    status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? T.success : T.primary,
-                }}
-              />
-              <span className="hidden sm:inline">
-                {status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? 'AIDP Live' : 'Nối AIDP (.share)'}
-              </span>
-              <span className="sm:hidden">AIDP</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setShowShareModal(true)}
+                  className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-semibold border transition hover:shadow-xs cursor-pointer"
+                  style={{
+                    backgroundColor:
+                      status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? T.successBg : T.primaryLight,
+                    borderColor:
+                      status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? '#b8e4cf' : '#c3d6f5',
+                    color:
+                      status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? T.successDark : T.primaryDark,
+                  }}
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{
+                      backgroundColor:
+                        status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? T.success : T.primary,
+                    }}
+                  />
+                  <span>{status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? 'AIDP Live' : 'Nối AIDP (.share)'}</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"
               onClick={() => {
                 loadMeta()
-                loadWorkspaceData(username, period)
+                loadWorkspaceData(username, period, dashboardBranch)
                 if (tab === 'c360') loadCustomer(selectedCif, username)
                 showToast('Đã đồng bộ dữ liệu mới nhất')
               }}
@@ -739,7 +922,15 @@ export default function App() {
               username={username}
               period={period}
               onChangePeriod={setPeriod}
-              onOpenCustomer={openCustomerIn360}
+              branchId={dashboardBranch}
+              onChangeBranch={setDashboardBranch}
+              canFilterBranch={currentUser?.branch_id === 'ALL'}
+              canOpenLeads={allowedTabs.has('leads')}
+              onOpenSuppressedList={() => {
+                setSuppressedOnly(true)
+                setTab('list')
+              }}
+              onOpenCustomer={previewCustomer}
               onNavigate={setTab}
               onFilterRm={handleFilterRmFromDashboard}
             />
@@ -749,6 +940,12 @@ export default function App() {
             <CustomerListView
               username={username}
               customerListData={customerListData}
+              canCreateCustomer={caps.has('create_customer')}
+              canCreateLead={caps.has('create_lead')}
+              canCreateSmartNote={caps.has('create_smart_note')}
+              canAssignRm={caps.has('manage_branch_users')}
+              canFilterBranch={currentUser?.branch_id === 'ALL'}
+              canExport={currentUser?.role_name !== 'BRANCH_TELESALES'}
               search={search}
               setSearch={setSearch}
               segmentFilter={segmentFilter}
@@ -761,7 +958,7 @@ export default function App() {
               setCareFilter={setCareFilter}
               suppressedOnly={suppressedOnly}
               setSuppressedOnly={setSuppressedOnly}
-              onOpenCustomer={openCustomerIn360}
+              onOpenCustomer={previewCustomer}
               onOpenSmartNoteFor={openSmartNoteFor}
               onAskAiForCustomer={askAiForCustomer}
               onReload={() => loadWorkspaceData(username, period)}
@@ -777,6 +974,8 @@ export default function App() {
               customerDetail={customerDetail}
               detailError={detailError}
               visibleCustomers={allVisibleCustomers}
+              canCreateLead={caps.has('create_lead')}
+              canCreateSmartNote={caps.has('create_smart_note')}
               onSelectCif={(cif) => loadCustomer(cif, username)}
               onOpenLeadModal={setLeadModal}
               onOpenPdfPage={openSourceDoc}
@@ -803,7 +1002,24 @@ export default function App() {
               }}
               onGoToLeads={() => {
                 loadWorkspaceData(username, period)
-                setTab('governance')
+                setTab('leads')
+              }}
+              showToast={showToast}
+            />
+          )}
+
+          {tab === 'agents' && (
+            <AgentBuilderPage
+              username={username}
+              currentUser={currentUser}
+              onRunAgent={(ag) => {
+                setAgentLaunchPayload({
+                  id: Date.now(),
+                  agentId: ag.agent_id,
+                  onlySelect: true,
+                })
+                setTab('agent')
+                setMobileMenuOpen(false)
               }}
               showToast={showToast}
             />
@@ -814,7 +1030,8 @@ export default function App() {
               username={username}
               status={status}
               customers={allVisibleCustomers}
-              onOpenCustomer={openCustomerIn360}
+              onOpenCustomer={previewCustomer}
+              onAskAiForCustomer={askAiForCustomer}
               onOpenLeadModal={setLeadModal}
               onOpenPdfPage={openSourceDoc}
               onDataChanged={() => loadWorkspaceData(username, period)}
@@ -836,18 +1053,42 @@ export default function App() {
             />
           )}
 
-          {tab === 'ai' && <AiPerformanceView username={username} showToast={showToast} />}
+          {tab === 'ai' && (
+            <AiPerformanceView
+              username={username}
+              canFilterBranch={currentUser?.branch_id === 'ALL'}
+              showToast={showToast}
+            />
+          )}
 
-          {tab === 'governance' && (
+          {(tab === 'leads' || tab === 'governance') && allowedTabs.has('leads') && (
             <GovernanceView
               leads={leads}
               dashboard={dashboard}
               policies={policies}
               auditLogs={auditLogs}
-              onReload={() => loadWorkspaceData(username, period)}
+              username={username}
+              canDeleteLead={caps.has('delete_lead')}
+              canUpdateLead={caps.has('create_lead')}
+              canFilterBranch={currentUser?.branch_id === 'ALL'}
+              onReload={() => loadWorkspaceData(username, period, dashboardBranch)}
               onDeleteLead={handleDeleteLead}
-              onOpenCustomer={openCustomerIn360}
+              onOpenCustomer={previewCustomer}
               onOpenPdfPage={openSourceDoc}
+              showToast={showToast}
+            />
+          )}
+
+          {tab === 'admin' && canAccessAdmin && (
+            <AdminPage
+              currentUser={currentUser}
+              dashboard={dashboard}
+              policies={policies}
+              auditLogs={auditLogs}
+              onReloadWorkspace={() => loadWorkspaceData(username, period)}
+              onOpenCustomer={previewCustomer}
+              onOpenPdfPage={openSourceDoc}
+              showToast={showToast}
             />
           )}
         </main>
@@ -870,6 +1111,17 @@ export default function App() {
         docState={sourceDocState}
         policies={policies}
         onClose={() => setSourceDocState(null)}
+      />
+
+      <CustomerQuickDrawer
+        cif={quickDrawerCif}
+        username={username}
+        onClose={() => setQuickDrawerCif(null)}
+        onOpenFull360={(cif) => openCustomerIn360(cif)}
+        onAskAboutCustomer={(cif, fullName) => {
+          setQuickDrawerCif(null)
+          askAiForCustomer({ cif, full_name: fullName })
+        }}
       />
 
       <LeadConfirmationModal
