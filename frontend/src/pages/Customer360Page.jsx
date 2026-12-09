@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Building2,
   Calendar,
+  CalendarClock,
   CheckCircle2,
   Clock,
   CreditCard,
@@ -18,6 +19,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  ThumbsDown,
   TrendingUp,
   User,
   UserCheck,
@@ -35,6 +37,7 @@ import {
 } from 'recharts'
 import { api } from '../lib/api'
 import VabSelect from '../components/VabSelect'
+import RecommendationFeedbackModal from '../components/RecommendationFeedbackModal'
 import {
   AiMatchRing,
   avatarColor,
@@ -49,7 +52,6 @@ import {
   SvgDonut,
   T,
 } from '../lib/theme'
-import RmCopilotPanel from '../components/RmCopilotPanel'
 import SmartNoteWorkspace from './SmartNotePage'
 
 export default function Customer360View({
@@ -59,6 +61,8 @@ export default function Customer360View({
   customerDetail,
   detailError,
   visibleCustomers = [],
+  canCreateLead = true,
+  canCreateSmartNote = true,
   onSelectCif,
   onOpenLeadModal,
   onOpenPdfPage,
@@ -70,6 +74,9 @@ export default function Customer360View({
   const [prodFilter, setProdFilter] = useState('all')
   const [timelineType, setTimelineType] = useState('all')
   const [creatingPlan, setCreatingPlan] = useState(false)
+  const [savedPlanCifs, setSavedPlanCifs] = useState({})
+  const [activeCall, setActiveCall] = useState(null)
+  const [feedbackTarget, setFeedbackTarget] = useState(null)
 
   const handleCreateCarePlan = async () => {
     if (!customerDetail) return
@@ -82,8 +89,10 @@ export default function Customer360View({
         title: p.sales_suppressed ? `Khôi phục sự cố ${p.open_ticket_id || ''}` : p.next_best_offer,
         steps,
       })
-      showToast?.(`Đã tạo kế hoạch chăm sóc 5 bước cho ${p.full_name} & đồng bộ vào Timeline`)
+      setSavedPlanCifs((prev) => ({ ...prev, [String(p.cif)]: true }))
+      showToast?.(`Đã lưu kế hoạch 5 bước cho ${p.full_name} vào Lịch sử`)
       await onRefreshCustomer?.()
+      setC360Tab('timeline')
     } catch (err) {
       showToast?.(err.message, 'error')
     } finally {
@@ -209,7 +218,25 @@ export default function Customer360View({
                         </span>
                         <span className="inline-flex items-center gap-1.5 truncate font-mono">
                           <Phone className="w-3 h-3 shrink-0" style={{ color: T.textLight }} />
-                          {p.phone}
+                          <span>{p.phone}</span>
+                          {canCreateSmartNote && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setActiveCall({
+                                  cif: p.cif,
+                                  full_name: p.full_name,
+                                  masked: Boolean(p.pii_masked),
+                                  startedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+                                })
+                              }
+                              className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-sans font-bold border transition hover:opacity-90 cursor-pointer"
+                              style={{ backgroundColor: T.successBg, borderColor: '#b8e4cf', color: T.successDark }}
+                              title="Gọi qua tổng đài Click-to-Call (tự động ẩn số PII)"
+                            >
+                              <Phone className="w-2.5 h-2.5" /> Gọi
+                            </button>
+                          )}
                         </span>
                         <span className="inline-flex items-center gap-1.5 truncate">
                           <Mail className="w-3 h-3 shrink-0" style={{ color: T.textLight }} />
@@ -261,12 +288,52 @@ export default function Customer360View({
                 </div>
               </div>
 
+              {/* Live Click-to-Call Banner (Contact Center masked calling -> 1-click Smart Note) */}
+              {activeCall && String(activeCall.cif) === String(p.cif) && (
+                <div
+                  className="rounded-xl border px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap fade-up"
+                  style={{ backgroundColor: '#f0faf5', borderColor: '#a7e0c5' }}
+                >
+                  <div className="flex items-center gap-2.5 text-xs">
+                    <span className="w-2.5 h-2.5 rounded-full animate-pulse" style={{ backgroundColor: T.success }} />
+                    <span className="font-extrabold" style={{ color: T.successDark }}>
+                      Đang gọi Click-to-Call · {activeCall.full_name} (CIF {activeCall.cif})
+                    </span>
+                    <span className="text-[11px]" style={{ color: T.textSecondary }}>
+                      {activeCall.masked ? 'Tổng đài ẩn số PII · ' : ''}Bắt đầu lúc {activeCall.startedAt}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveCall(null)
+                        setC360Tab('note')
+                        showToast?.('Đã kết thúc cuộc gọi — mời ghi nhận Smart Note')
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold text-white cursor-pointer"
+                      style={{ backgroundColor: T.primary }}
+                    >
+                      <FileEdit className="w-3 h-3" /> Kết thúc & Ghi Smart Note
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveCall(null)}
+                      className="px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold bg-white cursor-pointer"
+                      style={{ borderColor: T.cardBorder, color: T.textSecondary }}
+                    >
+                      Tắt máy
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* 4 TEMPLATE TABS */}
               <div className="flex items-center gap-2.5 flex-wrap">
                 {[
                   { key: 'overview', label: 'Tổng quan', icon: User },
                   { key: 'ai', label: 'Phân tích AI', icon: Sparkles },
-                  { key: 'note', label: 'Smart Note', icon: FileEdit },
+                  ...(canCreateSmartNote ? [{ key: 'note', label: 'Smart Note', icon: FileEdit }] : []),
                   { key: 'timeline', label: `Lịch sử (${timeline.length})`, icon: Clock },
                 ].map((t) => {
                   const Icon = t.icon
@@ -647,11 +714,10 @@ export default function Customer360View({
                 </div>
               )}
 
-              {/* ================= TAB 2: AI ANALYSIS + RM COPILOT ================= */}
+              {/* ================= TAB 2: AI ANALYSIS (FULL-WIDTH, UNIFIED AI AGENT) ================= */}
               {c360Tab === 'ai' && (
-                <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-                  {/* Left AI Analytics Canvas (8 cols) */}
-                  <div className="xl:col-span-8 space-y-4">
+                <div className="space-y-4">
+                  <div className="space-y-4">
                     {/* Spending Analysis (3 Cards) */}
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       {/* Donut: Chi tiêu theo danh mục */}
@@ -801,22 +867,62 @@ export default function Customer360View({
                         </div>
 
                         {!isSuppressed ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenLeadModal?.({
-                                cif: p.cif,
-                                full_name: p.full_name,
-                                product_code: p.next_best_offer_code,
-                                product_name: p.next_best_offer,
-                                notes: p.rm_action_guidance,
-                              })
-                            }
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer"
-                            style={{ backgroundColor: T.primary }}
-                          >
-                            <PlusCircle className="w-4 h-4" /> Tạo Lead ngay
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {canCreateLead && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenLeadModal?.({
+                                    cif: p.cif,
+                                    full_name: p.full_name,
+                                    product_code: p.next_best_offer_code,
+                                    product_name: p.next_best_offer,
+                                    notes: p.rm_action_guidance,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer"
+                                style={{ backgroundColor: T.primary }}
+                              >
+                                <PlusCircle className="w-4 h-4" /> Tạo Lead ngay
+                              </button>
+                            )}
+                            {canCreateSmartNote && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFeedbackTarget({
+                                      cif: p.cif,
+                                      full_name: p.full_name,
+                                      product_code: p.next_best_offer_code,
+                                      product_name: p.next_best_offer,
+                                      initialMode: 'FOLLOW_UP',
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold bg-white hover:bg-[#f5f8fd] cursor-pointer"
+                                  style={{ borderColor: T.cardBorder, color: T.primary }}
+                                >
+                                  <CalendarClock className="w-3.5 h-3.5" /> Hẹn follow-up
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFeedbackTarget({
+                                      cif: p.cif,
+                                      full_name: p.full_name,
+                                      product_code: p.next_best_offer_code,
+                                      product_name: p.next_best_offer,
+                                      initialMode: 'REJECTED',
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold bg-white hover:bg-[#fdecec] cursor-pointer"
+                                  style={{ borderColor: T.cardBorder, color: T.errorDark }}
+                                >
+                                  <ThumbsDown className="w-3.5 h-3.5" /> Từ chối
+                                </button>
+                              </>
+                            )}
+                          </div>
                         ) : (
                           <div className="inline-flex items-center gap-1.5 text-xs font-bold" style={{ color: T.errorDark }}>
                             <Lock className="w-3.5 h-3.5" /> Khóa tạo Lead · Sự cố {p.open_ticket_id}
@@ -862,33 +968,38 @@ export default function Customer360View({
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={creatingPlan}
-                          onClick={handleCreateCarePlan}
-                          className="mt-4 w-full py-2.5 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                          style={{ backgroundColor: T.primary }}
-                        >
-                          <Calendar className="w-3.5 h-3.5" />
-                          {creatingPlan ? 'Đang lưu kế hoạch...' : 'Tạo kế hoạch chăm sóc'}
-                        </button>
+                        {canCreateSmartNote && (
+                          <button
+                            type="button"
+                            disabled={creatingPlan || Boolean(savedPlanCifs[String(p.cif)])}
+                            onClick={handleCreateCarePlan}
+                            className="mt-4 w-full py-2.5 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                            style={{
+                              backgroundColor: savedPlanCifs[String(p.cif)]
+                                ? T.success
+                                : isSuppressed
+                                ? T.error
+                                : T.primary,
+                            }}
+                          >
+                            {savedPlanCifs[String(p.cif)] ? (
+                              <>
+                                <CheckCircle2 className="w-3.5 h-3.5" /> Đã lưu vào Lịch sử ✓
+                              </>
+                            ) : (
+                              <>
+                                <Calendar className="w-3.5 h-3.5" />
+                                {creatingPlan
+                                  ? 'Đang lưu kế hoạch...'
+                                  : isSuppressed
+                                  ? 'Tạo kế hoạch khôi phục sự cố'
+                                  : 'Tạo kế hoạch chăm sóc'}
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
-                  </div>
-
-                  {/* Right Sticky Panel: RM Copilot (4 cols) */}
-                  <div className="xl:col-span-4 sticky top-0">
-                    <RmCopilotPanel
-                      key={selectedCif}
-                      cif={selectedCif}
-                      username={username}
-                      status={status}
-                      disabled={!!detailError}
-                      onOpenLeadModal={onOpenLeadModal}
-                      onOpenPdfPage={onOpenPdfPage}
-                      onExpandToAgent={() => onAskAiForCustomer?.(p)}
-                      heightClass="h-[520px] xl:h-[calc(100vh-145px)]"
-                    />
                   </div>
                 </div>
               )}
@@ -1011,6 +1122,14 @@ export default function Customer360View({
             </>
           )
         })()}
+
+      <RecommendationFeedbackModal
+        target={feedbackTarget}
+        username={username}
+        onClose={() => setFeedbackTarget(null)}
+        onSaved={() => onRefreshCustomer?.()}
+        showToast={showToast}
+      />
     </div>
   )
 }

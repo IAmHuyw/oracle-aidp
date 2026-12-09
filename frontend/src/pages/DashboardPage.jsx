@@ -47,6 +47,11 @@ export default function ExecutiveDashboardView({
   username,
   period,
   onChangePeriod,
+  branchId = 'ALL',
+  onChangeBranch,
+  canFilterBranch = false,
+  canOpenLeads = true,
+  onOpenSuppressedList,
   onOpenCustomer,
   onNavigate,
   onFilterRm,
@@ -62,8 +67,26 @@ export default function ExecutiveDashboardView({
 
   return (
     <div className="space-y-6 fade-up">
-      {/* Header Control Bar: Date Picker + Export Report */}
+      {/* Header Control Bar: Branch Filter (HO_ADMIN/ALL) + Date Picker + Export Report */}
       <div className="flex items-center justify-end gap-2.5 flex-wrap">
+        {canFilterBranch && onChangeBranch && (
+          <VabSelect
+            value={branchId}
+            onChange={onChangeBranch}
+            size="pill"
+            align="right"
+            menuMinWidth={200}
+            options={[
+              { value: 'ALL', label: 'Toàn hàng (ALL)' },
+              { value: 'HN01', label: 'Chi nhánh HN01' },
+              { value: 'HN02', label: 'Chi nhánh HN02' },
+              { value: 'HCM01', label: 'Chi nhánh HCM01' },
+              { value: 'HCM02', label: 'Chi nhánh HCM02' },
+              { value: 'DN01', label: 'Chi nhánh DN01' },
+              { value: 'CT01', label: 'Chi nhánh CT01' },
+            ]}
+          />
+        )}
         <VabSelect
           value={period}
           onChange={onChangePeriod}
@@ -72,14 +95,14 @@ export default function ExecutiveDashboardView({
           align="right"
           menuMinWidth={170}
           options={[
-            { value: '06/2026', label: 'Tháng 06/2026' },
-            { value: '05/2026', label: 'Tháng 05/2026' },
-            { value: '04/2026', label: 'Tháng 04/2026' },
-            { value: 'Q2/2026', label: 'Quý II / 2026' },
+            { value: '12/2026', label: 'Tháng 12/2026' },
+            { value: '11/2026', label: 'Tháng 11/2026' },
+            { value: '10/2026', label: 'Tháng 10/2026' },
+            { value: 'Q4/2026', label: 'Quý IV / 2026' },
           ]}
         />
         <a
-          href={api.exportDashboardUrl(username, period)}
+          href={api.exportDashboardUrl(username, period, branchId)}
           download
           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition hover:opacity-90"
           style={{ backgroundColor: T.primaryLight, borderColor: T.cardBorder, color: T.primaryDark }}
@@ -89,14 +112,15 @@ export default function ExecutiveDashboardView({
         </a>
       </div>
 
-      {/* Row 1: 6 Executive Bank KPI Cards (spacious 3x2 up to 2xl -> zero truncated labels) */}
-      <div className="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-4">
+      {/* Row 1: 6 Executive Bank KPI Cards on 1 single row */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         {bankKpis.map((k) => {
           const Icon = KPI_ICONS[k.key] || Wallet
           const isAlert = k.key === 'alerts'
           return (
             <KpiCard
               key={k.key}
+              compact
               label={k.label}
               value={k.value}
               unit={k.unit}
@@ -109,7 +133,7 @@ export default function ExecutiveDashboardView({
               icon={Icon}
               onClick={
                 isAlert
-                  ? () => onNavigate('governance')
+                  ? () => (canOpenLeads ? onNavigate('leads') : onOpenSuppressedList?.())
                   : k.key === 'aum'
                   ? () => onNavigate('list')
                   : undefined

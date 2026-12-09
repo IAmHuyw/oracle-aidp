@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import logging
 import os
@@ -21,7 +22,9 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Set
 
+from services.agent_registry_service import AgentRegistryService
 from services.conversation_manager import ConversationManager
+from services.rbac import has_capability
 from services.tool_registry import (
     PRODUCT_CATALOG,
     TOOL_LABELS,
@@ -86,6 +89,7 @@ class VietABankAgentService:
         self.data_svc = data_svc
         self.rag_svc = rag_svc
         self.ai_svc = ai_svc
+        self.registry = AgentRegistryService(data_svc)
         self.conv_mgr = ConversationManager()
         self.tool_gate = ToolPolicyGate(data_svc, rag_svc)
         # Compliance-safe short-TTL response cache (read-only queries only; live Điều 11 always re-checked)
@@ -125,23 +129,18 @@ class VietABankAgentService:
         return f"{val:,.0f} VND"
 
     def _get_agent(self, agent_id: str) -> Dict[str, Any]:
-        for ag in AGENT_CATALOG:
-            if ag["id"] == agent_id:
-                return ag
+        found = self.registry.get_agent(agent_id)
+        if found:
+            return found
+        fallback = self.registry.get_agent("general_rm")
+        if fallback:
+            return fallback
         return AGENT_CATALOG[0]
 
     def get_catalog(self, username: str) -> Dict[str, Any]:
         grant = self.data_svc.get_grant(username)
         is_restricted = grant.get("branch_id") != "ALL"
-        agents = [
-            {
-                **ag,
-                "tool_badges": [
-                    {"id": t, "label": TOOL_LABELS.get(t, t)} for t in ag["tools"]
-                ],
-            }
-            for ag in AGENT_CATALOG
-        ]
+        agents = self.registry.list_agents(username, include_drafts=True)
 
         prompt_groups = [
             {
@@ -257,10 +256,18 @@ class VietABankAgentService:
             else ""
         )
 
+        custom_prompt = str(agent.get("system_prompt") or "").strip()
+        custom_section = (
+            f"\n\n=== HƯỚNG DẪN CHUYÊN MÔN CỦA AGENT (KHÔNG ĐƯỢC GHI ĐÈ QUY TẮC BẢO MẬT / ĐIỀU 11) ===\n{custom_prompt}"
+            if custom_prompt
+            else ""
+        )
+
         return (
             f"Bạn là {agent['name']} của Ngân hàng Việt Á (VietABank), vận hành theo kiến trúc AI Agent có kiểm soát phân quyền (RLS/PII) và tuân thủ nội bộ.\n\n"
             f"=== QUYỀN HẠN PHIÊN HIỆN TẠI ===\n"
             f"- Tài khoản: {grant.get('username')} | Vai trò: {grant.get('role_name')} | Phạm vi chi nhánh (RLS): {grant.get('branch_id')} | Xem PII: {'Có' if can_pii else 'Đã che'}\n"
+            f"- Phạm vi kho tri thức (KBM): {agent.get('kb_scope_label') or agent.get('kb_scope') or 'Toàn bộ PDF'}\n"
             f"{disabled_note}\n"
             f"{persona_note}\n\n"
             f"{memory_block}\n\n"
@@ -275,8 +282,20 @@ class VietABankAgentService:
             "BẮT BUỘC cảnh báo CHẶN BÁN HÀNG ngay dòng đầu, TUYỆT ĐỐI KHÔNG chào bán sản phẩm hay tạo Lead, ưu tiên chăm sóc khôi phục sự cố và trích dẫn [Điều 11 · Tr.5] [Điều 12 · Tr.5].\n"
             "5. TRÍCH DẪN PDF CHÍNH XÁC: Chỉ trích dẫn quy định, biểu phí, điều kiện khi đã gọi `policy_rag_search` và có kết quả thực tế. Gắn thẻ trích dẫn vuông đúng định dạng `citation_tag` (vd: [Điều 5 · Tr.2], [Điều 11 · Tr.5]) ngay cuối ý tương ứng. Nếu `policy_rag_search` trả 0 điều khoản, nói rõ tài liệu quy định hiện tại không có điều khoản tương ứng — KHÔNG bịa biểu phí.\n"
             "6. TÁI SỬ DỤNG NGỮ CẢNH THÔNG MINH: Nếu dữ liệu hồ sơ/biểu phí vừa được tra ở tin nhắn ngay trước trong cùng phiên (có trong Bộ nhớ hội thoại) và RM chỉ yêu cầu tóm tắt lại, viết lời mở lời hoặc giải thích thêm (KHÔNG phải kiểm tra sự cố mới hay tạo Lead), hãy trả lời trực tiếp nhanh trong 1 vòng thay vì gọi lại các công cụ đã có kết quả.\n"
-            "7. ĐỊNH DẠNG TRẢ LỜI: Tiếng Việt chuyên nghiệp, súc tích, dễ quét (tiêu đề `###`, gạch đầu dòng hoặc bảng Markdown khi liệt kê nhiều khách hàng). "
-            "TUYỆT ĐỐI KHÔNG viết tên biến kỹ thuật tiếng Anh có dấu gạch dưới (như `sales_suppressed`, `next_best_offer`, `RLS_FORBIDDEN`...) trong câu trả lời cho RM."
+            "7. PHONG CÁCH TRẢ LỜI TỰ NHIÊN & SÚC TÍCH (QUAN TRỌNG): "
+            "Giao diện đã tự hiển thị Thẻ tóm tắt Khách hàng và Thẻ tiến độ sự cố ngay phía trên, nên bạn KHÔNG cần lặp lại danh sách bullet khô khan kiểu 'Họ và tên / Chi nhánh / RM / Trạng thái'. "
+            "Hãy trả lời như một đồng nghiệp ngân hàng chuyên nghiệp, đi thẳng vào câu hỏi trong 2–4 câu gọn gàng (chỉ dùng bảng Markdown khi liệt kê nhiều khách hàng hoặc so sánh). "
+            "XƯNG HÔ TỰ NHIÊN: Luôn xưng 'tôi' và gọi người dùng là 'bạn' (TUYỆT ĐỐI KHÔNG dùng 'anh/chị', 'quý khách' hay 'em'). "
+            "TUYỆT ĐỐI KHÔNG in mã biến/trạng thái kỹ thuật tiếng Anh (như `RESOLVED`, `CLOSED`, `OPEN`, `POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO`, `sales_suppressed`, `next_best_offer`, `RLS_FORBIDDEN`...) — luôn diễn đạt tự nhiên bằng tiếng Việt (ví dụ: 'đã đóng sự cố', 'cuộc gọi chăm sóc sau xử lý'). "
+            "Mỗi điều khoản quy định chỉ gắn `[Điều X · Tr.Y]` tối đa 1 lần ở cuối ý tương ứng, không lặp dày đặc trong cùng một đoạn.\n"
+            "8. KIỂM SOÁT PHẠM VI NGHIỆP VỤ (TOPIC GUARDRAIL — THÂN THIỆN & TRUNG THỰC): "
+            "Bạn là trợ lý chuyên biệt cho nghiệp vụ ngân hàng VietABank (Customer 360, danh mục khách hàng RM, sản phẩm tiền gửi/thẻ/vay/bảo hiểm, gợi ý NBO/NBA, quy định nội bộ, kịch bản tư vấn, chăm sóc sự cố, Lead & Smart Note). "
+            "• Với câu chào hỏi / xã giao ngắn (vd: 'chào bạn', 'cảm ơn', 'bạn làm được gì?'): trả lời tự nhiên, thân thiện trong 1–2 câu và gợi ý ngắn những việc bạn hỗ trợ được cho RM (KHÔNG cần gọi công cụ). "
+            "• Với câu hỏi NGOÀI PHẠM VI ngân hàng VietABank (vd: thời tiết, công thức nấu ăn, lập trình/viết code, làm thơ/giải trí, y tế, lịch trình du lịch cá nhân, giá vàng/chứng khoán/crypto ngoài sản phẩm VietABank, chính trị...): "
+            "KHÔNG gọi công cụ, KHÔNG trả lời nội dung ngoài lề đó và TUYỆT ĐỐI KHÔNG bịa hay lái sang một câu trả lời không đúng ý câu hỏi. "
+            "Hãy từ chối thật nhẹ nhàng, lịch sự và thân thiện trong 2 câu: nói rõ tôi là trợ lý bán hàng nội bộ của VietABank nên không hỗ trợ chủ đề đó, rồi mời bạn hỏi về khách hàng, sản phẩm hoặc quy định VietABank khi cần. "
+            "• Lưu ý phân biệt ngữ cảnh: nếu câu hỏi nhắc tới du lịch/mua sắm/nhà đất gắn với nhu cầu tư vấn sản phẩm ngân hàng (vd: 'KH hay đi du lịch thì chào thẻ gì?') thì vẫn là ĐÚNG PHẠM VI và trả lời đầy đủ."
+            f"{custom_section}"
         )
 
     def _safe_isolated_fallback(
@@ -420,6 +439,133 @@ class VietABankAgentService:
             "recommended_product": recommended_product,
         }
 
+    @staticmethod
+    def _build_ui_cards_and_followups(
+        tool_outputs: Dict[str, Any],
+        active_customer_info: Optional[Dict[str, Any]],
+        recommended_product: Optional[Dict[str, str]],
+        action_card: Optional[Dict[str, Any]],
+    ) -> tuple[List[Dict[str, Any]], List[str]]:
+        """Build deterministic, zero-hallucination UI cards + contextual follow-up chips from tool outputs."""
+        ui_cards: List[Dict[str, Any]] = []
+        followups: List[str] = []
+
+        prof = tool_outputs.get("customer_profile_search") or {}
+        if isinstance(prof, dict) and isinstance(prof.get("profile"), dict):
+            prof = prof["profile"]
+        nbo = tool_outputs.get("nbo_nba_recommend") or {}
+        inter = tool_outputs.get("interaction_history_lookup") or {}
+        holdings = tool_outputs.get("holdings_and_cards_lookup") or {}
+
+        # 1. Customer Summary Card (when a single customer was inspected)
+        cif = (
+            prof.get("cif")
+            or nbo.get("cif")
+            or holdings.get("cif")
+            or inter.get("cif")
+            or (active_customer_info or {}).get("cif")
+        )
+        full_name = (
+            prof.get("full_name")
+            or nbo.get("full_name")
+            or (active_customer_info or {}).get("full_name")
+        )
+        suppressed = bool(
+            int(prof.get("sales_suppressed") or 0) == 1
+            or int(nbo.get("sales_suppressed") or 0) == 1
+            or inter.get("has_open_incident")
+        )
+        open_inc_id = (
+            prof.get("open_incident_id")
+            or prof.get("open_ticket_id")
+            or nbo.get("open_incident_id")
+            or nbo.get("open_ticket_id")
+        )
+        open_incidents = inter.get("open_incidents") or inter.get("open_tickets") or []
+        if not open_incidents and isinstance(inter.get("tickets"), list):
+            open_incidents = [
+                t for t in inter["tickets"]
+                if str(t.get("status") or "").upper() in ("OPEN", "IN_PROGRESS", "PENDING")
+            ]
+        if not open_inc_id and open_incidents:
+            open_inc_id = open_incidents[0].get("ticket_id") or open_incidents[0].get("incident_id")
+
+        nbo_name = (
+            (recommended_product or {}).get("name")
+            or (recommended_product or {}).get("product_name")
+            or nbo.get("next_best_offer")
+            or prof.get("next_best_offer")
+        )
+        prop_score = nbo.get("propensity_score") or prof.get("propensity_score")
+
+        if cif and full_name and not tool_outputs.get("portfolio_analytics_query"):
+            ui_cards.append(
+                {
+                    "type": "customer_summary",
+                    "cif": str(cif),
+                    "full_name": str(full_name),
+                    "segment": prof.get("segment") or (active_customer_info or {}).get("segment") or "",
+                    "branch_id": prof.get("branch_id") or (active_customer_info or {}).get("branch_id") or "",
+                    "rm_name": prof.get("rm_name") or "",
+                    "total_assets": prof.get("total_assets") or nbo.get("total_assets"),
+                    "sales_suppressed": suppressed,
+                    "open_incident_id": open_inc_id,
+                    "next_best_offer": None if suppressed else nbo_name,
+                    "propensity_score": None if suppressed else prop_score,
+                }
+            )
+
+        # 2. Incident Stepper Card (when customer has active incident / Điều 11 block)
+        if suppressed or open_incidents:
+            inc = open_incidents[0] if open_incidents else {}
+            inc_id = open_inc_id or inc.get("ticket_id") or inc.get("incident_id") or "Đang tra soát"
+            inc_summary = (
+                inc.get("summary")
+                or inc.get("issue_summary")
+                or inc.get("issue_type")
+                or inc.get("subject")
+                or inc.get("description")
+                or "Sự cố khiếu nại giao dịch đang được xử lý"
+            )
+            severity = str(inc.get("severity") or "HIGH").upper()
+            ui_cards.append(
+                {
+                    "type": "incident_stepper",
+                    "incident_id": str(inc_id),
+                    "summary": str(inc_summary),
+                    "severity": severity,
+                    "steps": [
+                        {"label": "Đang xử lý (3–5 ngày)", "state": "active"},
+                        {"label": "Hạ nhiệt 48 giờ", "state": "pending"},
+                        {"label": "Mở khóa bán hàng", "state": "pending"},
+                    ],
+                }
+            )
+
+        # 3. Contextual 1-click Follow-up Chips
+        if suppressed and cif:
+            followups = [
+                f"Soạn kịch bản gọi hỏi thăm khách hàng CIF {cif}",
+                f"Xem chi tiết tiền gửi và thẻ của CIF {cif}",
+            ]
+        elif cif and nbo_name and not action_card:
+            followups = [
+                f"Soạn kịch bản tư vấn {nbo_name} cho CIF {cif}",
+                f"Tạo Lead {nbo_name} cho CIF {cif}",
+            ]
+        elif cif and not action_card:
+            followups = [
+                f"Nên tư vấn sản phẩm gì cho CIF {cif}?",
+                f"Xem lịch sử tương tác của CIF {cif}",
+            ]
+        elif tool_outputs.get("portfolio_analytics_query"):
+            followups = [
+                "Những khách hàng nào đang bị chặn bán hàng theo Điều 11?",
+                "Khách hàng nào có sổ tiết kiệm sắp đáo hạn trong 15 ngày?",
+            ]
+
+        return ui_cards, followups[:3]
+
     def run_turn(
         self,
         question: str,
@@ -435,6 +581,8 @@ class VietABankAgentService:
         agent = self._get_agent(agent_id)
 
         persona_tools: Set[str] = set(agent["tools"])
+        if not has_capability(grant.get("role_name", ""), "create_lead"):
+            persona_tools.discard("lead_create_propose")
         allowed_tools: Set[str] = (
             persona_tools.intersection(set(enabled_tools))
             if enabled_tools is not None
@@ -447,6 +595,7 @@ class VietABankAgentService:
         citations: List[Dict[str, Any]] = []
         seen_citation_chips: Set[str] = set()
         executed_tools: List[str] = []
+        tool_outputs: Dict[str, Any] = {}
         action_card: Optional[Dict[str, Any]] = None
         active_customer_info: Optional[Dict[str, Any]] = None
         recommended_product: Optional[Dict[str, str]] = None
@@ -455,27 +604,48 @@ class VietABankAgentService:
         total_tokens_in = 0
         total_tokens_out = 0
 
-        # Step 1: Security scope + 3-Layer Conversation Memory load (REAL timing)
+        # Step 1: Security scope + 3-Layer Conversation Memory load (respecting agent.memory_enabled)
         t_ctx = time.perf_counter()
-        session = self.conv_mgr.load_session(
-            session_id=session_id,
-            username=username,
-            agent_id=agent["id"],
-            fallback_history=history,
-            fallback_active_cif=active_cif,
-        )
+        memory_enabled = bool(agent.get("memory_enabled", True))
+        active_model = str(agent.get("model_name") or self.ai_svc.gemini_model)
+        if memory_enabled:
+            session = self.conv_mgr.load_session(
+                session_id=session_id,
+                username=username,
+                agent_id=agent["id"],
+                fallback_history=history,
+                fallback_active_cif=active_cif,
+            )
+        else:
+            session = {
+                "session_id": (session_id or "stateless"),
+                "username": username,
+                "agent_id": agent["id"],
+                "summary": "",
+                "state": self.conv_mgr._clean_state(None),
+                "short_term_messages": [],
+                "total_loaded_messages": 0,
+            }
         visible_index = self.data_svc.list_visible_customer_index(username)
         resolved_ctx = self.conv_mgr.resolve_context(
             question=question,
             session=session,
-            explicit_active_cif=active_cif,
+            explicit_active_cif=active_cif if memory_enabled else None,
             visible_customers_index=visible_index,
         )
-        memory_block = self.conv_mgr.format_memory_block(session, resolved_ctx)
+        memory_block = (
+            self.conv_mgr.format_memory_block(session, resolved_ctx)
+            if memory_enabled
+            else "=== BỘ NHỚ HỘI THOẠI ===\nBộ nhớ hội thoại ĐANG TẮT cho Agent này — chỉ trả lời dựa trên câu hỏi hiện tại, không suy diễn từ lượt trước."
+        )
         dur_ctx = max(1, int((time.perf_counter() - t_ctx) * 1000))
         steps.append(
             {
-                "label": f"Xác thực RLS ({grant.get('branch_id')}) & nạp bộ nhớ 3 lớp",
+                "label": (
+                    f"Xác thực RLS ({grant.get('branch_id')}) & nạp bộ nhớ 3 lớp"
+                    if memory_enabled
+                    else f"Xác thực RLS ({grant.get('branch_id')}) · Memory tắt"
+                ),
                 "duration_ms": dur_ctx,
                 "status": "done",
             }
@@ -488,6 +658,9 @@ class VietABankAgentService:
             str(grant.get("branch_id", "ALL")),
             int(grant.get("can_view_pii", 0)),
             agent["id"],
+            active_model,
+            str(agent.get("kb_scope") or "ALL"),
+            memory_enabled,
             tuple(sorted(allowed_tools)),
             str(cache_cif or ""),
             self._normalize_q(question),
@@ -530,6 +703,8 @@ class VietABankAgentService:
                         trace_events=trace_events,
                         citations=entry["citations"],
                         action_card=None,
+                        ui_cards=entry.get("ui_cards") or [],
+                        followups=entry.get("followups") or [],
                         active_cif=(new_state.get("active_customer") or {}).get("cif") or active_cif,
                         session_id=session["session_id"],
                         conversation_state=new_state,
@@ -585,9 +760,20 @@ class VietABankAgentService:
                         function_declarations=decls_for_round,
                         temperature=0.2,
                         max_tokens=1536,
+                        model_override=active_model,
+                        allow_pii_restore=(int(grant.get("can_view_pii", 0)) == 1),
                     )
                     total_tokens_in += resp["usage"]["tokens_in"]
                     total_tokens_out += resp["usage"]["tokens_out"]
+                    redacted_cnt = int(resp.get("pii_redacted_count") or 0)
+                    if redacted_cnt > 0:
+                        steps.append(
+                            {
+                                "label": f"Privacy Gateway: đã ẩn {redacted_cnt} trường định danh & PII trước khi gửi Gemini",
+                                "duration_ms": 1,
+                                "status": "done",
+                            }
+                        )
                     fn_calls = resp["function_calls"]
 
                     if fn_calls:
@@ -630,6 +816,7 @@ class VietABankAgentService:
                                 sql_count += 1
                             if exec_res.get("ok"):
                                 executed_tools.append(fc["name"])
+                                tool_outputs[fc["name"]] = exec_res.get("result")
                             if exec_res.get("active_customer_info"):
                                 active_customer_info = exec_res["active_customer_info"]
                             if exec_res.get("recommended_product"):
@@ -709,6 +896,13 @@ class VietABankAgentService:
                 recommended_product = fb["recommended_product"]
             engine_mode = "LOCAL_RAG_FALLBACK"
 
+        ui_cards, followups = self._build_ui_cards_and_followups(
+            tool_outputs=tool_outputs,
+            active_customer_info=active_customer_info,
+            recommended_product=recommended_product,
+            action_card=action_card,
+        )
+
         # Step 4: Store in compliance-safe short-TTL cache (read-only live Gemini answers only)
         if is_cacheable and engine_mode == "GEMINI_LIVE" and action_card is None and final_answer:
             if len(self._response_cache) >= self._cache_max_entries:
@@ -722,18 +916,24 @@ class VietABankAgentService:
                 "executed_tools": list(executed_tools),
                 "active_customer_info": active_customer_info,
                 "recommended_product": recommended_product,
+                "ui_cards": ui_cards,
+                "followups": followups,
             }
 
-        # Step 5: Update 3-layer Conversation Memory (NEVER caches compliance flags)
-        new_state = self.conv_mgr.update_after_turn(
-            session=session,
-            user_question=question,
-            assistant_answer=final_answer,
-            executed_tools=executed_tools,
-            active_customer_info=active_customer_info,
-            recommended_product=recommended_product,
-        )
-        final_active_cif = (new_state.get("active_customer") or {}).get("cif") or active_cif
+        # Step 5: Update 3-layer Conversation Memory (only when memory_enabled is True)
+        if memory_enabled:
+            new_state = self.conv_mgr.update_after_turn(
+                session=session,
+                user_question=question,
+                assistant_answer=final_answer,
+                executed_tools=executed_tools,
+                active_customer_info=active_customer_info,
+                recommended_product=recommended_product,
+            )
+            final_active_cif = (new_state.get("active_customer") or {}).get("cif") or active_cif
+        else:
+            new_state = self.conv_mgr._clean_state(None)
+            final_active_cif = None
 
         return self._finalize(
             answer=final_answer,
@@ -741,6 +941,8 @@ class VietABankAgentService:
             trace_events=trace_events,
             citations=citations,
             action_card=action_card,
+            ui_cards=ui_cards,
+            followups=followups,
             active_cif=final_active_cif,
             session_id=session["session_id"],
             conversation_state=new_state,
@@ -776,6 +978,8 @@ class VietABankAgentService:
         username: str,
         question: str,
         engine_mode: str,
+        ui_cards: Optional[List[Dict[str, Any]]] = None,
+        followups: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         total_ms = max(1, int((time.perf_counter() - t_start) * 1000))
         event_id = self.data_svc.log_ai_event(
@@ -802,6 +1006,10 @@ class VietABankAgentService:
         else:
             model_label = f"{engine_mode} (Isolated Fallback)"
 
+        data_sources = ["Customer 360 Gold Layer"]
+        if citations:
+            data_sources.append("Kho tri thức Quy định / Sales Kit (RAG)")
+
         return {
             "event_id": event_id,
             "session_id": session_id,
@@ -810,9 +1018,16 @@ class VietABankAgentService:
             "steps": steps,
             "citations": citations,
             "action_card": action_card,
+            "ui_cards": ui_cards or [],
+            "followups": followups or [],
             "active_cif": active_cif,
             "agent_id": agent["id"],
             "agent_name": agent["name"],
+            "data_freshness": {
+                "source": " · ".join(data_sources),
+                "updated_at": datetime.now().strftime("%d/%m/%Y %H:%M"),
+                "scope": "Toàn hàng" if grant.get("branch_id") == "ALL" else f"Chi nhánh {grant.get('branch_id')}",
+            },
             "trace": {
                 "username": username,
                 "role_name": grant.get("role_name", "UNKNOWN"),

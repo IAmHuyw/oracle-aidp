@@ -40,13 +40,15 @@ export default function SmartNoteWorkspace({
   const [dropdownOpen, setDropdownOpen] = useState(false)
 
   // Left form fields
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const nowObj = new Date()
+  const todayStr = nowObj.toISOString().slice(0, 10)
+  const nowTimeStr = `${String(nowObj.getHours()).padStart(2, '0')}:${String(nowObj.getMinutes()).padStart(2, '0')}`
   const [intDate, setIntDate] = useState(todayStr)
-  const [intTime, setIntTime] = useState('10:30')
+  const [intTime, setIntTime] = useState(nowTimeStr)
   const [intType, setIntType] = useState('Gặp mặt')
   const [channel, setChannel] = useState('Chi nhánh')
-  const [location, setLocation] = useState(lockedCustomer?.branch_name || 'CN Hoàn Kiếm (HN)')
-  const [rawContent, setRawContent] = useState(DEFAULT_SAMPLE_TEXT)
+  const [location, setLocation] = useState(lockedCustomer?.branch_name || customers[0]?.branch_name || '')
+  const [rawContent, setRawContent] = useState('')
   const [recording, setRecording] = useState(false)
   const recognitionRef = useRef(null)
 
@@ -371,66 +373,27 @@ export default function SmartNoteWorkspace({
               </span>
             </div>
 
-            <div className="relative w-full sm:w-80">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5" style={{ color: T.textLight }} />
-              <input
-                value={custSearch}
-                onFocus={() => setDropdownOpen(true)}
-                onChange={(e) => {
-                  setCustSearch(e.target.value)
-                  setDropdownOpen(true)
+            <div className="w-full sm:w-80">
+              <VabSelect
+                className="w-full"
+                searchable
+                searchPlaceholder="Tìm theo tên, CIF, chi nhánh..."
+                placeholder={`Chọn khách hàng (${customers.length} KH)...`}
+                value={selectedCust ? String(selectedCust.cif) : ''}
+                onChange={(cif) => {
+                  const found = customers.find((c) => String(c.cif) === String(cif))
+                  if (found) {
+                    setSelectedCust(found)
+                    setLocation(found.branch_name || '')
+                  }
                 }}
-                placeholder="Tìm khách hàng theo tên, CIF hoặc SĐT..."
-                className="w-full pl-9 pr-8 py-2 text-xs rounded-xl border bg-[#f5f8fd] focus:bg-white focus:outline-none focus:border-[#1e4485]"
-                style={{ borderColor: T.cardBorder, color: T.textHeading }}
+                menuMinWidth={320}
+                options={customers.map((c) => ({
+                  value: String(c.cif),
+                  label: `${c.full_name} (CIF ${c.cif})`,
+                  sublabel: `${c.branch_id} · ${c.rm_name} · ${c.segment}`,
+                }))}
               />
-              {custSearch && (
-                <button
-                  type="button"
-                  onClick={() => setCustSearch('')}
-                  className="absolute right-2.5 top-2 text-[#6c7f9c]"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-
-              {dropdownOpen && (
-                <div
-                  className="absolute left-0 right-0 top-10 z-30 bg-white rounded-xl border shadow-xl max-h-64 overflow-y-auto"
-                  style={{ borderColor: T.cardBorder }}
-                >
-                  {filteredCustomers.length === 0 ? (
-                    <div className="p-3 text-xs text-center" style={{ color: T.textMuted }}>
-                      Không tìm thấy khách hàng phù hợp
-                    </div>
-                  ) : (
-                    filteredCustomers.map((c) => (
-                      <button
-                        key={c.cif}
-                        type="button"
-                        onClick={() => {
-                          setSelectedCust(c)
-                          setLocation(c.branch_name || '')
-                          setDropdownOpen(false)
-                          setCustSearch('')
-                        }}
-                        className="w-full px-3 py-2 text-left hover:bg-[#f5f8fd] flex items-center justify-between gap-2 text-xs border-b last:border-b-0"
-                        style={{ borderColor: T.divider }}
-                      >
-                        <div className="min-w-0">
-                          <div className="font-bold truncate" style={{ color: T.textHeading }}>
-                            {c.full_name}
-                          </div>
-                          <div className="text-[10.5px] font-mono" style={{ color: T.textMuted }}>
-                            CIF {c.cif} · {c.branch_id} · {c.rm_name}
-                          </div>
-                        </div>
-                        <SegmentPill segment={c.segment} />
-                      </button>
-                    ))
-                  )}
-                </div>
-              )}
             </div>
           </div>
 
@@ -459,23 +422,39 @@ export default function SmartNoteWorkspace({
                   <div className="text-[11.5px] mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5" style={{ color: T.textMuted }}>
                     <span>AUM: <strong style={{ color: T.textHeading }}>{fmtVnd(selectedCust.total_assets)}</strong></span>
                     <span>SĐT: <strong style={{ color: T.textBody }}>{selectedCust.phone}</strong></span>
-                    <span>{selectedCust.branch_name} · RM {selectedCust.rm_name}</span>
+                    <span>
+                      {selectedCust.branch_name} ·{' '}
+                      {selectedCust.rm_name?.startsWith('RM ') ? selectedCust.rm_name : `RM ${selectedCust.rm_name}`}
+                    </span>
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setRawContent(
-                    `Khách hàng ${selectedCust.full_name} gọi phản ánh thẻ bị nuốt tại cây ATM và bị trừ tiền giao dịch, đang rất bức xúc yêu cầu tra soát gấp.`
-                  )
-                  showToast?.('Đã điền mẫu tình huống sự cố để kiểm thử Guardrail Điều 11')
-                }}
-                className="text-[11px] font-bold px-3 py-1.5 rounded-lg border bg-white hover:bg-[#fdecec] transition cursor-pointer"
-                style={{ borderColor: '#efc2b7', color: T.errorDark }}
-              >
-                Thử mẫu sự cố (Điều 11)
-              </button>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRawContent(DEFAULT_SAMPLE_TEXT)
+                    showToast?.('Đã điền mẫu nội dung tư vấn')
+                  }}
+                  className="text-[11px] font-bold px-3 py-1.5 rounded-lg border bg-white hover:bg-[#eef4fc] transition cursor-pointer"
+                  style={{ borderColor: T.cardBorder, color: T.primaryDark }}
+                >
+                  Mẫu tư vấn
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRawContent(
+                      `Khách hàng ${selectedCust.full_name} gọi phản ánh thẻ bị nuốt tại cây ATM và bị trừ tiền giao dịch, đang rất bức xúc yêu cầu tra soát gấp.`
+                    )
+                    showToast?.('Đã điền mẫu tình huống sự cố để kiểm thử Guardrail Điều 11')
+                  }}
+                  className="text-[11px] font-bold px-3 py-1.5 rounded-lg border bg-white hover:bg-[#fdecec] transition cursor-pointer"
+                  style={{ borderColor: '#efc2b7', color: T.errorDark }}
+                >
+                  Mẫu sự cố (Điều 11)
+                </button>
+              </div>
             </div>
           ) : (
             <div className="py-8 text-center text-xs" style={{ color: T.textMuted }}>

@@ -33,6 +33,25 @@ class AgentFeedbackRequest(BaseModel):
     username: str = "admin_vietabank"
 
 
+class AgentUpsertRequest(BaseModel):
+    username: str = "admin_vietabank"
+    name: str
+    short_name: str = ""
+    description: str = ""
+    badge: str = "Tùy chỉnh"
+    system_prompt: str = ""
+    tools: List[str] = []
+    model_name: str = "gemini-3.5-flash-lite"
+    memory_enabled: bool = True
+    kb_scope: str = "ALL"
+    status: str = "DRAFT"
+
+
+class AgentPublishRequest(BaseModel):
+    username: str = "admin_vietabank"
+    status: str = "PUBLISHED"
+
+
 class CreateLeadRequest(BaseModel):
     cif: str
     username: str = "admin_vietabank"
@@ -106,3 +125,59 @@ class BulkAssignRmRequest(BaseModel):
     username: str = "admin_vietabank"
     cifs: List[str]
     rm_name: str
+
+
+class UserCreateRequest(BaseModel):
+    target_username: str
+    password: str
+    display_name: str
+    title: str = ""
+    department: str = ""
+    role_name: str = "BRANCH_RM"
+    branch_id: str = "HN01"
+    can_view_pii: bool = False
+
+
+class UserUpdateRequest(BaseModel):
+    display_name: str
+    title: str = ""
+    department: str = ""
+    role_name: str = "BRANCH_RM"
+    branch_id: str = "HN01"
+    can_view_pii: bool = False
+
+
+class UserStatusRequest(BaseModel):
+    is_active: bool
+
+
+class UserResetPasswordRequest(BaseModel):
+    new_password: str
+
+
+class LeadStatusUpdateRequest(BaseModel):
+    status: str
+    username: str = "admin_vietabank"
+
+
+class RecommendationFeedbackRequest(BaseModel):
+    cif: str
+    username: str = "admin_vietabank"
+    action_type: str = "REJECTED"  # ACCEPTED | REJECTED | FOLLOW_UP
+    product_code: str = ""
+    product_name: str = ""
+    reject_reason: str = ""
+    followup_date: str = ""
+    note: str = ""
+    item_key: str = ""
+
+
+class AlertStatusUpdateRequest(BaseModel):
+    status: str = "HANDLED"  # READ | HANDLED
+    username: str = "admin_vietabank"
+
+
+class SimulateAlertRequest(BaseModel):
+    username: str = "admin_vietabank"
+    event_type: str = "LOGIN_FAIL"  # LOGIN_FAIL | CARD_LOCKED | COMPLAINT | LARGE_INFLOW | CASA_DROP
+    cif: Optional[str] = None

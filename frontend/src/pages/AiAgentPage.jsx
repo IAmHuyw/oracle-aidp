@@ -24,25 +24,60 @@ import {
 import { api } from '../lib/api'
 import VabSelect from '../components/VabSelect'
 import CustomerQuickDrawer from '../components/CustomerQuickDrawer'
-import { T } from '../lib/theme'
+import { ROLE_LABELS, T } from '../lib/theme'
 
 /**
  * Renders inline bold (**text**), inline code (`code`), clickable CIF badges, and interactive PDF citation chips ([Điều X · Tr.Y]).
  */
+const TECH_CODE_LABELS = {
+  VAB_TD_ONLINE: 'Tiết kiệm Trực tuyến Lãi suất Ưu đãi',
+  VAB_TD_RENEWAL_VIP: 'Tái tục Tiết kiệm Ưu đãi VIP',
+  VAB_VISA_PLATINUM: 'Thẻ tín dụng VietABank Visa Platinum',
+  VAB_VISA_CLASSIC: 'Thẻ tín dụng VietABank Visa Classic',
+  VAB_CREDIT_LIMIT_UP: 'Nâng hạn mức Thẻ tín dụng',
+  VAB_BANCASSURANCE: 'Bảo hiểm nhân thọ Bancassurance',
+  VAB_PRIORITY_PKG: 'Gói Đặc quyền Priority Banking',
+  SERVICE_RECOVERY: 'Khôi phục trải nghiệm dịch vụ',
+  HOLD_SALES_AND_APOLOGIZE: 'Tạm dừng chào bán & gọi xin lỗi',
+  PROACTIVE_RETENTION_CALL: 'Gọi giữ chân tái tục tiết kiệm',
+  CROSS_SELL_CALL: 'Gọi tư vấn bán chéo',
+  UPSELL_PRIORITY_CARD: 'Tư vấn nâng hạng thẻ ưu tiên',
+  LOCKED_ATM_RETAINED: 'Khóa thẻ do nuốt thẻ ATM',
+  BALANCE_MISMATCH: 'Lệch số dư Core Banking – CRM',
+  MISSING_IN_CORE: 'Thiếu đồng bộ hồ sơ Core Banking',
+}
+
+function sanitizeBusinessText(raw) {
+  let out = String(raw || '')
+  // Clean robotic "anh/chị" -> natural "bạn"
+  out = out.replace(/\bAnh\/[Cc]hị\b/g, 'Bạn').replace(/\banh\/[Cc]hị\b/g, 'bạn')
+  // Replace "(Mã sản phẩm: `VAB_...`)" or "(Mã SP: VAB_...)" cleanly so no redundant "(Mã sản phẩm: Tên SP)" appears
+  out = out.replace(/\s*\((?:mã\s*(?:sản\s*phẩm|sp|gói|hành\s*động)\s*[:：]\s*)?`?(?:VAB_[A-Z0-9_]+|[A-Z]{2,}_[A-Z0-9_]+)`?\)/gi, '')
+  // Replace any remaining bare known technical enum codes with Vietnamese labels
+  for (const [code, label] of Object.entries(TECH_CODE_LABELS)) {
+    out = out.replace(new RegExp(`\\b${code}\\b`, 'g'), label)
+  }
+  return out
+}
+
 function InlineFormatted({ text, citations = [], onOpenCitation, onSelectCustomer }) {
+  const cleanedText = sanitizeBusinessText(text)
   const regex = /(\[Điều\s+\d+\s*·\s*Tr\.\d+\]|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|\bCIF\s+2\d{5}\b|\b2\d{5}\b)/g
-  const parts = String(text || '').split(regex)
+  const parts = cleanedText.split(regex)
 
   return parts.map((part, i) => {
     const citeMatch = part.match(/^\[(Điều\s+\d+)\s*·\s*Tr\.(\d+)\]$/)
     if (citeMatch) {
       const code = citeMatch[1]
       const page = Number(citeMatch[2])
-      const found = citations.find((c) => c.code === code || Number(c.page) === page)
+      const foundIdx = citations.findIndex((c) => c.code === code || Number(c.page) === page)
+      const found = foundIdx >= 0 ? citations[foundIdx] : null
+      const numLabel = foundIdx >= 0 ? foundIdx + 1 : code.replace(/\D+/g, '') || '1'
       return (
         <button
           key={i}
           type="button"
+          title={`${found?.title || code} · Tr.${page} (Bấm xem PDF)`}
           onClick={(e) => {
             e.stopPropagation()
             onOpenCitation?.(
@@ -53,15 +88,14 @@ function InlineFormatted({ text, citations = [], onOpenCitation, onSelectCustome
               }
             )
           }}
-          className="inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded-md text-[10.5px] font-bold align-baseline border transition hover:bg-[#e8effa] cursor-pointer"
+          className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 mx-0.5 rounded-full text-[9.5px] font-bold align-super border transition hover:scale-110 cursor-pointer"
           style={{
-            backgroundColor: '#f0f5fc',
+            backgroundColor: '#eef4fc',
             borderColor: '#b8cce8',
-            color: T.primaryDark,
+            color: T.primary,
           }}
         >
-          <FileText className="w-2.5 h-2.5 shrink-0" />
-          {code} · Tr.{page}
+          {numLabel}
         </button>
       )
     }
@@ -96,14 +130,21 @@ function InlineFormatted({ text, citations = [], onOpenCitation, onSelectCustome
           </button>
         )
       }
+      if (TECH_CODE_LABELS[inner]) {
+        return (
+          <strong key={i} className="font-semibold" style={{ color: T.textHeading }}>
+            {TECH_CODE_LABELS[inner]}
+          </strong>
+        )
+      }
       return (
-        <code
+        <span
           key={i}
-          className="px-1.5 py-0.5 rounded text-[11px] font-mono"
+          className="px-1.5 py-0.5 rounded text-[11.5px] font-semibold"
           style={{ backgroundColor: T.deepWarmBg, color: T.textHeading }}
         >
           {inner}
-        </code>
+        </span>
       )
     }
     if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
@@ -139,6 +180,159 @@ function InlineFormatted({ text, citations = [], onOpenCitation, onSelectCustome
   })
 }
 
+function formatShortVnd(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n) || n <= 0) return null
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)} tỷ VND`
+  if (n >= 1_000_000) return `${Math.round(n / 1_000_000)} triệu VND`
+  return `${n.toLocaleString('vi-VN')} VND`
+}
+
+/**
+ * Structured Rich UI Cards rendered directly from verified tool outputs (zero LLM hallucination).
+ */
+function RichUiCards({ cards = [], onSelectCustomer }) {
+  if (!cards?.length) return null
+  return (
+    <div className="space-y-2 my-1" onClick={(e) => e.stopPropagation()}>
+      {cards.map((card, idx) => {
+        if (card.type === 'customer_summary') {
+          const assetsStr = formatShortVnd(card.total_assets)
+          return (
+            <div
+              key={`cs-${idx}`}
+              className="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 bg-white"
+              style={{ borderColor: card.sales_suppressed ? '#f3c6c6' : T.cardBorder }}
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => onSelectCustomer?.(card.cif)}
+                  title="Bấm xem hồ sơ 360"
+                  className="text-[13px] font-extrabold hover:underline cursor-pointer"
+                  style={{ color: T.textHeading }}
+                >
+                  {card.full_name}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectCustomer?.(card.cif)}
+                  className="px-1.5 py-0.5 rounded-md text-[10.5px] font-mono font-bold border cursor-pointer hover:opacity-85"
+                  style={{ backgroundColor: T.primaryLight, borderColor: '#b8cce8', color: T.primaryDark }}
+                >
+                  {card.cif}
+                </button>
+                <span className="text-[11px]" style={{ color: T.textMuted }}>
+                  {[
+                    card.segment,
+                    card.branch_id,
+                    card.rm_name
+                      ? card.rm_name.startsWith('RM ')
+                        ? card.rm_name
+                        : `RM ${card.rm_name}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {assetsStr && (
+                  <span
+                    className="text-[11px] font-bold px-2 py-0.5 rounded-md"
+                    style={{ backgroundColor: T.warmBg, color: T.textHeading }}
+                  >
+                    {assetsStr}
+                  </span>
+                )}
+                {card.sales_suppressed ? (
+                  <span
+                    className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-full"
+                    style={{ backgroundColor: T.errorBg, color: T.errorDark }}
+                  >
+                    <AlertTriangle className="w-3 h-3" /> Đang chặn bán
+                  </span>
+                ) : (
+                  <span
+                    className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-full"
+                    style={{ backgroundColor: T.successBg, color: T.successDark }}
+                  >
+                    <CheckCircle2 className="w-3 h-3" /> Sẵn sàng tư vấn
+                  </span>
+                )}
+                {!card.sales_suppressed && card.next_best_offer && (
+                  <span
+                    className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md border"
+                    style={{ backgroundColor: T.primaryLight, borderColor: '#c7daf7', color: T.primaryDark }}
+                  >
+                    Gợi ý: {card.next_best_offer}
+                  </span>
+                )}
+              </div>
+            </div>
+          )
+        }
+
+        if (card.type === 'incident_stepper') {
+          return (
+            <div
+              key={`inc-${idx}`}
+              className="rounded-xl border px-3.5 py-3 space-y-2.5"
+              style={{ backgroundColor: '#fff9f5', borderColor: '#f5cfa8' }}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0" style={{ color: T.error }} />
+                  <span className="text-[12px] font-bold" style={{ color: T.textHeading }}>
+                    {card.summary}
+                  </span>
+                </div>
+                <span
+                  className="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-md bg-white border shrink-0"
+                  style={{ borderColor: '#f5cfa8', color: T.errorDark }}
+                >
+                  {card.incident_id}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                {(card.steps || []).map((st, si) => {
+                  const isActive = st.state === 'active'
+                  return (
+                    <div
+                      key={si}
+                      className="rounded-lg px-2.5 py-1.5 border flex items-center gap-1.5 text-[11px] font-semibold"
+                      style={{
+                        backgroundColor: isActive ? '#ffffff' : 'rgba(255,255,255,0.55)',
+                        borderColor: isActive ? T.warning : '#ecd8c4',
+                        color: isActive ? T.textHeading : T.textMuted,
+                      }}
+                    >
+                      <span
+                        className="w-4 h-4 rounded-full text-[10px] font-extrabold flex items-center justify-center shrink-0"
+                        style={{
+                          backgroundColor: isActive ? T.warning : '#e7e0d8',
+                          color: isActive ? '#ffffff' : T.textSecondary,
+                        }}
+                      >
+                        {si + 1}
+                      </span>
+                      <span className="truncate">{st.label}</span>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )
+        }
+
+        return null
+      })}
+    </div>
+  )
+}
+
 /**
  * Rich Markdown renderer supporting headings, bullets, blockquotes, clickable customer tables, and inline clickable citations.
  */
@@ -167,22 +361,54 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
       const hasCustomerRows = bodyRows.some((row) =>
         row.some((cell) => /\b2\d{5}\b/.test(cell))
       )
+
+      const colTypes = header.map((h) => {
+        const hl = h.toLowerCase()
+        if (hl === 'stt' || hl === '#') return 'stt'
+        if (hl.includes('cif')) return 'cif'
+        if (hl.includes('họ') || hl.includes('tên')) return 'name'
+        if (hl.includes('tài sản') || hl.includes('số dư') || hl.includes('tiền') || hl.includes('aum')) return 'money'
+        if (hl.includes('phân khúc') || hl.includes('chi nhánh') || hl.includes('rm')) return 'nowrap'
+        if (hl.includes('nbo') || hl.includes('gợi ý') || hl.includes('khuyến nghị') || hl.includes('trạng thái') || hl.includes('lưu ý')) return 'status'
+        return 'other'
+      })
+
+      const isSuppressedText = (txt) =>
+        /(tạm dừng chào bán|chặn bán|sự cố mở|điều 11)/i.test(String(txt || ''))
+
+      const suppressedRowCount = bodyRows.filter((row) => row.some(isSuppressedText)).length
+
       blocks.push(
         <div key={`tbl-${idx}`} className="my-2 rounded-xl border overflow-hidden" style={{ borderColor: T.cardBorder }}>
           {hasCustomerRows && onSelectCustomer && (
             <div
-              className="px-3 py-1.5 text-[10.5px] font-semibold flex items-center justify-between gap-2"
+              className="px-3 py-1.5 text-[10.5px] font-semibold flex items-center justify-between gap-2 flex-wrap"
               style={{ backgroundColor: T.primaryLight, color: T.primaryDark, borderBottom: `1px solid ${T.divider}` }}
             >
-              <span>Bấm vào bất kỳ dòng khách hàng nào để mở nhanh hồ sơ bên phải</span>
+              <span>Bấm vào dòng khách hàng để mở nhanh hồ sơ bên phải</span>
+              {suppressedRowCount > 0 && (
+                <span className="font-bold" style={{ color: T.errorDark }}>
+                  Lưu ý: {suppressedRowCount} KH đang tạm dừng chào bán
+                </span>
+              )}
             </div>
           )}
           <div className="overflow-x-auto">
-            <table className="w-full text-[11.5px]">
+            <table className="w-full text-[11.5px] border-collapse">
               <thead>
                 <tr style={{ backgroundColor: T.deepWarmBg, borderBottom: `1px solid ${T.cardBorder}` }}>
                   {header.map((h, hi) => (
-                    <th key={hi} className="px-2.5 py-2 text-left font-bold whitespace-nowrap" style={{ color: T.textHeading }}>
+                    <th
+                      key={hi}
+                      className={`px-2.5 py-2 font-bold whitespace-nowrap ${
+                        colTypes[hi] === 'money'
+                          ? 'text-right'
+                          : colTypes[hi] === 'stt'
+                          ? 'text-center'
+                          : 'text-left'
+                      }`}
+                      style={{ color: T.textHeading }}
+                    >
                       {h}
                     </th>
                   ))}
@@ -193,6 +419,7 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
                   const cifCell = row.find((cell) => /\b(2\d{5})\b/.test(cell))
                   const rowCif = cifCell ? cifCell.match(/\b(2\d{5})\b/)?.[1] : null
                   const isSelected = Boolean(rowCif && selectedCif && String(selectedCif) === String(rowCif))
+                  const isRowSuppressed = row.some(isSuppressedText)
                   return (
                     <tr
                       key={ri}
@@ -211,20 +438,52 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
                           : 'bg-white'
                       }
                       style={{
-                        backgroundColor: isSelected ? T.primaryLight : T.cardBg,
+                        backgroundColor: isSelected
+                          ? T.primaryLight
+                          : isRowSuppressed
+                          ? '#fff6f6'
+                          : T.cardBg,
+                        boxShadow: isRowSuppressed ? 'inset 2.5px 0 0 #d9383a' : undefined,
                         borderBottom: ri < bodyRows.length - 1 ? `1px solid ${T.divider}` : 'none',
                       }}
                     >
-                      {row.map((cell, ci) => (
-                        <td key={ci} className="px-2.5 py-2 align-top" style={{ color: T.textBody }}>
-                          <InlineFormatted
-                            text={cell}
-                            citations={citations}
-                            onOpenCitation={onOpenCitation}
-                            onSelectCustomer={onSelectCustomer}
-                          />
-                        </td>
-                      ))}
+                      {row.map((cell, ci) => {
+                        const cType = colTypes[ci] || 'other'
+                        const isAlertCell = isSuppressedText(cell)
+                        return (
+                          <td
+                            key={ci}
+                            className={`px-2.5 py-2 align-middle ${
+                              cType === 'money'
+                                ? 'text-right font-bold tabular-nums whitespace-nowrap'
+                                : cType === 'stt'
+                                ? 'text-center whitespace-nowrap'
+                                : cType === 'name'
+                                ? 'font-semibold whitespace-nowrap'
+                                : cType === 'nowrap' || cType === 'cif'
+                                ? 'whitespace-nowrap'
+                                : ''
+                            }`}
+                            style={{
+                              color: isAlertCell
+                                ? T.errorDark
+                                : cType === 'money' || cType === 'name'
+                                ? T.textHeading
+                                : cType === 'stt'
+                                ? T.textMuted
+                                : T.textBody,
+                              fontWeight: isAlertCell ? 700 : undefined,
+                            }}
+                          >
+                            <InlineFormatted
+                              text={cell}
+                              citations={citations}
+                              onOpenCitation={onOpenCitation}
+                              onSelectCustomer={onSelectCustomer}
+                            />
+                          </td>
+                        )
+                      })}
                     </tr>
                   )
                 })}
@@ -237,48 +496,96 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
     }
 
     const trimmed = line.trim()
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/)
     if (!trimmed) {
       blocks.push(<div key={`sp-${idx}`} className="h-1" />)
     } else if (/^-{3,}$/.test(trimmed)) {
       blocks.push(<hr key={`hr-${idx}`} className="my-2 border-0 border-t" style={{ borderColor: T.divider }} />)
-    } else if (trimmed.startsWith('### ')) {
-      blocks.push(
-        <div
-          key={`h3-${idx}`}
-          className="text-[13.5px] font-extrabold pt-1 pb-0.5 flex items-center gap-2"
-          style={{ color: T.textHeading, borderBottom: `1px solid ${T.divider}` }}
-        >
-          <span className="w-1 h-4 rounded-xs shrink-0" style={{ backgroundColor: T.primary }} />
-          <span>
+    } else if (headingMatch) {
+      const level = headingMatch[1].length
+      const headingText = headingMatch[2]
+      if (level <= 3) {
+        blocks.push(
+          <div
+            key={`h-${idx}`}
+            className="text-[13.5px] font-extrabold pt-2 pb-1 flex items-center gap-2"
+            style={{ color: T.textHeading, borderBottom: `1px solid ${T.divider}` }}
+          >
+            <span className="w-1 h-4 rounded-xs shrink-0" style={{ backgroundColor: T.primary }} />
+            <span className="min-w-0 break-words">
+              <InlineFormatted
+                text={headingText}
+                citations={citations}
+                onOpenCitation={onOpenCitation}
+                onSelectCustomer={onSelectCustomer}
+              />
+            </span>
+          </div>
+        )
+      } else {
+        blocks.push(
+          <div
+            key={`h-${idx}`}
+            className="text-[12.5px] font-bold pt-2 pb-0.5 break-words"
+            style={{ color: T.textHeading }}
+          >
             <InlineFormatted
-              text={trimmed.slice(4)}
+              text={headingText}
               citations={citations}
               onOpenCitation={onOpenCitation}
               onSelectCustomer={onSelectCustomer}
             />
-          </span>
-        </div>
-      )
-    } else if (trimmed.startsWith('> ')) {
-      blocks.push(
-        <div
-          key={`bq-${idx}`}
-          className="text-[12px] rounded-xl px-3 py-2 my-1 border"
-          style={{ backgroundColor: T.warningBg, borderColor: '#b8cce8', color: T.textHeading }}
-        >
-          <InlineFormatted
-            text={trimmed.slice(2)}
-            citations={citations}
-            onOpenCitation={onOpenCitation}
-            onSelectCustomer={onSelectCustomer}
-          />
-        </div>
-      )
+          </div>
+        )
+      }
+    } else if (trimmed === '>' || trimmed.startsWith('> ')) {
+      // Group consecutive blockquote lines (including empty '>' separators) into one clean script card
+      const quoteParas = []
+      while (idx < lines.length) {
+        const qt = lines[idx].trim()
+        if (qt === '>') {
+          idx += 1
+          continue
+        }
+        if (qt.startsWith('> ')) {
+          quoteParas.push(qt.slice(2).trim())
+          idx += 1
+        } else {
+          break
+        }
+      }
+      if (quoteParas.length > 0) {
+        blocks.push(
+          <div
+            key={`bq-${idx}`}
+            className="text-[12.5px] leading-relaxed rounded-xl px-3.5 py-2.5 my-1.5 border space-y-1.5 break-words"
+            style={{
+              backgroundColor: T.deepWarmBg,
+              borderColor: T.cardBorder,
+              borderLeftWidth: 3,
+              borderLeftColor: T.primary,
+              color: T.textHeading,
+            }}
+          >
+            {quoteParas.map((qp, qi) => (
+              <p key={qi} className="break-words">
+                <InlineFormatted
+                  text={qp}
+                  citations={citations}
+                  onOpenCitation={onOpenCitation}
+                  onSelectCustomer={onSelectCustomer}
+                />
+              </p>
+            ))}
+          </div>
+        )
+      }
+      continue
     } else if (trimmed.startsWith('- ') || trimmed.startsWith('• ') || trimmed.startsWith('* ')) {
       blocks.push(
         <div key={`li-${idx}`} className="flex items-start gap-2 text-[12.5px] leading-relaxed">
           <span className="w-1.5 h-1.5 rounded-full mt-2 shrink-0" style={{ backgroundColor: T.primary }} />
-          <div className="flex-1">
+          <div className="flex-1 min-w-0 break-words">
             <InlineFormatted
               text={trimmed.slice(2)}
               citations={citations}
@@ -290,7 +597,7 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
       )
     } else {
       blocks.push(
-        <p key={`p-${idx}`} className="text-[12.5px] leading-relaxed" style={{ color: T.textBody }}>
+        <p key={`p-${idx}`} className="text-[12.5px] leading-relaxed break-words" style={{ color: T.textBody }}>
           <InlineFormatted
             text={trimmed}
             citations={citations}
@@ -303,7 +610,7 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
     idx += 1
   }
 
-  return <div className="space-y-1.5">{blocks}</div>
+  return <div className="space-y-1.5 min-w-0 max-w-full">{blocks}</div>
 }
 
 /**
@@ -518,7 +825,9 @@ export default function AiAgentWorkspace({
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [selectedTraceIdx, setSelectedTraceIdx] = useState(null)
+  const [showTrace, setShowTrace] = useState(false)
   const [expandedSteps, setExpandedSteps] = useState({})
+  const [expandedSources, setExpandedSources] = useState({})
   const [feedbackMap, setFeedbackMap] = useState({})
   const [mobilePane, setMobilePane] = useState('chat') // 'chat' | 'trace' on < lg
 
@@ -620,15 +929,25 @@ export default function AiAgentWorkspace({
     }
   }
 
-  // Handle 1-click "Hỏi AI" handoff from Customer List or Customer 360
+  // Handle 1-click "Hỏi AI" handoff from Customer List / Customer 360, or "Chat ngay" from Agent Builder
   useEffect(() => {
     if (!launchPayload || launchPayload.id === lastLaunchIdRef.current) return
     lastLaunchIdRef.current = launchPayload.id
-    setSelectedAgentId('general_rm')
+    const targetAgentId = launchPayload.agentId || 'general_rm'
+    setSelectedAgentId(targetAgentId)
     setMessages([])
     setSelectedTraceIdx(null)
     const freshSid = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
     setSessionId(freshSid)
+    if (launchPayload.onlySelect) {
+      setActiveCif(null)
+      api
+        .getAgentCatalog(username)
+        .then((res) => setCatalog(res))
+        .catch(() => {})
+      onClearLaunch?.()
+      return
+    }
     setActiveCif(launchPayload.cif ? String(launchPayload.cif) : null)
     const prompt =
       launchPayload.prompt ||
@@ -753,6 +1072,20 @@ export default function AiAgentWorkspace({
               Công cụ ({enabledTools ? enabledTools.length : currentAgent?.tools?.length || 0}/
               {currentAgent?.tools?.length || 0})
               {showTools ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowTrace((v) => !v)}
+              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-bold border transition cursor-pointer whitespace-nowrap"
+              style={{
+                borderColor: showTrace ? T.primary : T.cardBorder,
+                backgroundColor: showTrace ? T.primaryLight : '#ffffff',
+                color: showTrace ? T.primaryDark : T.textSecondary,
+              }}
+              title="Bật / tắt ngăn Vết truy xuất SQL & Công cụ"
+            >
+              <Database className="w-3.5 h-3.5" />
+              {showTrace ? 'Ẩn Trace' : 'Xem Trace'}
             </button>
             <button
               type="button"
@@ -883,7 +1216,9 @@ export default function AiAgentWorkspace({
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3.5 min-h-0">
         {/* LEFT/CENTER: CONVERSATION WORKSPACE */}
         <div
-          className={`${mobilePane === 'chat' ? 'flex' : 'hidden'} lg:flex lg:col-span-8 bg-white rounded-2xl border flex-col overflow-hidden min-h-0`}
+          className={`${mobilePane === 'chat' ? 'flex' : 'hidden'} lg:flex ${
+            showTrace ? 'lg:col-span-8' : 'lg:col-span-12'
+          } bg-white rounded-2xl border flex-col overflow-hidden min-h-0`}
           style={{ borderColor: T.cardBorder }}
         >
           {/* Messages Scroll Area */}
@@ -962,7 +1297,7 @@ export default function AiAgentWorkspace({
                   ) : (
                     <div
                       onClick={() => m.trace && setSelectedTraceIdx(idx)}
-                      className="w-full rounded-2xl border p-4 space-y-2.5 transition cursor-pointer"
+                      className="w-full min-w-0 max-w-full overflow-hidden rounded-2xl border p-4 space-y-2.5 transition cursor-pointer"
                       style={{
                         backgroundColor: selectedTraceIdx === idx ? T.cardBg : T.warmBg,
                         borderColor: selectedTraceIdx === idx ? T.primary : T.cardBorder,
@@ -1019,7 +1354,15 @@ export default function AiAgentWorkspace({
                         </div>
                       )}
 
-                      {/* Answer Markdown + Inline Citations + Clickable Customers */}
+                      {/* Structured Rich UI Cards (Customer Summary + Incident Stepper) */}
+                      {m.ui_cards?.length > 0 && (
+                        <RichUiCards
+                          cards={m.ui_cards}
+                          onSelectCustomer={(cif) => setDrawerCif(String(cif))}
+                        />
+                      )}
+
+                      {/* Answer Markdown + Perplexity Citations + Clickable Customers */}
                       <AgentMarkdown
                         text={m.answer}
                         citations={m.citations || []}
@@ -1041,40 +1384,95 @@ export default function AiAgentWorkspace({
                         </div>
                       )}
 
-                      {/* Citation Source Pills */}
-                      {m.citations?.length > 0 && (
+                      {/* Collapsible Sources (Perplexity-style) + 1-click Follow-up Chips */}
+                      {(m.citations?.length > 0 || m.followups?.length > 0) && (
                         <div
-                          className="pt-2.5 flex flex-wrap items-center gap-1.5"
+                          className="pt-2 space-y-2"
                           style={{ borderTop: `1px solid ${T.divider}` }}
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <span className="text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 mr-1" style={{ color: T.textMuted }}>
-                            <BookOpen className="w-3 h-3" /> Tài liệu nguồn:
-                          </span>
-                          {m.citations.map((c, ci) => (
-                            <button
-                              key={ci}
-                              type="button"
-                              onClick={() => onOpenCitation?.(c)}
-                              className="inline-flex items-center gap-1.5 max-w-full min-w-0 text-[11px] font-semibold px-2.5 py-1 rounded-lg border bg-white hover:bg-[#e8effa] transition cursor-pointer"
-                              style={{ borderColor: T.cardBorder, color: T.primaryDark }}
-                            >
-                              <FileText className="w-3 h-3 shrink-0" />
-                              <span className="truncate min-w-0">{c.title}</span>
-                              <span className="opacity-70 shrink-0 whitespace-nowrap">· Tr.{c.page}</span>
-                            </button>
-                          ))}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {m.citations?.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedSources((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg border bg-white hover:bg-[#f0f5fc] transition cursor-pointer"
+                                style={{ borderColor: T.cardBorder, color: T.primaryDark }}
+                              >
+                                <BookOpen className="w-3 h-3" />
+                                <span>{m.citations.length} nguồn quy định</span>
+                                {expandedSources[m.id] ? (
+                                  <ChevronDown className="w-3 h-3" />
+                                ) : (
+                                  <ChevronRight className="w-3 h-3" />
+                                )}
+                              </button>
+                            )}
+
+                            {(m.followups || []).map((fq, fi) => (
+                              <button
+                                key={fi}
+                                type="button"
+                                disabled={loading}
+                                onClick={() => sendMessage(fq)}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border transition hover:bg-[#e8effa] cursor-pointer disabled:opacity-50"
+                                style={{
+                                  backgroundColor: T.cardBg,
+                                  borderColor: '#c7daf7',
+                                  color: T.primary,
+                                }}
+                              >
+                                <Sparkles className="w-3 h-3 shrink-0" />
+                                <span>{fq}</span>
+                              </button>
+                            ))}
+                          </div>
+
+                          {expandedSources[m.id] && m.citations?.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {m.citations.map((c, ci) => (
+                                <button
+                                  key={ci}
+                                  type="button"
+                                  onClick={() => onOpenCitation?.(c)}
+                                  className="inline-flex items-center gap-1.5 max-w-full min-w-0 text-[11px] font-semibold px-2.5 py-1 rounded-lg border bg-white hover:bg-[#e8effa] transition cursor-pointer"
+                                  style={{ borderColor: T.cardBorder, color: T.primaryDark }}
+                                >
+                                  <span
+                                    className="w-4 h-4 rounded-full text-[9.5px] font-bold flex items-center justify-center shrink-0"
+                                    style={{ backgroundColor: T.primaryLight, color: T.primary }}
+                                  >
+                                    {ci + 1}
+                                  </span>
+                                  <span className="truncate min-w-0">{c.title}</span>
+                                  <span className="opacity-70 shrink-0 whitespace-nowrap">· Tr.{c.page}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
 
-                      {/* Feedback Row */}
+                      {/* Data Freshness & Feedback Row (Mục 9.3) */}
                       <div
-                        className="pt-1.5 flex items-center justify-end gap-1.5 text-[11px]"
+                        className="pt-1.5 flex items-center justify-between gap-2 flex-wrap text-[11px]"
                         style={{ color: T.textMuted }}
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span>Hữu ích?</span>
-                        <button
+                        <div className="text-[10.5px] truncate" style={{ color: T.textLight }}>
+                          {m.data_freshness ? (
+                            <span>
+                              Nguồn: {m.data_freshness.source} · Cập nhật {m.data_freshness.updated_at}
+                            </span>
+                          ) : (
+                            <span>Nguồn: Customer 360 Gold Layer</span>
+                          )}
+                        </div>
+                        <div className="inline-flex items-center gap-1.5 shrink-0">
+                          <span>Hữu ích?</span>
+                          <button
                             type="button"
                             onClick={() => handleFeedback(m, 1)}
                             className="p-1 rounded-md border transition cursor-pointer"
@@ -1098,8 +1496,9 @@ export default function AiAgentWorkspace({
                             }}
                             title="Cần cải thiện"
                           >
-                          <ThumbsDown className="w-3 h-3" />
-                        </button>
+                            <ThumbsDown className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -1165,9 +1564,11 @@ export default function AiAgentWorkspace({
           </form>
         </div>
 
-        {/* RIGHT: EXECUTION TRACE INSPECTOR ("VẾT TRUY XUẤT") */}
+        {/* RIGHT: EXECUTION TRACE INSPECTOR ("VẾT TRUY XUẤT" — hidden by default on desktop for spacious chat) */}
         <div
-          className={`${mobilePane === 'trace' ? 'flex' : 'hidden'} lg:flex lg:col-span-4 bg-white rounded-2xl border flex-col overflow-hidden min-h-0`}
+          className={`${mobilePane === 'trace' ? 'flex' : 'hidden'} ${
+            showTrace ? 'lg:flex lg:col-span-4' : 'lg:hidden'
+          } bg-white rounded-2xl border flex-col overflow-hidden min-h-0`}
           style={{ borderColor: T.cardBorder }}
         >
           {/* Trace Header */}
@@ -1193,8 +1594,8 @@ export default function AiAgentWorkspace({
             </div>
             <div className="text-xs font-bold mt-1" style={{ color: T.textHeading }}>
               {activeTrace
-                ? `${activeTrace.username} · ${activeTrace.role_name}`
-                : `${currentUser?.username || username} · ${currentUser?.role_name || 'HO_ADMIN'}`}
+                ? `${activeTrace.username} · ${ROLE_LABELS[activeTrace.role_name] || activeTrace.role_name}`
+                : `${currentUser?.username || username} · ${ROLE_LABELS[currentUser?.role_name] || 'Quản trị Hội sở'}`}
             </div>
           </div>
 

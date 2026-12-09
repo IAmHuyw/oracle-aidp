@@ -7,7 +7,6 @@ Authentication & JWT Session Service for VietABank Customer 360.
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import os
 import time
@@ -16,92 +15,46 @@ from typing import Any, Dict, List, Optional, Set
 
 import jwt
 
+from services.rbac import get_role_permissions
+from services.user_admin_service import USER_PROFILES, UserAdminService, hash_password
+
 JWT_SECRET = os.getenv("VAB_AUTH_SECRET", "vietabank-c360-aidp-2026-jwt-secret-key")
 JWT_ALGORITHM = "HS256"
 JWT_ISSUER = "vietabank-c360-aidp"
 JWT_AUDIENCE = "vietabank-c360-web"
 TOKEN_TTL_SECONDS = 60 * 60 * 24  # 24 hours
-DEFAULT_PASSWORD = os.getenv("VAB_DEMO_PASSWORD", "VietABank@2026")
-
-USER_PROFILES: Dict[str, Dict[str, str]] = {
-    "admin_vietabank": {
-        "display_name": "Nguyễn Quốc Anh",
-        "title": "Quản trị Hội sở",
-        "department": "Khối Khách hàng Cá nhân · Hội sở",
-    },
-    "rm_hn01": {
-        "display_name": "Nguyễn Thu Hà",
-        "title": "Chuyên viên QHKH",
-        "department": "Sở Giao dịch Hà Nội (HN01)",
-    },
-    "rm_hcm01": {
-        "display_name": "Võ Hoàng Yến",
-        "title": "Chuyên viên QHKH",
-        "department": "Sở Giao dịch TP.HCM (HCM01)",
-    },
-    "analyst_c360": {
-        "display_name": "Trần Minh Đức",
-        "title": "Chuyên viên Phân tích",
-        "department": "Trung tâm Dữ liệu & AI · Hội sở",
-    },
-    "telesales_dn01": {
-        "display_name": "Lê Thị Mai",
-        "title": "Telesales Chi nhánh",
-        "department": "Chi nhánh Đà Nẵng (DN01)",
-    },
-}
-
-
-def _hash_password(password: str, salt: str) -> str:
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
-    return dk.hex()
 
 
 class AuthService:
-    def __init__(self, data_svc: Any) -> None:
+    def __init__(self, data_svc: Any, user_admin_svc: Optional[UserAdminService] = None) -> None:
         self.data_svc = data_svc
+        self.user_admin = user_admin_svc or UserAdminService(data_svc)
         self._revoked_jtis: Set[str] = set()
-        self._password_hashes: Dict[str, str] = {}
-        self._init_credentials()
 
-    def _init_credentials(self) -> None:
-        for grant in self.data_svc.get_grants():
-            uname = grant["username"]
-            self._password_hashes[uname] = _hash_password(DEFAULT_PASSWORD, uname)
-
-    def _enrich_user(self, grant: Dict[str, Any]) -> Dict[str, Any]:
-        uname = grant["username"]
+    def _enrich_user(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        uname = record["username"]
         meta = USER_PROFILES.get(
             uname,
             {
                 "display_name": uname,
-                "title": grant.get("role_name", "Người dùng"),
-                "department": f"Chi nhánh {grant.get('branch_id', 'ALL')}",
+                "title": record.get("role_name", "Người dùng"),
+                "department": f"Chi nhánh {record.get('branch_id', 'ALL')}",
             },
         )
         return {
-            **grant,
-            "display_name": meta["display_name"],
-            "title": meta["title"],
-            "department": meta["department"],
+            "username": uname,
+            "role_name": record["role_name"],
+            "branch_id": record["branch_id"],
+            "can_view_pii": int(record.get("can_view_pii") or 0),
+            "display_name": record.get("display_name") or meta["display_name"],
+            "title": record.get("title") or meta["title"],
+            "department": record.get("department") or meta["department"],
+            "permissions": get_role_permissions(record["role_name"]),
         }
 
     def list_public_accounts(self) -> List[Dict[str, Any]]:
-        """Non-sensitive account directory for demo role-testing helper."""
-        out = []
-        for g in self.data_svc.get_grants():
-            u = self._enrich_user(g)
-            out.append(
-                {
-                    "username": u["username"],
-                    "display_name": u["display_name"],
-                    "title": u["title"],
-                    "role_name": u["role_name"],
-                    "branch_id": u["branch_id"],
-                    "can_view_pii": u["can_view_pii"],
-                }
-            )
-        return out
+        """Non-sensitive active account directory for demo role-testing helper."""
+        return self.user_admin.list_public_active_accounts()
 
     def _sign_jwt(self, payload: Dict[str, Any]) -> str:
         return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
@@ -132,26 +85,28 @@ class AuthService:
         if not uname:
             return None
         try:
-            grant = self.data_svc.get_grant(uname)
-            return self._enrich_user(grant)
+            rec = self.user_admin.get_auth_record(uname)
+            if not rec or not rec.get("is_active"):
+                return None
+            return self._enrich_user(rec)
         except Exception:
             return None
 
     def authenticate(self, username: str, password: str) -> Optional[Dict[str, Any]]:
-        uname = str(username or "").strip()
-        if uname not in self._password_hashes:
-            self._init_credentials()
-        expected_hash = self._password_hashes.get(uname)
-        if not expected_hash:
+        uname = str(username or "").strip().lower()
+        rec = self.user_admin.get_auth_record(uname)
+        if not rec or not rec.get("password_hash"):
             self.data_svc.log_audit(uname or "anonymous", "USER_LOGIN_FAILED", None, "Tài khoản không tồn tại")
             return None
-        given_hash = _hash_password(str(password or ""), uname)
-        if not hmac.compare_digest(given_hash, expected_hash):
+        if not rec.get("is_active"):
+            self.data_svc.log_audit(uname, "USER_LOGIN_BLOCKED", None, "Tài khoản đang bị khóa bởi quản trị viên")
+            return None
+        given_hash = hash_password(str(password or ""), uname)
+        if not hmac.compare_digest(given_hash, str(rec["password_hash"])):
             self.data_svc.log_audit(uname, "USER_LOGIN_FAILED", None, "Sai mật khẩu đăng nhập")
             return None
 
-        grant = self.data_svc.get_grant(uname)
-        user = self._enrich_user(grant)
+        user = self._enrich_user(rec)
         now = int(time.time())
         token = self._sign_jwt(
             {

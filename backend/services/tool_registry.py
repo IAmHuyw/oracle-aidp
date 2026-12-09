@@ -481,7 +481,24 @@ class ToolPolicyGate:
             top_k = max(1, min(6, int(args.get("top_k") or 4)))
             if not query:
                 return self._param_error(tool_name, label, "Thiếu tham số query")
-            hits = self.rag_svc.retrieve(query, top_k=top_k)
+            hits = self.rag_svc.retrieve(query, top_k=max(top_k, 6))
+            # Narrow retrieval by Agent's kb_scope (Privilege Narrowing — never expands)
+            kb_scope = str(agent.get("kb_scope") or "ALL").upper()
+            scope_article_map = {
+                "CARD_CREDIT": {3, 4, 5},
+                "DEPOSIT_LOAN": {6, 7},
+                "CSKH_COMPLIANCE": {8, 9, 10, 11, 12, 13, 14},
+            }
+            if kb_scope in scope_article_map:
+                allowed_arts = scope_article_map[kb_scope]
+                filtered_hits = []
+                for h in hits:
+                    m_num = re.match(r"^Điều\s+(\d+)", str(h.get("title") or ""))
+                    if m_num and int(m_num.group(1)) in allowed_arts:
+                        filtered_hits.append(h)
+                hits = filtered_hits[:top_k]
+            else:
+                hits = hits[:top_k]
             citations = build_citation_payload(hits)
             dur = max(1, int((time.perf_counter() - t0) * 1000))
             rag_result = {

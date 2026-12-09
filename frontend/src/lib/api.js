@@ -1,37 +1,35 @@
 const BASE = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api').replace(/\/+$/, '')
-const TOKEN_KEY = 'vab_auth_token'
+
+// Clean up any legacy localStorage token left from pre-HttpOnly Cookie versions
+if (typeof window !== 'undefined') {
+  try {
+    window.localStorage.removeItem('vab_auth_token')
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 export function getAuthToken() {
-  if (typeof window === 'undefined') return ''
-  return window.localStorage.getItem(TOKEN_KEY) || ''
+  return ''
 }
 
-export function setAuthToken(token) {
-  if (typeof window === 'undefined') return
-  if (token) window.localStorage.setItem(TOKEN_KEY, token)
-  else window.localStorage.removeItem(TOKEN_KEY)
-}
+export function setAuthToken() {}
 
-export function clearAuthToken() {
-  if (typeof window === 'undefined') return
-  window.localStorage.removeItem(TOKEN_KEY)
-}
+export function clearAuthToken() {}
 
 async function req(url, options = {}) {
-  const token = getAuthToken()
   const headers = {
     'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.headers || {}),
   }
   const res = await fetch(`${BASE}${url}`, {
     ...options,
+    credentials: 'include', // Send HttpOnly Cookie automatically (ISS-06)
     headers,
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
-    if (res.status === 401 && !url.startsWith('/auth/login')) {
-      clearAuthToken()
+    if (res.status === 401 && !url.startsWith('/auth/login') && !url.startsWith('/auth/me')) {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('vab:unauthorized'))
       }
@@ -44,9 +42,8 @@ async function req(url, options = {}) {
 }
 
 function withTokenQs(qs) {
-  const token = getAuthToken()
-  if (!token) return qs
-  return qs ? `${qs}&token=${encodeURIComponent(token)}` : `token=${encodeURIComponent(token)}`
+  // HttpOnly Cookie is sent automatically by the browser on export downloads (no ?token= leak in URL)
+  return qs
 }
 
 export const api = {
@@ -68,12 +65,12 @@ export const api = {
     }),
   reloadAidp: () => req('/system/reload-aidp', { method: 'POST' }),
   getUsers: () => req('/users'),
-  getDashboard: (username, period = '06/2026') =>
-    req(`/dashboard?username=${encodeURIComponent(username)}&period=${encodeURIComponent(period)}`),
-  getDashboardExportUrl: (username, period = '06/2026') =>
-    `${BASE}/dashboard/export?${withTokenQs(`username=${encodeURIComponent(username)}&period=${encodeURIComponent(period)}`)}`,
-  exportDashboardUrl: (username, period = '06/2026') =>
-    `${BASE}/dashboard/export?${withTokenQs(`username=${encodeURIComponent(username)}&period=${encodeURIComponent(period)}`)}`,
+  getDashboard: (username, period = '12/2026', branchId = 'ALL') =>
+    req(`/dashboard?username=${encodeURIComponent(username)}&period=${encodeURIComponent(period)}&branch_id=${encodeURIComponent(branchId || 'ALL')}`),
+  getDashboardExportUrl: (username, period = '12/2026', branchId = 'ALL') =>
+    `${BASE}/dashboard/export?${withTokenQs(`username=${encodeURIComponent(username)}&period=${encodeURIComponent(period)}&branch_id=${encodeURIComponent(branchId || 'ALL')}`)}`,
+  exportDashboardUrl: (username, period = '12/2026', branchId = 'ALL') =>
+    `${BASE}/dashboard/export?${withTokenQs(`username=${encodeURIComponent(username)}&period=${encodeURIComponent(period)}&branch_id=${encodeURIComponent(branchId || 'ALL')}`)}`,
 
   listCustomers: (params) => {
     const qs = new URLSearchParams(params).toString()
@@ -119,6 +116,31 @@ export const api = {
 
   getAgentCatalog: (username) =>
     req(`/agent/catalog?username=${encodeURIComponent(username)}`),
+  listAgents: (username) =>
+    req(`/agent/agents?username=${encodeURIComponent(username)}`),
+  createAgent: (payload) =>
+    req('/agent/agents', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateAgent: (agentId, payload) =>
+    req(`/agent/agents/${encodeURIComponent(agentId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  publishAgent: (agentId, status, username) =>
+    req(`/agent/agents/${encodeURIComponent(agentId)}/publish`, {
+      method: 'POST',
+      body: JSON.stringify({ status, username }),
+    }),
+  cloneAgent: (agentId, username) =>
+    req(`/agent/agents/${encodeURIComponent(agentId)}/clone?username=${encodeURIComponent(username)}`, {
+      method: 'POST',
+    }),
+  deleteAgent: (agentId, username) =>
+    req(`/agent/agents/${encodeURIComponent(agentId)}?username=${encodeURIComponent(username)}`, {
+      method: 'DELETE',
+    }),
   agentChat: (payload) =>
     req('/agent/chat', {
       method: 'POST',
@@ -128,6 +150,28 @@ export const api = {
     req('/agent/feedback', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  listUsers: () => req('/admin/users'),
+  createUser: (payload) =>
+    req('/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateUser: (targetUsername, payload) =>
+    req(`/admin/users/${encodeURIComponent(targetUsername)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  setUserStatus: (targetUsername, isActive) =>
+    req(`/admin/users/${encodeURIComponent(targetUsername)}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ is_active: isActive }),
+    }),
+  resetUserPassword: (targetUsername, newPassword) =>
+    req(`/admin/users/${encodeURIComponent(targetUsername)}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ new_password: newPassword }),
     }),
 
   analyzeSmartNote: (arg1, raw_content, username) => {
@@ -159,6 +203,24 @@ export const api = {
     const qs = new URLSearchParams(params).toString()
     return req(`/ai-performance?${qs}`)
   },
+  saveRecommendationFeedback: (payload) =>
+    req('/recommendations/feedback', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listRecommendationFeedback: (username, cif = '') =>
+    req(`/recommendations/feedback?username=${encodeURIComponent(username)}${cif ? `&cif=${encodeURIComponent(cif)}` : ''}`),
+  listAlerts: (username) => req(`/alerts?username=${encodeURIComponent(username)}`),
+  updateAlertStatus: (alertId, status, username) =>
+    req(`/alerts/${encodeURIComponent(alertId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, username }),
+    }),
+  simulateAlert: (payload) =>
+    req('/alerts/simulate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getAuditLogs: (username) => req(`/audit-logs?username=${encodeURIComponent(username)}`),
   getPolicies: () => req('/policies'),
@@ -167,6 +229,11 @@ export const api = {
     req('/leads', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  updateLeadStatus: (leadId, status, username) =>
+    req(`/leads/${encodeURIComponent(leadId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, username }),
     }),
   deleteLead: (leadId, username = 'admin_vietabank') =>
     req(`/leads/${encodeURIComponent(leadId)}?username=${encodeURIComponent(username)}`, {

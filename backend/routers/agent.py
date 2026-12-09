@@ -3,10 +3,23 @@
 from __future__ import annotations
 
 from typing import Any
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 
-from schemas.requests import AgentChatRequest, AgentFeedbackRequest
+from schemas.requests import (
+    AgentChatRequest,
+    AgentFeedbackRequest,
+    AgentPublishRequest,
+    AgentUpsertRequest,
+)
 from services.agent_service import VietABankAgentService
+
+
+def _raise_err(err: str) -> None:
+    if err.startswith("FORBIDDEN"):
+        raise HTTPException(status_code=403, detail=err)
+    if err.startswith("NOT_FOUND"):
+        raise HTTPException(status_code=404, detail=err)
+    raise HTTPException(status_code=400, detail=err)
 
 
 def create_agent_router(data_svc: Any, rag_svc: Any, ai_svc: Any) -> APIRouter:
@@ -16,6 +29,49 @@ def create_agent_router(data_svc: Any, rag_svc: Any, ai_svc: Any) -> APIRouter:
     @router.get("/catalog")
     def get_agent_catalog(username: str = Query("admin_vietabank")):
         return agent_svc.get_catalog(username)
+
+    @router.get("/agents")
+    def list_agents(username: str = Query("admin_vietabank")):
+        return {
+            "agents": agent_svc.registry.list_agents(username, include_drafts=True),
+            "meta": agent_svc.registry.get_builder_meta(),
+            "user_grant": data_svc.get_grant(username),
+        }
+
+    @router.post("/agents")
+    def create_agent(req: AgentUpsertRequest):
+        ag, err = agent_svc.registry.create_agent(req.model_dump(), req.username)
+        if err:
+            _raise_err(err)
+        return {"agent": ag}
+
+    @router.put("/agents/{agent_id}")
+    def update_agent(agent_id: str, req: AgentUpsertRequest):
+        ag, err = agent_svc.registry.update_agent(agent_id, req.model_dump(), req.username)
+        if err:
+            _raise_err(err)
+        return {"agent": ag}
+
+    @router.post("/agents/{agent_id}/publish")
+    def publish_agent(agent_id: str, req: AgentPublishRequest):
+        ag, err = agent_svc.registry.toggle_publish(agent_id, req.status, req.username)
+        if err:
+            _raise_err(err)
+        return {"agent": ag}
+
+    @router.post("/agents/{agent_id}/clone")
+    def clone_agent(agent_id: str, username: str = Query("admin_vietabank")):
+        ag, err = agent_svc.registry.clone_agent(agent_id, username)
+        if err:
+            _raise_err(err)
+        return {"agent": ag}
+
+    @router.delete("/agents/{agent_id}")
+    def delete_agent(agent_id: str, username: str = Query("admin_vietabank")):
+        ok, err = agent_svc.registry.delete_agent(agent_id, username)
+        if err:
+            _raise_err(err)
+        return {"deleted": ok, "agent_id": agent_id}
 
     @router.post("/chat")
     def agent_chat(req: AgentChatRequest):

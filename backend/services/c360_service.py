@@ -26,7 +26,9 @@ from services.c360_enrichment import (
     load_offer_conversion_priors,
     make_csv_bytes,
 )
+from services.alert_feedback_service import AlertFeedbackService
 from services.db import pg_connect
+from services.migrations import run_operational_migrations
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 load_dotenv(os.path.join(BACKEND_DIR, ".env"))
@@ -51,6 +53,7 @@ class DataService:
         self.last_sync_at: Optional[str] = None
         self._aidp_rec_cache: Optional[List[Dict[str, Any]]] = None
         self._aidp_kpi_cache: Optional[List[Dict[str, Any]]] = None
+        self._alert_feedback_svc = AlertFeedbackService(self)
         self._ensure_phase2_tables()
         self._try_load_delta_sharing()
 
@@ -58,88 +61,8 @@ class DataService:
         return pg_connect()
 
     def _ensure_phase2_tables(self) -> None:
-        """Create Phase 2 operational tables in PostgreSQL if not present (non-destructive)."""
-        with self._connect() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS smart_notes (
-                    note_id TEXT PRIMARY KEY,
-                    cif TEXT NOT NULL,
-                    full_name TEXT,
-                    branch_id TEXT,
-                    rm_name TEXT,
-                    interaction_date TEXT,
-                    interaction_time TEXT,
-                    interaction_type TEXT,
-                    channel TEXT,
-                    location TEXT,
-                    raw_content TEXT,
-                    ai_summary TEXT,
-                    customer_need TEXT,
-                    interested_products_json TEXT,
-                    expected_value DOUBLE PRECISION DEFAULT 0,
-                    actions_json TEXT,
-                    recommended_products_json TEXT,
-                    sentiment TEXT,
-                    trigger_suppression INTEGER DEFAULT 0,
-                    status TEXT DEFAULT 'COMPLETED',
-                    created_by TEXT,
-                    created_at TEXT
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS rm_work_queue_status (
-                    item_key TEXT PRIMARY KEY,
-                    cif TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    updated_by TEXT,
-                    updated_at TEXT
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS ai_telemetry (
-                    id SERIAL PRIMARY KEY,
-                    event_type TEXT NOT NULL,
-                    cif TEXT,
-                    username TEXT,
-                    latency_ms INTEGER DEFAULT 0,
-                    ai_mode TEXT,
-                    product_code TEXT,
-                    accepted INTEGER DEFAULT 0,
-                    feedback INTEGER DEFAULT 0,
-                    created_at TEXT
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS audit_log (
-                    id SERIAL PRIMARY KEY,
-                    username TEXT NOT NULL,
-                    role_name TEXT,
-                    action TEXT NOT NULL,
-                    target_cif TEXT,
-                    details TEXT,
-                    created_at TEXT NOT NULL
-                )
-                """
-            )
-            conn.execute("ALTER TABLE ai_telemetry ADD COLUMN IF NOT EXISTS feedback INTEGER DEFAULT 0")
-            try:
-                conn.execute(
-                    """
-                    CREATE UNIQUE INDEX IF NOT EXISTS uq_leads_open_cif_product
-                    ON leads (cif, product_code)
-                    WHERE status NOT IN ('CLOSED', 'CANCELLED', 'REJECTED', 'CONVERTED')
-                    """
-                )
-            except Exception:
-                pass
-            conn.commit()
+        """Delegate operational DDL & baseline seeding to services/migrations.py."""
+        run_operational_migrations()
 
     def log_audit(
         self,
@@ -216,6 +139,18 @@ class DataService:
             if grant["branch_id"] == "ALL":
                 rows = conn.execute(
                     "SELECT * FROM audit_log ORDER BY id DESC LIMIT %s", (limit,)
+                ).fetchall()
+            elif grant.get("role_name") == "BRANCH_MANAGER":
+                rows = conn.execute(
+                    """
+                    SELECT a.*
+                    FROM audit_log a
+                    JOIN data_grant g ON g.username = a.username
+                    WHERE g.branch_id = %s
+                    ORDER BY a.id DESC
+                    LIMIT %s
+                    """,
+                    (grant["branch_id"], limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
@@ -768,13 +703,23 @@ class DataService:
             **extras,
         }, None
 
-    def get_dashboard(self, username: str, period: str = "06/2026") -> Dict[str, Any]:
+    def get_dashboard(self, username: str, period: str = "12/2026", branch_id: str = "ALL") -> Dict[str, Any]:
         grant = self.get_grant(username)
         all_rows = self._compute_all_gold_rows()
-        rows = all_rows if grant["branch_id"] == "ALL" else [r for r in all_rows if r["branch_id"] == grant["branch_id"]]
+        if grant["branch_id"] != "ALL":
+            effective_branch = grant["branch_id"]
+        else:
+            effective_branch = str(branch_id or "ALL").strip().upper() or "ALL"
+        rows = all_rows if effective_branch == "ALL" else [r for r in all_rows if r["branch_id"] == effective_branch]
 
-        # Period multiplier for interactive Date Picker demo
-        period_scale = {"06/2026": 1.0, "05/2026": 0.96, "04/2026": 0.92, "Q2/2026": 1.0}.get(period, 1.0)
+        # Period multiplier aligned to 12/2026 (matches live PostgreSQL leads/notes/incidents)
+        period_scale = {
+            "12/2026": 1.0,
+            "11/2026": 0.96,
+            "10/2026": 0.92,
+            "Q4/2026": 1.0,
+            "06/2026": 1.0,
+        }.get(period, 1.0)
 
         total_customers = len(rows)
         total_assets_bn = round(sum(float(r["total_assets"] or 0) for r in rows) / 1e9 * period_scale, 2)
@@ -790,18 +735,27 @@ class DataService:
         recon_issues = sum(1 for r in rows if r["recon_status"] != "OK")
         visa_platinum_eligible = sum(1 for r in rows if r["next_best_offer_code"] == "VAB_VISA_PLATINUM")
 
+        # Dynamic per-branch & period growth deltas (distinct per branch, reflecting real composition)
+        prio_ratio = sum(1 for r in rows if r["segment"] == "Priority") / max(total_customers, 1)
+        sup_penalty = (suppressed_count / max(total_customers, 1)) * 6.0
+        aum_delta = round(max(2.1, 8.5 + prio_ratio * 14.0 - sup_penalty) * period_scale, 1)
+        dep_delta = round(max(1.8, 7.2 + (total_deposit_bn / max(total_assets_bn, 0.1)) * 4.5 - sup_penalty * 0.5) * period_scale, 1)
+        casa_delta = round(max(1.5, 6.0 + casa_ratio * 0.55) * period_scale, 1)
+        loan_delta = round(max(1.2, 5.8 + (total_loan_bn / max(total_assets_bn, 0.1)) * 12.0) * period_scale, 1)
+        toi_delta = round(max(2.0, (aum_delta + casa_delta) / 2.0 + 0.6), 1)
+
         # 6 Bank Executive KPIs (Template-aligned)
         bank_kpis = [
-            {"key": "aum", "label": "TỔNG TÀI SẢN (AUM)", "value": f"{total_assets_bn:,.2f}", "unit": "tỷ", "delta": "+12.6%", "compare": "vs cùng kỳ", "color": "#1f9d6b", "bg": "#e3f3ea"},
-            {"key": "deposit", "label": "TỔNG HUY ĐỘNG", "value": f"{total_deposit_bn:,.2f}", "unit": "tỷ", "delta": "+11.3%", "compare": "vs cùng kỳ", "color": "#0d9488", "bg": "#d9f1ee"},
-            {"key": "casa", "label": "CASA", "value": f"{total_casa_bn:,.2f}", "unit": "tỷ", "delta": "+15.8%", "compare": f"CASA Ratio {casa_ratio}%", "color": "#7c4dc4", "bg": "#f0e8fa"},
-            {"key": "loan", "label": "DƯ NỢ CHO VAY", "value": f"{total_loan_bn:,.2f}", "unit": "tỷ", "delta": "+10.7%", "compare": "vs cùng kỳ", "color": "#153366", "bg": "#e8effa"},
-            {"key": "toi", "label": "THU NHẬP (TOI)", "value": f"{toi_bn:,.2f}", "unit": "tỷ", "delta": "+14.2%", "compare": f"{visa_platinum_eligible} ĐK Platinum", "color": "#1e4485", "bg": "#e8effa"},
+            {"key": "aum", "label": "TỔNG TÀI SẢN (AUM)", "value": f"{total_assets_bn:,.2f}", "unit": "tỷ", "delta": f"+{aum_delta}%", "compare": "vs cùng kỳ", "color": "#1f9d6b", "bg": "#e3f3ea"},
+            {"key": "deposit", "label": "TỔNG HUY ĐỘNG", "value": f"{total_deposit_bn:,.2f}", "unit": "tỷ", "delta": f"+{dep_delta}%", "compare": "vs cùng kỳ", "color": "#0d9488", "bg": "#d9f1ee"},
+            {"key": "casa", "label": "CASA", "value": f"{total_casa_bn:,.2f}", "unit": "tỷ", "delta": f"+{casa_delta}%", "compare": f"CASA Ratio {casa_ratio}%", "color": "#7c4dc4", "bg": "#f0e8fa"},
+            {"key": "loan", "label": "DƯ NỢ CHO VAY", "value": f"{total_loan_bn:,.2f}", "unit": "tỷ", "delta": f"+{loan_delta}%", "compare": "vs cùng kỳ", "color": "#153366", "bg": "#e8effa"},
+            {"key": "toi", "label": "THU NHẬP (TOI)", "value": f"{toi_bn:,.2f}", "unit": "tỷ", "delta": f"+{toi_delta}%", "compare": f"{visa_platinum_eligible} ĐK Platinum", "color": "#1e4485", "bg": "#e8effa"},
             {"key": "alerts", "label": "CHẶN BÁN · ĐÁO HẠN", "value": f"{suppressed_count} / {maturing_15d}", "unit": "ca", "delta": f"{recon_issues} lệch Core", "compare": "Guardrail Điều 11", "color": "#ec2227", "bg": "#fdecec"},
         ]
 
-        # 6-month KPI trends & CASA Ratio monthly series
-        months = ["01/2026", "02/2026", "03/2026", "04/2026", "05/2026", "06/2026"]
+        # 6-month KPI trends & CASA Ratio monthly series (aligned to 07/2026 -> 12/2026)
+        months = ["07/2026", "08/2026", "09/2026", "10/2026", "11/2026", "12/2026"]
         mults = [0.82, 0.86, 0.90, 0.93, 0.96, 1.00]
         kpi_trends_6m = [
             {
@@ -1169,13 +1123,40 @@ class DataService:
         self.log_ai_event("LEAD_ACCEPTED", cif, username, 0, "CRM", out["product_code"], accepted=1)
         return out, None
 
-    def delete_lead(self, lead_id: str, username: str = "admin_vietabank") -> bool:
+    def update_lead_status(
+        self, lead_id: str, status: str, username: str = "admin_vietabank"
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        allowed = {"NEW", "CONTACTED", "CONFIRMED_BY_RM", "CONVERTED", "CLOSED"}
+        st = str(status or "").strip().upper()
+        if st not in allowed:
+            return None, f"Trạng thái Lead không hợp lệ: {st}"
+        grant = self.get_grant(username)
         with self._connect() as conn:
+            row = conn.execute("SELECT * FROM leads WHERE lead_id = %s", (lead_id,)).fetchone()
+            if not row:
+                return None, "NOT_FOUND: Không tìm thấy Lead."
+            lead = dict(row)
+            if grant["branch_id"] != "ALL" and lead.get("branch_id") != grant["branch_id"]:
+                return None, "FORBIDDEN: Lead thuộc chi nhánh ngoài phạm vi được cấp quyền."
+            conn.execute("UPDATE leads SET status = %s WHERE lead_id = %s", (st, lead_id))
+            conn.commit()
+            lead["status"] = st
+        self.log_audit(username, "LEAD_STATUS_UPDATED", lead.get("cif"), f"Cập nhật Lead {lead_id} → {st}")
+        return lead, None
+
+    def delete_lead(self, lead_id: str, username: str = "admin_vietabank") -> bool:
+        grant = self.get_grant(username)
+        with self._connect() as conn:
+            row = conn.execute("SELECT lead_id, branch_id, cif FROM leads WHERE lead_id = %s", (lead_id,)).fetchone()
+            if not row:
+                return False
+            if grant["branch_id"] != "ALL" and row.get("branch_id") != grant["branch_id"]:
+                return False
             cur = conn.execute("DELETE FROM leads WHERE lead_id = %s", (lead_id,))
             conn.commit()
             ok = cur.rowcount > 0
         if ok:
-            self.log_audit(username, "LEAD_DELETED", None, f"Xóa Lead {lead_id}")
+            self.log_audit(username, "LEAD_DELETED", str(row.get("cif") or ""), f"Xóa Lead {lead_id}")
         return ok
 
     # ===================== SMART NOTE AI =====================
@@ -1558,9 +1539,19 @@ class DataService:
             leads = [dict(r) for r in conn.execute("SELECT * FROM leads").fetchall()]
             telemetry = [dict(r) for r in conn.execute("SELECT * FROM ai_telemetry").fetchall()]
             notes_cnt = int(conn.execute("SELECT COUNT(*) AS cnt FROM smart_notes").fetchone()["cnt"])
+            rec_feedbacks = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM recommendation_feedback ORDER BY created_at DESC").fetchall()
+            ]
+            alerts_all = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM rm_alerts ORDER BY created_at DESC").fetchall()
+            ]
 
         offers = [o for o in offers if str(o["cif"]) in visible_cifs]
         leads = [l for l in leads if str(l["cif"]) in visible_cifs]
+        rec_feedbacks = [f for f in rec_feedbacks if str(f["cif"]) in visible_cifs]
+        alerts_scoped = [a for a in alerts_all if str(a["cif"]) in visible_cifs]
 
         dr_mult = {"7d": 1.0, "30d": 1.35, "90d": 1.8}.get(date_range, 1.0)
         generated = max(int(round((len(offers) + len(rows)) * dr_mult)), 10)
@@ -1686,7 +1677,7 @@ class DataService:
         conversion_trend = [
             {"label": d, "value": round(max(4.0, conv_rate + offset), 1)}
             for d, offset in zip(
-                ["01/06", "02/06", "03/06", "04/06", "05/06", "06/06", "07/06"],
+                ["03/12", "04/12", "05/12", "06/12", "07/12", "08/12", "09/12"],
                 [-2.6, -2.1, -1.4, -0.5, -0.8, -0.2, 0.0],
             )
         ]
@@ -1702,6 +1693,34 @@ class DataService:
         pos_fb = sum(1 for t in telemetry if int(t.get("feedback") or 0) > 0)
         neg_fb = sum(1 for t in telemetry if int(t.get("feedback") or 0) < 0)
 
+        # Aggregate live Rejected Reasons & Follow-up loop
+        rejected_rows = [f for f in rec_feedbacks if str(f.get("action_type")).upper() == "REJECTED"]
+        followup_rows = [f for f in rec_feedbacks if str(f.get("action_type")).upper() == "FOLLOW_UP"]
+        reason_counts: Dict[str, int] = {}
+        for rf in rejected_rows:
+            reason = (rf.get("reject_reason") or "Lý do khác").strip()
+            reason_counts[reason] = reason_counts.get(reason, 0) + 1
+        total_rej = max(len(rejected_rows), 1)
+        rejected_reasons = [
+            {
+                "reason": reason,
+                "count": cnt,
+                "percent": round(cnt / total_rej * 100, 1),
+            }
+            for reason, cnt in sorted(reason_counts.items(), key=lambda x: -x[1])
+        ]
+
+        # Alert handling performance
+        alr_total = len(alerts_scoped)
+        alr_handled = sum(1 for a in alerts_scoped if a.get("status") == "HANDLED")
+        alr_unread = sum(1 for a in alerts_scoped if a.get("status") == "UNREAD")
+        alert_stats = {
+            "total": alr_total,
+            "handled": alr_handled,
+            "unread": alr_unread,
+            "handling_rate": round(alr_handled / max(alr_total, 1) * 100, 1) if alr_total else 100.0,
+        }
+
         return {
             "user": grant,
             "date_range": date_range,
@@ -1715,6 +1734,11 @@ class DataService:
             "top_rms": top_rms,
             "revenue_by_product": revenue_by_product,
             "total_revenue_bn": round(total_ai_rev / 1e9, 2),
+            "rejected_reasons": rejected_reasons,
+            "rejected_count": len(rejected_rows),
+            "followup_count": len(followup_rows),
+            "recent_feedback": rec_feedbacks[:8],
+            "alert_stats": alert_stats,
             "feedback_summary": {
                 "positive": pos_fb,
                 "negative": neg_fb,
@@ -1722,6 +1746,22 @@ class DataService:
                 "satisfaction_rate": round(pos_fb / max(pos_fb + neg_fb, 1) * 100, 1) if (pos_fb + neg_fb) > 0 else 94.0,
             },
         }
+
+    # ===================== RECOMMENDATION FEEDBACK & REAL-TIME RM ALERTS (Delegated) =====================
+    def save_recommendation_feedback(self, payload: Dict[str, Any], username: str):
+        return self._alert_feedback_svc.save_recommendation_feedback(payload, username)
+
+    def list_recommendation_feedback(self, username: str, cif: Optional[str] = None):
+        return self._alert_feedback_svc.list_recommendation_feedback(username, cif=cif)
+
+    def list_rm_alerts(self, username: str):
+        return self._alert_feedback_svc.list_rm_alerts(username)
+
+    def update_rm_alert_status(self, alert_id: str, status: str, username: str):
+        return self._alert_feedback_svc.update_rm_alert_status(alert_id, status, username)
+
+    def simulate_rm_alert(self, username: str, event_type: str = "LOGIN_FAIL", cif: Optional[str] = None):
+        return self._alert_feedback_svc.simulate_rm_alert(username, event_type=event_type, cif=cif)
 
     # ===================== CARE PLAN, CUSTOMER CRUD & BULK ACTIONS =====================
     def create_care_plan(self, cif: str, username: str, title: str, steps: List[str]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -1859,9 +1899,9 @@ class DataService:
         self.log_audit(username, "BULK_ASSIGN_RM", ",".join(cifs[:5]), f"Phân công RM '{new_rm}' cho {count} KH")
         return {"updated": count, "rm_name": new_rm}
 
-    def export_dashboard_csv(self, username: str, period: str = "06/2026") -> bytes:
-        dash = self.get_dashboard(username, period=period)
-        self.log_audit(username, "EXPORT_DASHBOARD", None, f"Xuất báo cáo Executive Dashboard ({period})")
+    def export_dashboard_csv(self, username: str, period: str = "12/2026", branch_id: str = "ALL") -> bytes:
+        dash = self.get_dashboard(username, period=period, branch_id=branch_id)
+        self.log_audit(username, "EXPORT_DASHBOARD", None, f"Xuất báo cáo Executive Dashboard ({period} · {branch_id})")
         headers = ["Chi nhánh", "Tên chi nhánh", "Số KH", "Tổng tài sản (tỷ VND)", "Chặn bán (Điều 11)", "Đáo hạn <=15d", "Lệch Core-CRM", "Đủ ĐK Visa Platinum"]
         rows = [
             [

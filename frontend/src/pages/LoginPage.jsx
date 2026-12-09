@@ -30,6 +30,7 @@ export default function LoginPage({ onLoginSuccess }) {
   const [error, setError] = useState('')
   const [accounts, setAccounts] = useState([])
   const [showRoleHelper, setShowRoleHelper] = useState(false)
+  const [roleUnitFilter, setRoleUnitFilter] = useState('ALL_UNITS')
 
   useEffect(() => {
     api
@@ -48,7 +49,6 @@ export default function LoginPage({ onLoginSuccess }) {
     setLoading(true)
     try {
       const res = await api.login(username.trim(), password)
-      setAuthToken(res.access_token)
       onLoginSuccess?.(res.user)
     } catch (err) {
       setError(err.message || 'Đăng nhập thất bại. Vui lòng thử lại.')
@@ -304,35 +304,60 @@ export default function LoginPage({ onLoginSuccess }) {
               </button>
 
               {showRoleHelper && (
-                <div className="mt-3 space-y-1.5">
-                  {accounts.map((acc) => (
-                    <button
-                      key={acc.username}
-                      type="button"
-                      onClick={() => fillAccount(acc.username)}
-                      className="w-full text-left px-3 py-2 rounded-xl border bg-[#f6f9fd] hover:bg-[#e8effa] hover:border-[#1e4485] transition flex items-center justify-between gap-2 cursor-pointer"
-                      style={{ borderColor: T.cardBorder }}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold truncate" style={{ color: T.textHeading }}>
-                          {acc.display_name}{' '}
-                          <span className="font-mono font-normal text-[11px]" style={{ color: T.textMuted }}>
-                            ({acc.username})
-                          </span>
-                        </div>
-                        <div className="text-[10.5px] truncate" style={{ color: T.textSecondary }}>
-                          {acc.title} · {acc.branch_id === 'ALL' ? 'Toàn hàng' : `Chi nhánh ${acc.branch_id}`}
-                          {acc.can_view_pii ? '' : ' · Che PII'}
-                        </div>
-                      </div>
-                      <span
-                        className="text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0"
-                        style={{ backgroundColor: T.primaryLight, color: isDark ? '#93c5fd' : T.primary }}
-                      >
-                        Chọn
-                      </span>
-                    </button>
-                  ))}
+                <div className="mt-3 space-y-2">
+                  {/* Compact Unit Filter Pills */}
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {[
+                      { id: 'ALL_UNITS', label: 'Tất cả' },
+                      { id: 'ALL', label: 'Hội sở' },
+                      { id: 'HN01', label: 'HN01' },
+                      { id: 'HCM01', label: 'HCM01' },
+                      { id: 'DN01', label: 'DN01' },
+                    ].map((u) => {
+                      const active = roleUnitFilter === u.id
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => setRoleUnitFilter(u.id)}
+                          className="px-2 py-0.5 rounded-md text-[10.5px] font-bold border transition cursor-pointer"
+                          style={{
+                            backgroundColor: active ? T.primary : T.cardBg,
+                            borderColor: active ? T.primary : T.cardBorder,
+                            color: active ? '#ffffff' : T.textSecondary,
+                          }}
+                        >
+                          {u.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {/* Compact 2-Column Account Grid */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-0.5">
+                    {accounts
+                      .filter((a) => roleUnitFilter === 'ALL_UNITS' || a.branch_id === roleUnitFilter)
+                      .map((acc) => (
+                        <button
+                          key={acc.username}
+                          type="button"
+                          onClick={() => fillAccount(acc.username)}
+                          className="w-full text-left px-2.5 py-2 rounded-xl border bg-[#f6f9fd] hover:bg-[#e8effa] hover:border-[#1e4485] transition cursor-pointer"
+                          style={{ borderColor: T.cardBorder }}
+                        >
+                          <div className="text-[11.5px] font-bold truncate" style={{ color: T.textHeading }}>
+                            {acc.display_name}
+                          </div>
+                          <div className="text-[10px] font-mono truncate" style={{ color: T.primaryDark }}>
+                            {acc.username} · {acc.branch_id === 'ALL' ? 'Hội sở' : acc.branch_id}
+                          </div>
+                          <div className="text-[10px] truncate" style={{ color: T.textMuted }}>
+                            {acc.title}
+                            {acc.can_view_pii ? '' : ' · Che PII'}
+                          </div>
+                        </button>
+                      ))}
+                  </div>
                 </div>
               )}
             </div>
