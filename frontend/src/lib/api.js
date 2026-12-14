@@ -239,4 +239,91 @@ export const api = {
     req(`/leads/${encodeURIComponent(leadId)}?username=${encodeURIComponent(username)}`, {
       method: 'DELETE',
     }),
+
+  // Enterprise Knowledge Data Platform (KBM V2 via authenticated Core AI proxy)
+  kbHealth: () => req('/kb/health'),
+  listKbConsumers: () => req('/kb/consumers'),
+  createKbConsumer: (payload) =>
+    req('/kb/consumers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateKbConsumer: (appId, payload) =>
+    req(`/kb/consumers/${encodeURIComponent(appId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  getKbTaxonomy: (includeInactive = false) =>
+    req(`/kb/taxonomy${includeInactive ? '?include_inactive=true' : ''}`),
+  createKbTaxonomyItem: (kind, payload) =>
+    req(`/kb/taxonomy/${encodeURIComponent(kind)}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateKbTaxonomyItem: (kind, itemId, payload) =>
+    req(`/kb/taxonomy/${encodeURIComponent(kind)}/${encodeURIComponent(itemId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deprecateKbTaxonomyItem: (kind, itemId) =>
+    req(`/kb/taxonomy/${encodeURIComponent(kind)}/${encodeURIComponent(itemId)}`, {
+      method: 'DELETE',
+    }),
+  listKbDocuments: (params = {}) => {
+    const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''))
+    const qs = new URLSearchParams(clean).toString()
+    return req(`/kb/documents${qs ? `?${qs}` : ''}`)
+  },
+  uploadKbDocument: async (formData) => {
+    const res = await fetch(`${BASE}/kb/documents`, {
+      method: 'POST',
+      credentials: 'include',
+      body: formData,
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.detail || `Lỗi HTTP ${res.status}`)
+    return data
+  },
+  listKbDocumentVersions: (docId) =>
+    req(`/kb/documents/${encodeURIComponent(docId)}/versions`),
+  createKbDocumentVersion: async (docId, formData) => {
+    const res = await fetch(`${BASE}/kb/documents/${encodeURIComponent(docId)}/versions`, {
+      method: 'POST',
+      credentials: 'include',
+      body: formData,
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.detail || `Lỗi HTTP ${res.status}`)
+    return data
+  },
+  previewKbChunks: (docId, versionId = null) =>
+    req(`/kb/documents/${encodeURIComponent(docId)}/chunks${versionId ? `?version_id=${encodeURIComponent(versionId)}` : ''}`),
+  updateKbDocument: (docId, payload) =>
+    req(`/kb/documents/${encodeURIComponent(docId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  approveKbDocument: (docId) =>
+    req(`/kb/documents/${encodeURIComponent(docId)}/approve`, {
+      method: 'POST',
+    }),
+  deleteKbDocument: (docId) =>
+    req(`/kb/documents/${encodeURIComponent(docId)}`, {
+      method: 'DELETE',
+    }),
+  submitKbFeedback: (payload) =>
+    req('/kb/feedback', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  chatKb: (payload) =>
+    req('/kb/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listKbAudit: (limit = 40) => req(`/kb/audit?limit=${limit}`),
+  kbFileUrl: (docId, page = 1, versionId = null) =>
+    `${BASE}/kb/documents/${encodeURIComponent(docId)}/file${versionId ? `?version_id=${encodeURIComponent(versionId)}` : ''}#page=${page}&navpanes=0&view=FitH`,
+  kbFileDownloadUrl: (docId, versionId = null) =>
+    `${BASE}/kb/documents/${encodeURIComponent(docId)}/file${versionId ? `?version_id=${encodeURIComponent(versionId)}` : ''}`,
 }

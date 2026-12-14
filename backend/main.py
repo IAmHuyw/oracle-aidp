@@ -21,6 +21,7 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 from routers.agent import create_agent_router
 from routers.auth import AUTH_COOKIE_NAME, create_auth_router
 from routers.customers import create_customers_router
+from routers.kb import router as kb_router
 from routers.system import create_system_router
 from routers.workspace import create_workspace_router
 from routers.users import create_users_router
@@ -79,10 +80,15 @@ AI_RATE_LIMITED_PATHS = {
 }
 
 
-def _apply_security_headers(response) -> None:
+def _apply_security_headers(response, allow_embed: bool = False) -> None:
     """Attach standard banking HTTP Security Headers (ISS-07)."""
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
+    if allow_embed:
+        response.headers["Content-Security-Policy"] = (
+            "frame-ancestors 'self' http://127.0.0.1:5173 http://localhost:5173"
+        )
+    else:
+        response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=()")
     if IS_PRODUCTION:
@@ -168,6 +174,7 @@ async def enforce_auth_and_security_middleware(request: Request, call_next):
     if (
         request.method in ("POST", "PUT", "PATCH")
         and not path.startswith("/api/admin/users")
+        and not path.startswith("/api/kb/")
         and "application/json" in (request.headers.get("content-type") or "").lower()
     ):
         raw_body = await request.body()
@@ -193,7 +200,8 @@ async def enforce_auth_and_security_middleware(request: Request, call_next):
     finally:
         reset_rls_branch(rls_tok)
 
-    _apply_security_headers(resp)
+    is_kb_file = path.startswith("/api/kb/documents/") and path.endswith("/file")
+    _apply_security_headers(resp, allow_embed=is_kb_file)
     return resp
 
 
@@ -203,6 +211,7 @@ app.include_router(create_customers_router(data_svc))
 app.include_router(create_workspace_router(data_svc, ai_svc))
 app.include_router(create_agent_router(data_svc, rag_svc, ai_svc))
 app.include_router(create_users_router(auth_svc.user_admin))
+app.include_router(kb_router)
 
 if __name__ == "__main__":
     import uvicorn

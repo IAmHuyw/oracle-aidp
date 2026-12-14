@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BarChart3,
+  BookOpen,
   Bot,
   Briefcase,
   CheckCircle2,
@@ -34,6 +35,8 @@ import AiAgentWorkspace from './pages/AiAgentPage'
 import AgentBuilderPage from './pages/AgentBuilderPage'
 import RmPortfolioView from './pages/RmPortfolioPage'
 import SmartNoteWorkspace from './pages/SmartNotePage'
+import KnowledgeBasePage from './pages/KnowledgeBasePage'
+import KbmPortalPage from './pages/KbmPortalPage'
 import AiPerformanceView from './pages/AiPerformancePage'
 import GovernanceView from './pages/GovernancePage'
 import AdminPage from './pages/AdminPage'
@@ -42,7 +45,7 @@ import CustomerQuickDrawer from './components/CustomerQuickDrawer'
 import AlertBellMenu from './components/AlertBellMenu'
 import { AidpShareModal, LeadConfirmationModal } from './components/SharedModals'
 
-const VALID_TABS = new Set(['dashboard', 'list', 'c360', 'agent', 'agents', 'portfolio', 'smart-note', 'ai', 'leads', 'governance', 'admin'])
+const VALID_TABS = new Set(['dashboard', 'list', 'c360', 'agent', 'agents', 'portfolio', 'smart-note', 'kbm', 'kbm-portal', 'ai', 'leads', 'governance', 'admin'])
 
 function readInitialRoute() {
   if (typeof window === 'undefined') return { tab: 'dashboard', cif: '200001' }
@@ -418,7 +421,7 @@ export default function App() {
 
   useEffect(() => {
     if (!authUser || !perms?.tabs?.length) return
-    const normalized = tab === 'governance' ? 'leads' : tab
+    const normalized = tab === 'governance' ? 'leads' : tab === 'kbm-portal' ? 'kbm' : tab
     if (!allowedTabs.has(normalized)) {
       setTab(perms.default_tab || perms.tabs[0] || 'list')
     }
@@ -441,6 +444,7 @@ export default function App() {
         { key: 'agent', label: 'AI Assistant', icon: Bot, badge: 'Live' },
         { key: 'agents', label: 'My Agents', icon: Cpu },
         { key: 'smart-note', label: 'Smart Note', icon: FileEdit, badge: 'AI' },
+        { key: 'kbm', label: 'KBM', icon: BookOpen },
         { key: 'ai', label: 'AI Performance', icon: BarChart3 },
       ],
     },
@@ -465,6 +469,7 @@ export default function App() {
     agents: 'My Agents',
     portfolio: 'RM Portfolio',
     'smart-note': 'Smart Note',
+    kbm: 'Knowledge Base',
     ai: 'AI Performance',
     leads: 'Leads',
     governance: 'Leads',
@@ -486,6 +491,45 @@ export default function App() {
 
   if (!authUser) {
     return <LoginPage onLoginSuccess={handleLoginSuccess} />
+  }
+
+  // Standalone KBM Platform Portal (Option A: dedicated workspace without VietABank C360 sidebar)
+  if (tab === 'kbm-portal') {
+    return (
+      <>
+        <KbmPortalPage
+          currentUser={currentUser}
+          canManageKb={caps.has('manage_kb')}
+          isDark={isDark}
+          toggleTheme={toggleTheme}
+          onBackToC360={() => setTab('kbm')}
+          onOpenSourceDoc={openSourceDoc}
+          showToast={showToast}
+        />
+        <SourceDocDrawer
+          docState={sourceDocState}
+          policies={policies}
+          onClose={() => setSourceDocState(null)}
+        />
+        {toast && (
+          <div
+            className="fixed bottom-5 right-5 z-[60] px-4 py-2.5 rounded-xl shadow-xl border text-[13px] font-semibold flex items-center gap-2 fade-up"
+            style={{
+              backgroundColor: toast.type === 'error' ? T.errorBg : T.cardBg,
+              borderColor: toast.type === 'error' ? T.error : T.cardBorder,
+              color: toast.type === 'error' ? T.errorDark : T.textHeading,
+            }}
+          >
+            {toast.type === 'error' ? (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: T.success }} />
+            )}
+            {toast.msg}
+          </div>
+        )}
+      </>
+    )
   }
 
   return (
@@ -1049,6 +1093,15 @@ export default function App() {
                 loadWorkspaceData(username, period)
                 if (selectedCif) loadCustomer(selectedCif, username)
               }}
+              showToast={showToast}
+            />
+          )}
+
+          {tab === 'kbm' && (
+            <KnowledgeBasePage
+              currentUser={currentUser}
+              canManageKb={caps.has('manage_kb')}
+              onOpenSourceDoc={openSourceDoc}
               showToast={showToast}
             />
           )}

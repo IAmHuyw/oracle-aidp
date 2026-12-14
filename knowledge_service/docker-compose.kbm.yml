@@ -1,0 +1,36 @@
+services:
+  kbm_postgres:
+    image: pgvector/pgvector:pg16
+    container_name: vietabank_kbm_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: vietabank_kbm
+      POSTGRES_USER: kbm_user
+      POSTGRES_PASSWORD: kbm_pass_dev
+    ports:
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - vietabank_kbm_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kbm_user -d vietabank_kbm"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  kbm_minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: vietabank_kbm_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin123
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - vietabank_kbm_minio:/data
+
+volumes:
+  vietabank_kbm_pgdata:
+  vietabank_kbm_minio:

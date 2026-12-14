@@ -14,6 +14,8 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from services.kbm_client import kbm_search
+
 
 PRODUCT_CATALOG: List[Dict[str, str]] = [
     {"code": "VAB_VISA_PLATINUM", "name": "Thẻ tín dụng quốc tế VietABank Visa Platinum"},
@@ -481,9 +483,93 @@ class ToolPolicyGate:
             top_k = max(1, min(6, int(args.get("top_k") or 4)))
             if not query:
                 return self._param_error(tool_name, label, "Thiếu tham số query")
+
+            kb_scope = str(agent.get("kb_scope") or "ALL").upper()
+            agent_id = str(agent.get("agent_id") or "")
+
+            # Primary: call independent KBM Microservice (:8100) with strict User ∩ Agent ACL
+            kbm_resp = kbm_search(
+                user=user,
+                query=query,
+                top_k=top_k,
+                agent_kb_scope=kb_scope,
+                agent_id=agent_id,
+            )
+            if kbm_resp is not None and kbm_resp.get("hits"):
+                kbm_hits = kbm_resp["hits"]
+                citations = [
+                    {
+                        "chunk_id": h.get("chunk_id"),
+                        "doc_id": h.get("doc_id"),
+                        "doc_code": h.get("doc_code", ""),
+                        "title": f"{h.get('doc_code', '')} — {h.get('section_title') or h.get('title', '')}",
+                        "section_title": h.get("section_title", ""),
+                        "page": h.get("page", 1),
+                        "version": h.get("version", 1),
+                        "department": h.get("department", "TOAN_HANG"),
+                        "security_level": h.get("security_level", "PUBLIC"),
+                        "score": h.get("score", 0.0),
+                        "chip": h.get("chip") or f"{h.get('doc_code', '')} · Tr.{h.get('page', 1)}",
+                        "snippet": h.get("snippet", ""),
+                        "full_content": h.get("full_content", ""),
+                        "preview_url": h.get("preview_url", ""),
+                    }
+                    for h in kbm_hits
+                ]
+                dur = max(1, int((time.perf_counter() - t0) * 1000))
+                rag_stages = [
+                    {
+                        "name": st.get("step", "KBM RAG"),
+                        "detail": st.get("detail", ""),
+                        "ms": st.get("ms", 1),
+                    }
+                    for st in (kbm_resp.get("rag_trace") or [])
+                ]
+                rag_result = {
+                    "source": "Kho tri thức ngân hàng VietABank (KBM)",
+                    "query": query,
+                    "matched_count": len(citations),
+                    "effective_departments": kbm_resp.get("effective_departments", []),
+                    "articles": [
+                        {
+                            "citation_tag": f"[{c['chip']}]",
+                            "doc_code": c["doc_code"],
+                            "version": f"v{c['version']}",
+                            "department": c["department"],
+                            "title": c["title"],
+                            "page": c["page"],
+                            "relevance_score": c["score"],
+                            "content": c["full_content"][:1200],
+                        }
+                        for c in citations
+                    ],
+                    "note": "Hãy gắn đúng citation_tag (vd: [01/2026/QĐ-VAB — Điều 11 · Tr.5]) khi trích dẫn nội dung.",
+                }
+                return {
+                    "ok": True,
+                    "blocked": False,
+                    "tool": tool_name,
+                    "result": rag_result,
+                    "citations": citations,
+                    "step": {
+                        "label": f"Tra Kho tri thức KBM ({len(citations)} đoạn · {kbm_resp.get('embedding_model', 'pgvector')})",
+                        "duration_ms": dur,
+                        "status": "done",
+                    },
+                    "trace_event": {
+                        "type": "tool_rag",
+                        "tool": tool_name,
+                        "label": f"{label} (KBM :8100)",
+                        "row_count": len(citations),
+                        "duration_ms": dur,
+                        "rag_stages": rag_stages,
+                    },
+                    "is_sql": False,
+                }
+
+            # Fallback: local static PDF RAG if KBM service (:8100) is offline
             hits = self.rag_svc.retrieve(query, top_k=max(top_k, 6))
             # Narrow retrieval by Agent's kb_scope (Privilege Narrowing — never expands)
-            kb_scope = str(agent.get("kb_scope") or "ALL").upper()
             scope_article_map = {
                 "CARD_CREDIT": {3, 4, 5},
                 "DEPOSIT_LOAN": {6, 7},

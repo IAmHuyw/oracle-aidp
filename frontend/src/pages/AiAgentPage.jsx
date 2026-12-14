@@ -961,6 +961,15 @@ export default function AiAgentWorkspace({
     setFeedbackMap((prev) => ({ ...prev, [msg.id]: rating }))
     try {
       await api.sendAgentFeedback({ event_id: msg.event_id, rating, username })
+      const kbmChunkIds = (msg.citations || []).map((c) => c.chunk_id).filter((id) => typeof id === 'number')
+      if (kbmChunkIds.length > 0) {
+        api.submitKbFeedback({
+          query_text: msg.question || '',
+          chunk_ids: kbmChunkIds,
+          rating: rating > 0 ? 'UP' : 'DOWN',
+          agent_id: selectedAgentId || '',
+        }).catch(() => {})
+      }
       showToast?.(rating > 0 ? 'Đã ghi nhận phản hồi hữu ích (👍)' : 'Đã ghi nhận góp ý cải thiện (👎)')
     } catch (err) {
       showToast?.(err.message, 'error')
