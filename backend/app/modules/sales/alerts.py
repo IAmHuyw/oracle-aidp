@@ -1,25 +1,29 @@
-"""Domain Service for Recommendation Feedback Loop & Real-time RM Alerts.
-
-Extracted cleanly from the monolithic `c360_service.py` to enforce modular boundaries.
-"""
+"""Recommendation feedback and real-time RM alerts."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.modules.audit.service import AuditService
+from app.modules.customers.gold import GoldRepository
+from app.modules.customers.service import CustomerService
+from app.modules.identity.grants import GrantService
 from services.db import pg_connect
 
 
 class AlertFeedbackService:
-    def __init__(self, data_svc: Any) -> None:
-        self.data_svc = data_svc
+    def __init__(self, grants: GrantService, audit: AuditService, gold: GoldRepository, customers: CustomerService) -> None:
+        self.grants = grants
+        self.audit = audit
+        self.gold = gold
+        self.customers = customers
 
     def save_recommendation_feedback(
         self, payload: Dict[str, Any], username: str
     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         cif = str(payload.get("cif") or "").strip()
-        detail, err = self.data_svc.get_customer_detail(cif, username)
+        detail, err = self.customers.get_customer_detail(cif, username)
         if err:
             return None, err
         profile = detail["profile"]
@@ -88,7 +92,7 @@ class AlertFeedbackService:
             if action_type == "FOLLOW_UP"
             else f"Tiếp nhận NBO ({product_name})"
         )
-        self.data_svc.log_audit(username, "RECOMMENDATION_FEEDBACK", cif, detail_msg)
+        self.audit.log_audit(username, "RECOMMENDATION_FEEDBACK", cif, detail_msg)
         return {
             "feedback_id": fb_id,
             "cif": cif,
@@ -108,7 +112,7 @@ class AlertFeedbackService:
     def list_recommendation_feedback(
         self, username: str, cif: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        grant = self.data_svc.get_grant(username)
+        grant = self.grants.get_grant(username)
         with pg_connect() as conn:
             rows = [
                 dict(r)
@@ -123,7 +127,7 @@ class AlertFeedbackService:
         return rows
 
     def list_rm_alerts(self, username: str) -> Dict[str, Any]:
-        grant = self.data_svc.get_grant(username)
+        grant = self.grants.get_grant(username)
         with pg_connect() as conn:
             rows = [
                 dict(r)
@@ -149,7 +153,7 @@ class AlertFeedbackService:
         st = str(status or "HANDLED").upper()
         if st not in ("UNREAD", "READ", "HANDLED"):
             return None, "Trạng thái Alert không hợp lệ."
-        grant = self.data_svc.get_grant(username)
+        grant = self.grants.get_grant(username)
         with pg_connect() as conn:
             row = conn.execute("SELECT * FROM rm_alerts WHERE alert_id = %s", (alert_id,)).fetchone()
             if not row:
@@ -166,7 +170,7 @@ class AlertFeedbackService:
             )
             conn.commit()
         if st == "HANDLED":
-            self.data_svc.log_audit(username, "ALERT_HANDLED", str(alert.get("cif")), f"Đã xử lý cảnh báo {alert_id}: {alert.get('title')}")
+            self.audit.log_audit(username, "ALERT_HANDLED", str(alert.get("cif")), f"Đã xử lý cảnh báo {alert_id}: {alert.get('title')}")
         alert["status"] = st
         alert["handled_by"] = handled_by
         alert["handled_at"] = handled_at
@@ -175,8 +179,8 @@ class AlertFeedbackService:
     def simulate_rm_alert(
         self, username: str, event_type: str = "LOGIN_FAIL", cif: Optional[str] = None
     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-        grant = self.data_svc.get_grant(username)
-        all_rows = self.data_svc._compute_all_gold_rows()
+        grant = self.grants.get_grant(username)
+        all_rows = self.gold.rows()
         visible_rows = (
             all_rows if grant["branch_id"] == "ALL" else [r for r in all_rows if r["branch_id"] == grant["branch_id"]]
         )
@@ -252,7 +256,7 @@ class AlertFeedbackService:
                 ),
             )
             conn.commit()
-        self.data_svc.log_audit(username, "REALTIME_EVENT_ALERT", str(target["cif"]), f"Mô phỏng sự kiện {ev_key}: {title}")
+        self.audit.log_audit(username, "REALTIME_EVENT_ALERT", str(target["cif"]), f"Mô phỏng sự kiện {ev_key}: {title}")
         return {
             "alert_id": alert_id,
             "cif": str(target["cif"]),
