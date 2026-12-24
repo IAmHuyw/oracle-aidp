@@ -12,6 +12,14 @@ from services.db import pg_connect
 def run_operational_migrations() -> None:
     """Create Phase 2/3 operational tables & seed baseline demo rows if empty (non-destructive)."""
     with pg_connect(bypass_rls=True) as conn:
+        # Read by the dashboard and AI Performance but missing from the base SQL dump.
+        for table, columns in {
+            "offer_history": "branch_id text, rm_name text, lead_id text, funnel_stage text, "
+            "propensity_score double precision, revenue_vnd double precision",
+            "leads": "propensity_score double precision, revenue_vnd double precision",
+        }.items():
+            for column in columns.split(", "):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column}")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS ai_tools(code text primary key, kind text not null default 'Function', enabled boolean not null default true);
             CREATE TABLE IF NOT EXISTS ai_proposals(id text primary key, actor text not null, cif text not null,
