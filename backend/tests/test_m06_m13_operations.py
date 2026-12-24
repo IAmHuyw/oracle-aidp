@@ -4,7 +4,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 from services import operations
-from services.c360_service import DataService
+from app.modules.sales import leads
 from services.db import pg_connect
 from services.gateway import route
 from services.rbac import ROLE_POLICY
@@ -111,10 +111,10 @@ def test_lead_context_revocation_and_idempotency(monkeypatch):
 
 
 def test_incident_between_proposal_and_confirmation(monkeypatch):
-    svc = DataService.__new__(DataService)
+    svc = leads.LeadService(Mock(), Mock(), Mock(), Mock())
     db = Mock()
-    svc._connect = lambda: nullcontext(db)
-    svc.get_customer_detail = lambda *_: ({"profile": {}}, None)
+    monkeypatch.setattr(leads, "pg_connect", lambda: nullcontext(db))
+    svc.customers.get_customer_detail = lambda *_: ({"profile": {}}, None)
     svc.check_lead_eligibility = lambda *_: {"eligible": True}
     monkeypatch.setattr(operations, "validate_proposal", lambda *_: None)
     db.execute.return_value.fetchone.return_value = {"open": True}
