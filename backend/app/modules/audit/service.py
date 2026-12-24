@@ -20,7 +20,7 @@ class AuditService:
         target_cif: Optional[str] = None,
         details: str = "",
     ) -> None:
-        grant = self.grants.get_grant(username)
+        grant = self.grants.find_grant(username) or {}  # failed logins name unknown users
         with pg_connect() as conn:
             conn.execute(
                 """

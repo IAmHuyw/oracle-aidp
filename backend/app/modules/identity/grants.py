@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
 
 from services.db import pg_connect
 
@@ -21,6 +23,13 @@ class GrantService:
             return [dict(r) for r in rows]
 
     def get_grant(self, username: str) -> Dict[str, Any]:
+        """Grant of a known user. Anyone without one gets no access at all."""
+        grant = self.find_grant(username)
+        if grant is None:
+            raise HTTPException(403, "Tài khoản chưa được cấp phạm vi dữ liệu.")
+        return grant
+
+    def find_grant(self, username: str) -> Optional[Dict[str, Any]]:
         with pg_connect() as conn:
             row = conn.execute(
                 """
@@ -31,13 +40,4 @@ class GrantService:
                 """,
                 (username,),
             ).fetchone()
-            if not row:
-                return {
-                    "username": "admin_vietabank",
-                    "role_name": "HO_ADMIN",
-                    "branch_id": "ALL",
-                    "can_view_pii": 1,
-                    "org_unit_codes": [],
-                    "can_read_confidential": None,
-                }
-            return dict(row)
+            return dict(row) if row else None
