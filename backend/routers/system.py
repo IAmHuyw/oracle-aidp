@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from typing import Any
 from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -75,8 +76,25 @@ def create_system_router(data_svc: Any, rag_svc: Any, ai_svc: Any) -> APIRouter:
         return {"users": data_svc.get_grants()}
 
     @router.get("/audit-logs")
-    def get_audit_logs(limit: int = Query(50), user: CurrentUserDTO = Depends(get_current_user)):
-        return {"logs": data_svc.list_audit_logs(user.username, limit=limit)}
+    def get_audit_logs(
+        limit: int = Query(50, ge=1, le=500),
+        page: int = Query(1, ge=1),
+        page_size: int = Query(0, ge=0, le=200),
+        search: str = Query(""),
+        start: date | None = None, end: date | None = None,
+        user: CurrentUserDTO = Depends(get_current_user),
+    ):
+        if user.role_name not in ("HO_ADMIN","BRANCH_MANAGER"):
+            raise HTTPException(403,"Không có quyền đọc nhật ký")
+        if page_size > 0 or start or end:
+            return data_svc.list_audit_logs_paginated(
+                user.username,
+                page=page,
+                page_size=page_size or limit,
+                search=search,start=start,end=end,
+            )
+        logs = data_svc.list_audit_logs(user.username, limit=limit)
+        return {"logs": logs, "total": len(logs), "page": 1, "page_size": limit}
 
     @router.get("/policies")
     def list_policies(user: CurrentUserDTO = Depends(get_current_user)):

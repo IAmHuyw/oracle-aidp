@@ -44,4 +44,4 @@ def test_alembic_current_matches_head():
         text=True,
         check=True,
     )
-    assert "20261211_0005 (head)" in res.stdout
+    assert "20261224_0011 (head)" in res.stdout

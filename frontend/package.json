@@ -7,7 +7,9 @@
     "dev": "vite --port 5173 --host 127.0.0.1",
     "build": "vite build",
     "preview": "vite preview --port 5173",
-    "postinstall": "mkdir -p public/pdfjs && cp -R node_modules/pdfjs-dist/wasm node_modules/pdfjs-dist/cmaps node_modules/pdfjs-dist/standard_fonts public/pdfjs/"
+    "postinstall": "mkdir -p public/pdfjs && cp -R node_modules/pdfjs-dist/wasm node_modules/pdfjs-dist/cmaps node_modules/pdfjs-dist/standard_fonts public/pdfjs/",
+    "test:operations": "node tests/operations.cjs",
+    "demo": "node tests/demo.cjs"
   },
   "dependencies": {
     "docx-preview": "^0.4.1",
@@ -22,6 +24,7 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "playwright": "^1.66.0",
     "tailwindcss": "^4.0.0",
     "vite": "^6.0.7"
   }

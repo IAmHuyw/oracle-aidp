@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
@@ -11,7 +11,7 @@ from schemas.requests import (
     BulkAssignRmRequest,
     BulkNoteRequest,
     CarePlanRequest,
-    CreateCustomerRequest,
+    CloseIncidentRequest,
 )
 from schemas.responses import CurrentUserDTO, CustomerListResponseDTO
 from services.rbac import has_capability
@@ -31,8 +31,16 @@ def create_customers_router(data_svc: Any) -> APIRouter:
         username: str = Query("admin_vietabank"),
         period: str = Query("12/2026"),
         branch_id: str = Query("ALL"),
+        branch_ids: Optional[str] = Query(None),
+        region: str = Query("ALL"),
     ):
-        return data_svc.get_dashboard(username, period=period, branch_id=branch_id)
+        return data_svc.get_dashboard(
+            username,
+            period=period,
+            branch_id=branch_id,
+            branch_ids=branch_ids,
+            region=region,
+        )
 
     @router.get("/dashboard/export")
     def export_dashboard(
@@ -56,6 +64,8 @@ def create_customers_router(data_svc: Any) -> APIRouter:
         rm_name: str = Query("ALL"),
         care_status: str = Query("ALL"),
         suppressed_only: bool = Query(False),
+        page: Optional[int] = Query(None, ge=1),
+        page_size: Optional[int] = Query(None, ge=1, le=200),
         user: CurrentUserDTO = Depends(get_current_user),
     ):
         return data_svc.list_customers(
@@ -67,6 +77,8 @@ def create_customers_router(data_svc: Any) -> APIRouter:
             rm_name=rm_name,
             care_status=care_status,
             suppressed_only=suppressed_only,
+            page=page,
+            page_size=page_size,
         )
 
     @router.get("/customers/export")
@@ -97,15 +109,6 @@ def create_customers_router(data_svc: Any) -> APIRouter:
             headers={"Content-Disposition": 'attachment; filename="vietabank_customers.csv"'},
         )
 
-    @router.post("/customers")
-    def create_customer(req: CreateCustomerRequest):
-        _require_cap(data_svc, req.username, "create_customer", "Vai trò của bạn không có quyền thêm khách hàng mới.")
-        cust, err = data_svc.create_customer(req.model_dump(), req.username)
-        if err:
-            code = 403 if err.startswith("FORBIDDEN") else 400
-            raise HTTPException(status_code=code, detail=err)
-        return {"customer": cust}
-
     @router.post("/customers/bulk-note")
     def bulk_note(req: BulkNoteRequest):
         _require_cap(data_svc, req.username, "create_smart_note", "Vai trò của bạn không có quyền ghi chú hàng loạt.")
@@ -133,5 +136,24 @@ def create_customers_router(data_svc: Any) -> APIRouter:
             code = 403 if err.startswith("FORBIDDEN") else 400
             raise HTTPException(status_code=code, detail=err)
         return {"care_plan": res}
+
+    @router.post("/customers/{cif}/incidents/close")
+    def close_incident(
+        cif: str,
+        req: CloseIncidentRequest,
+        user: CurrentUserDTO = Depends(get_current_user),
+    ):
+        _require_cap(data_svc, user.username, "close_incident", "Vai trò của bạn không có quyền đóng phiếu sự cố.")
+        res, err = data_svc.close_incident(
+            cif=cif,
+            ticket_id=req.ticket_id,
+            resolution_note=req.resolution_note,
+            cooling_off_passed=req.cooling_off_passed,
+            username=user.username,
+        )
+        if err:
+            code = 403 if err.startswith("FORBIDDEN") else 404 if err.startswith("NOT_FOUND") else 400
+            raise HTTPException(status_code=code, detail=err)
+        return res
 
     return router

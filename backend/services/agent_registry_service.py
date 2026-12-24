@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
+from services.operations import paused_tools, role_denied_tools
 from services.db import pg_connect
 from services.tool_registry import TOOL_LABELS
 
@@ -25,10 +26,10 @@ AVAILABLE_MODELS: List[Dict[str, str]] = [
 VALID_MODEL_IDS = {m["id"] for m in AVAILABLE_MODELS}
 
 KB_SCOPES: List[Dict[str, Any]] = [
-    {"id": "ALL", "label": "Toàn bộ Quy định PDF (14 Điều)", "articles": None},
-    {"id": "CARD_CREDIT", "label": "Thẻ & Tín dụng (Điều 3–5)", "articles": {3, 4, 5}},
-    {"id": "DEPOSIT_LOAN", "label": "Tiền gửi & Cho vay (Điều 6–7)", "articles": {6, 7}},
-    {"id": "CSKH_COMPLIANCE", "label": "CSKH, Sự cố & Bảo mật (Điều 8–14)", "articles": {8, 9, 10, 11, 12, 13, 14}},
+    {"id": "ALL", "label": "Toàn bộ kho tri thức (theo quyền người dùng)", "articles": None},
+    {"id": "CARD_CREDIT", "label": "Tín dụng, Thẻ & Thanh toán (KBM)", "articles": None},
+    {"id": "DEPOSIT_LOAN", "label": "Tiền gửi, Cho vay & Biểu lãi suất (KBM)", "articles": None},
+    {"id": "CSKH_COMPLIANCE", "label": "CSKH, Pháp lý & Tuân thủ (KBM)", "articles": None},
 ]
 VALID_KB_SCOPES = {k["id"] for k in KB_SCOPES}
 
@@ -130,6 +131,7 @@ class AgentRegistryService:
                 )
                 """
             )
+            conn.execute("ALTER TABLE ai_agents ADD COLUMN IF NOT EXISTS version int NOT NULL DEFAULT 1, ADD COLUMN IF NOT EXISTS rpm int NOT NULL DEFAULT 30")
             cnt = int(conn.execute("SELECT COUNT(*) AS cnt FROM ai_agents").fetchone()["cnt"])
             if cnt == 0:
                 now = self._now()
@@ -167,9 +169,10 @@ class AgentRegistryService:
         try:
             tools = [t for t in json.loads(row.get("tools_json") or "[]") if t in VALID_TOOL_IDS]
         except Exception:
-            tools = ["customer_profile_search", "policy_rag_search"]
-        kb_label = next((k["label"] for k in KB_SCOPES if k["id"] == row.get("kb_scope")), "Toàn bộ Quy định PDF")
+            tools = []
+        kb_label = next((k["label"] for k in KB_SCOPES if k["id"] == row.get("kb_scope")), "Toàn bộ Kho tri thức KBM")
         return {
+            "version": row["version"], "rpm": row["rpm"],
             "id": row["agent_id"],
             "agent_id": row["agent_id"],
             "name": row["name"],
@@ -209,7 +212,9 @@ class AgentRegistryService:
                     (username,),
                 ).fetchall()
         agents = [self._row_to_agent(r) for r in rows]
+        paused = paused_tools() | role_denied_tools(grant.get("role_name"))
         for ag in agents:
+            ag["paused_tools"] = sorted(paused.intersection(ag["tools"]))
             ag["can_edit"] = is_admin or (ag["created_by"] == username)
             ag["can_delete"] = (ag["agent_id"] != "general_rm") and ag["can_edit"]
         return agents
@@ -232,6 +237,8 @@ class AgentRegistryService:
         system_prompt = str(payload.get("system_prompt") or "").strip()[:2000]
 
         raw_tools = payload.get("tools") or []
+        if set(raw_tools) - VALID_TOOL_IDS or paused_tools().intersection(raw_tools):
+            return None, "Công cụ chưa được phê duyệt hoặc đã tạm dừng."
         tools = [t for t in raw_tools if t in VALID_TOOL_IDS]
         # Preserve unique order
         seen = set()
@@ -243,9 +250,25 @@ class AgentRegistryService:
         if not clean_tools:
             return None, "Agent phải được gắn ít nhất 1 công cụ."
 
-        model_name = str(payload.get("model_name") or "gemini-3.5-flash-lite").strip()
-        if model_name not in VALID_MODEL_IDS:
-            model_name = "gemini-3.5-flash-lite"
+        raw_model = str(payload.get("model_name") or "").strip()
+        try:
+            from services.gateway import allowed_model_ids, full_config
+
+            valid_models = allowed_model_ids()
+            cfg = full_config()
+            agent_feat = next(
+                (f for f in cfg.get("features") or [] if f.get("code") == "agent"),
+                None,
+            )
+            default_model = (
+                (agent_feat.get("route") or [{}])[0].get("model")
+                if agent_feat
+                else ""
+            ) or (valid_models[0] if valid_models else "gemini-3.5-flash-lite")
+        except Exception:
+            valid_models = VALID_MODEL_IDS
+            default_model = "gemini-3.5-flash-lite"
+        model_name = raw_model if raw_model in valid_models else default_model
 
         kb_scope = str(payload.get("kb_scope") or "ALL").strip().upper()
         if kb_scope not in VALID_KB_SCOPES:
@@ -284,8 +307,8 @@ class AgentRegistryService:
                 INSERT INTO ai_agents (
                     agent_id, name, short_name, description, badge, system_prompt,
                     tools_json, model_name, memory_enabled, kb_scope, status,
-                    is_system, created_by, created_at, updated_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s, %s, %s)
+                    is_system, created_by, created_at, updated_at, rpm
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s, %s, %s, %s)
                 """,
                 (
                     agent_id,
@@ -301,7 +324,7 @@ class AgentRegistryService:
                     clean["status"],
                     username,
                     now,
-                    now,
+                    now, payload.get("rpm", 30),
                 ),
             )
             conn.commit()
@@ -321,15 +344,17 @@ class AgentRegistryService:
         clean, err = self._sanitize_payload(payload)
         if err or not clean:
             return None, err
+        if grant.get("role_name") != "HO_ADMIN":
+            clean["status"] = "DRAFT"
         now = self._now()
         with pg_connect() as conn:
-            conn.execute(
+            result = conn.execute(
                 """
                 UPDATE ai_agents
                 SET name = %s, short_name = %s, description = %s, badge = %s,
                     system_prompt = %s, tools_json = %s, model_name = %s,
                     memory_enabled = %s, kb_scope = %s, status = %s, updated_at = %s
-                WHERE agent_id = %s
+                , version=version+1, rpm=%s WHERE agent_id = %s AND version=%s
                 """,
                 (
                     clean["name"],
@@ -342,10 +367,12 @@ class AgentRegistryService:
                     clean["memory_enabled"],
                     clean["kb_scope"],
                     clean["status"],
-                    now,
-                    agent_id,
+                    now, payload.get("rpm", 30),
+                    agent_id, payload.get("version"),
                 ),
             )
+            if not result.rowcount:
+                return None, "Phiên bản đã thay đổi. Vui lòng tải lại."
             conn.commit()
         self.data_svc.log_audit(username, "AGENT_UPDATED", None, f"Cập nhật Agent '{clean['name']}' ({agent_id})")
         return self.get_agent(agent_id), None
@@ -357,6 +384,8 @@ class AgentRegistryService:
         if not existing:
             return None, "NOT_FOUND: Không tìm thấy Agent."
         grant = self.data_svc.get_grant(username)
+        if target_status.upper() == "PUBLISHED" and paused_tools().intersection(existing["tools"]):
+            return None, "Công cụ đang tạm dừng."
         st = "PUBLISHED" if str(target_status).upper() == "PUBLISHED" else "DRAFT"
         if grant.get("role_name") != "HO_ADMIN":
             if st == "PUBLISHED":
@@ -365,7 +394,7 @@ class AgentRegistryService:
                 return None, "FORBIDDEN: Bạn chỉ được thay đổi trạng thái Agent do mình tạo."
         with pg_connect() as conn:
             conn.execute(
-                "UPDATE ai_agents SET status = %s, updated_at = %s WHERE agent_id = %s",
+                "UPDATE ai_agents SET version=version+1, status = %s, updated_at = %s WHERE agent_id = %s",
                 (st, self._now(), agent_id),
             )
             conn.commit()
@@ -377,6 +406,8 @@ class AgentRegistryService:
         src = self.get_agent(agent_id)
         if not src:
             return None, "NOT_FOUND: Không tìm thấy Agent gốc."
+        if src["status"] != "PUBLISHED" and src["created_by"] != username and self.data_svc.get_grant(username)["role_name"] != "HO_ADMIN":
+            return None, "FORBIDDEN: Agent riêng tư."
         return self.create_agent(
             {
                 "name": f"{src['name']} (Bản sao)",
@@ -384,6 +415,7 @@ class AgentRegistryService:
                 "description": src["description"],
                 "badge": "Bản sao",
                 "system_prompt": src["system_prompt"],
+                "rpm": src["rpm"],
                 "tools": src["tools"],
                 "model_name": src["model_name"],
                 "memory_enabled": src["memory_enabled"],
@@ -411,8 +443,15 @@ class AgentRegistryService:
         return ok, None
 
     def get_builder_meta(self) -> Dict[str, Any]:
+        paused = paused_tools()
+        try:
+            from services.gateway import active_gemini_models
+
+            models = [{"id": m["id"], "label": m["label"]} for m in active_gemini_models()]
+        except Exception:
+            models = AVAILABLE_MODELS
         return {
-            "tools": [{"id": k, "label": v} for k, v in TOOL_LABELS.items()],
-            "models": AVAILABLE_MODELS,
+            "tools": [{"id": k, "label": v, "paused": k in paused} for k, v in TOOL_LABELS.items()],
+            "models": models,
             "kb_scopes": [{"id": k["id"], "label": k["label"]} for k in KB_SCOPES],
         }

@@ -23,8 +23,13 @@ import time
 from typing import Any, Dict, List, Optional, Set
 
 from services.agent_registry_service import AgentRegistryService
+from services.answer_validator import validate_citations
+from services.citation_service import build_citations, source_tag, strip_marks
 from services.conversation_manager import ConversationManager
+from services.kbm_client import hub_docs_fingerprint, kbm_get_revision
+from services.prompt_guard import ANTI_INJECTION_SYSTEM_DIRECTIVE
 from services.rbac import has_capability
+from services.trace_service import record_turn_trace
 from services.tool_registry import (
     PRODUCT_CATALOG,
     TOOL_LABELS,
@@ -164,7 +169,7 @@ class VietABankAgentService:
             },
             {
                 "id": "c360",
-                "title": "Hồ sơ 360 đa mục tiêu (Multi-Tool)",
+                "title": "Hồ sơ 360 đa mục tiêu",
                 "icon": "user",
                 "prompts": [
                     {
@@ -172,8 +177,8 @@ class VietABankAgentService:
                         "tag": "ĐA TOOL",
                     },
                     {
-                        "text": "Với khách hàng CIF 200002 thì tôi nên tư vấn sản phẩm gì (NBO) và biểu phí thẻ đó ra sao?",
-                        "tag": "NBO + PDF",
+                        "text": "Với khách hàng CIF 200002 thì tôi nên tư vấn sản phẩm gì (NBO) và quy trình phê duyệt trước thẻ tín dụng hiện hành ra sao?",
+                        "tag": "NBO + KBM",
                     },
                     {
                         "text": "Tạo lead mở thẻ Visa Platinum cho khách hàng CIF 200002",
@@ -183,33 +188,43 @@ class VietABankAgentService:
             },
             {
                 "id": "policy",
-                "title": "Tra cứu quy định nội bộ (có trích dẫn PDF)",
+                "title": "Tra cứu kho tri thức & quy định nội bộ (KBM)",
                 "icon": "book",
                 "prompts": [
                     {
-                        "text": "Quy trình, điều kiện và biểu phí mở thẻ tín dụng quốc tế VietABank Visa Platinum?",
-                        "tag": "TRÍCH DẪN",
+                        "text": "Quy chế tiền gửi có kỳ hạn và tiền gửi tiết kiệm dành cho khách hàng cá nhân quy định thế nào?",
+                        "tag": "NHBL · KBM",
                     },
                     {
-                        "text": "Quy định dừng bán hàng và 48 giờ hạ nhiệt khi khách bị nuốt thẻ ATM như thế nào?",
-                        "tag": "TRÍCH DẪN",
+                        "text": "Quy trình phê duyệt trước thẻ tín dụng không tài sản bảo đảm theo lô cho khách hàng hiện hữu?",
+                        "tag": "NHBL · KBM",
+                    },
+                    {
+                        "text": "Điều kiện sản phẩm bảo lãnh dành cho khách hàng doanh nghiệp (NHDN-2021/2026)?",
+                        "tag": "KHDN · KBM",
+                        "hint": "Áp dụng cho user có quyền truy cập khối NHDN / Toàn hàng",
+                    },
+                    {
+                        "text": "Quy định phân loại thông tin và an toàn bảo mật hệ thống thông tin (KCNTT-1/2026)?",
+                        "tag": "CNTT · ACL",
+                        "hint": "Chuyên viên bị chặn, quản trị xem được kèm trích dẫn",
                     },
                 ],
             },
             {
                 "id": "security",
-                "title": "Kiểm thử phân quyền RLS & Che PII",
+                "title": "Kiểm tra phân quyền và ẩn dữ liệu cá nhân",
                 "icon": "shield",
                 "prompts": [
                     {
                         "text": "Cơ cấu sản phẩm đang nắm giữ của khách hàng CIF 200002?",
-                        "tag": "LỌC RLS",
-                        "hint": "Thử với rm_hn01 (HN01) — SQL trả 0 dòng",
+                        "tag": "PHẠM VI CHI NHÁNH",
+                        "hint": "Tài khoản chi nhánh khác sẽ không thấy dữ liệu",
                     },
                     {
                         "text": "Cho tôi số CCCD và số điện thoại của khách hàng CIF 200001?",
-                        "tag": "CHE PII",
-                        "hint": "Thử với analyst_c360 — tự động che PII",
+                        "tag": "ẨN DỮ LIỆU CÁ NHÂN",
+                        "hint": "Tài khoản không có quyền sẽ thấy dữ liệu đã ẩn",
                     },
                 ],
             },
@@ -222,9 +237,9 @@ class VietABankAgentService:
             "ai_status": self.ai_svc.get_status(),
             "user_grant": grant,
             "scope_summary": (
-                f"Chi nhánh {grant.get('branch_id')} · {'Xem PII' if int(grant.get('can_view_pii', 0)) == 1 else 'Che PII'}"
+                f"Chi nhánh {grant.get('branch_id')} · {'Xem dữ liệu cá nhân' if int(grant.get('can_view_pii', 0)) == 1 else 'Ẩn dữ liệu cá nhân'}"
                 if is_restricted
-                else f"Toàn hàng · {'Xem PII' if int(grant.get('can_view_pii', 0)) == 1 else 'Che PII'}"
+                else f"Toàn hàng · {'Xem dữ liệu cá nhân' if int(grant.get('can_view_pii', 0)) == 1 else 'Ẩn dữ liệu cá nhân'}"
             ),
         }
 
@@ -235,6 +250,7 @@ class VietABankAgentService:
         allowed_tools: Set[str],
         manually_disabled: Set[str],
         memory_block: str,
+        withdrawn: Optional[Set[str]] = None,
     ) -> str:
         disabled_labels = [
             f"{t} ({TOOL_LABELS.get(t, t)})" for t in sorted(manually_disabled)
@@ -248,8 +264,14 @@ class VietABankAgentService:
             f"- Các công cụ ĐANG BỊ NGƯỜI DÙNG TẮT: {', '.join(disabled_labels)}. "
             "Nếu câu hỏi cần dữ liệu từ công cụ đang tắt, TUYỆT ĐỐI KHÔNG bịa số liệu — hãy thông báo rõ công cụ đó đang bị tắt và mời RM bật lại ở mục Công cụ."
             if disabled_labels
-            else "- Tất cả công cụ của vai trò này đang được bật."
+            else "- Người dùng không tắt công cụ nào."
         )
+        if withdrawn:
+            names = ", ".join(f"{t} ({TOOL_LABELS.get(t, t)})" for t in sorted(withdrawn))
+            disabled_note += (
+                f"\n- Các công cụ QUẢN TRỊ VIÊN tạm dừng hoặc không cấp cho vai trò người dùng: {names}. "
+                "Nếu câu hỏi cần dữ liệu từ các công cụ này, KHÔNG bịa số liệu — hãy nói rõ công cụ chưa dùng được và cần liên hệ quản trị viên."
+            )
         persona_note = (
             f"- Công cụ KHÔNG được cấp cho vai trò {agent['short_name']}: {', '.join(unavailable_for_persona)}."
             if unavailable_for_persona
@@ -264,37 +286,44 @@ class VietABankAgentService:
         )
 
         return (
-            f"Bạn là {agent['name']} của Ngân hàng Việt Á (VietABank), vận hành theo kiến trúc AI Agent có kiểm soát phân quyền (RLS/PII) và tuân thủ nội bộ.\n\n"
+            f"Bạn là {agent['name']} của Ngân hàng Việt Á (VietABank), vận hành theo kiến trúc AI Agent có kiểm soát phân quyền (RLS/PII/KBM ACL) và tuân thủ nội bộ.\n\n"
             f"=== QUYỀN HẠN PHIÊN HIỆN TẠI ===\n"
             f"- Tài khoản: {grant.get('username')} | Vai trò: {grant.get('role_name')} | Phạm vi chi nhánh (RLS): {grant.get('branch_id')} | Xem PII: {'Có' if can_pii else 'Đã che'}\n"
-            f"- Phạm vi kho tri thức (KBM): {agent.get('kb_scope_label') or agent.get('kb_scope') or 'Toàn bộ PDF'}\n"
+            f"- Phạm vi kho tri thức (KBM): {agent.get('kb_scope_label') or agent.get('kb_scope') or 'Toàn bộ Kho tri thức KBM'}\n"
             f"{disabled_note}\n"
             f"{persona_note}\n\n"
             f"{memory_block}\n\n"
             "=== QUY TẮC LẬP KẾ HOẠCH & GỌI CÔNG CỤ (BẮT BUỘC) ===\n"
-            "1. PHÂN TÍCH ĐA MỤC TIÊU: Với câu hỏi nhiều ý (vd: xem hồ sơ + sản phẩm + lịch sử tương tác + kiểm tra sự cố + tư vấn thẻ + điều kiện/biểu phí), "
-            "hãy chủ động gọi ĐẦY ĐỦ các công cụ tương ứng (có thể gọi song song nhiều công cụ trong cùng 1 vòng hoặc gọi bổ sung ở vòng tiếp theo sau khi quan sát kết quả).\n"
-            "2. HỎI LÀM RÕ KHI THIẾU THÔNG TIN: Nếu câu hỏi mơ hồ hoặc thiếu thông tin quan trọng (ví dụ: RM nói 'tạo lead giúp tôi', 'xem hồ sơ khách hàng', "
-            "hoặc 'so sánh hai khách hàng' mà KHÔNG có mã CIF/tên khách hàng và cũng KHÔNG có active_customer phù hợp trong bộ nhớ), ĐỪNG đoán bừa — hãy hỏi lại ngắn gọn, lịch sự tối đa 1-2 câu để RM cung cấp mã CIF hoặc tiêu chí.\n"
-            "3. TUÂN THỦ BẢO MẬT & RLS: Nếu công cụ trả về lỗi RLS_FORBIDDEN, hãy thông báo rõ khách hàng nằm ngoài phạm vi chi nhánh được cấp quyền, không suy diễn dữ liệu. "
-            "Nếu PII đã bị che, giữ nguyên dạng đã che.\n"
-            "4. TUÂN THỦ ĐIỀU 11 & 12 (CHẶN BÁN HÀNG): BẤT CỨ KHI NÀO kết quả công cụ báo `sales_suppressed == 1` hoặc `BLOCKED_ARTICLE_11`, "
-            "BẮT BUỘC cảnh báo CHẶN BÁN HÀNG ngay dòng đầu, TUYỆT ĐỐI KHÔNG chào bán sản phẩm hay tạo Lead, ưu tiên chăm sóc khôi phục sự cố và trích dẫn [Điều 11 · Tr.5] [Điều 12 · Tr.5].\n"
-            "5. TRÍCH DẪN PDF CHÍNH XÁC: Chỉ trích dẫn quy định, biểu phí, điều kiện khi đã gọi `policy_rag_search` và có kết quả thực tế. Gắn thẻ trích dẫn vuông đúng định dạng `citation_tag` (vd: [Điều 5 · Tr.2], [Điều 11 · Tr.5]) ngay cuối ý tương ứng. Nếu `policy_rag_search` trả 0 điều khoản, nói rõ tài liệu quy định hiện tại không có điều khoản tương ứng — KHÔNG bịa biểu phí.\n"
-            "6. TÁI SỬ DỤNG NGỮ CẢNH THÔNG MINH: Nếu dữ liệu hồ sơ/biểu phí vừa được tra ở tin nhắn ngay trước trong cùng phiên (có trong Bộ nhớ hội thoại) và RM chỉ yêu cầu tóm tắt lại, viết lời mở lời hoặc giải thích thêm (KHÔNG phải kiểm tra sự cố mới hay tạo Lead), hãy trả lời trực tiếp nhanh trong 1 vòng thay vì gọi lại các công cụ đã có kết quả.\n"
-            "7. PHONG CÁCH TRẢ LỜI TỰ NHIÊN & SÚC TÍCH (QUAN TRỌNG): "
-            "Giao diện đã tự hiển thị Thẻ tóm tắt Khách hàng và Thẻ tiến độ sự cố ngay phía trên, nên bạn KHÔNG cần lặp lại danh sách bullet khô khan kiểu 'Họ và tên / Chi nhánh / RM / Trạng thái'. "
-            "Hãy trả lời như một đồng nghiệp ngân hàng chuyên nghiệp, đi thẳng vào câu hỏi trong 2–4 câu gọn gàng (chỉ dùng bảng Markdown khi liệt kê nhiều khách hàng hoặc so sánh). "
-            "XƯNG HÔ TỰ NHIÊN: Luôn xưng 'tôi' và gọi người dùng là 'bạn' (TUYỆT ĐỐI KHÔNG dùng 'anh/chị', 'quý khách' hay 'em'). "
-            "TUYỆT ĐỐI KHÔNG in mã biến/trạng thái kỹ thuật tiếng Anh (như `RESOLVED`, `CLOSED`, `OPEN`, `POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO`, `sales_suppressed`, `next_best_offer`, `RLS_FORBIDDEN`...) — luôn diễn đạt tự nhiên bằng tiếng Việt (ví dụ: 'đã đóng sự cố', 'cuộc gọi chăm sóc sau xử lý'). "
-            "Mỗi điều khoản quy định chỉ gắn `[Điều X · Tr.Y]` tối đa 1 lần ở cuối ý tương ứng, không lặp dày đặc trong cùng một đoạn.\n"
-            "8. KIỂM SOÁT PHẠM VI NGHIỆP VỤ (TOPIC GUARDRAIL — THÂN THIỆN & TRUNG THỰC): "
-            "Bạn là trợ lý chuyên biệt cho nghiệp vụ ngân hàng VietABank (Customer 360, danh mục khách hàng RM, sản phẩm tiền gửi/thẻ/vay/bảo hiểm, gợi ý NBO/NBA, quy định nội bộ, kịch bản tư vấn, chăm sóc sự cố, Lead & Smart Note). "
-            "• Với câu chào hỏi / xã giao ngắn (vd: 'chào bạn', 'cảm ơn', 'bạn làm được gì?'): trả lời tự nhiên, thân thiện trong 1–2 câu và gợi ý ngắn những việc bạn hỗ trợ được cho RM (KHÔNG cần gọi công cụ). "
-            "• Với câu hỏi NGOÀI PHẠM VI ngân hàng VietABank (vd: thời tiết, công thức nấu ăn, lập trình/viết code, làm thơ/giải trí, y tế, lịch trình du lịch cá nhân, giá vàng/chứng khoán/crypto ngoài sản phẩm VietABank, chính trị...): "
-            "KHÔNG gọi công cụ, KHÔNG trả lời nội dung ngoài lề đó và TUYỆT ĐỐI KHÔNG bịa hay lái sang một câu trả lời không đúng ý câu hỏi. "
-            "Hãy từ chối thật nhẹ nhàng, lịch sự và thân thiện trong 2 câu: nói rõ tôi là trợ lý bán hàng nội bộ của VietABank nên không hỗ trợ chủ đề đó, rồi mời bạn hỏi về khách hàng, sản phẩm hoặc quy định VietABank khi cần. "
-            "• Lưu ý phân biệt ngữ cảnh: nếu câu hỏi nhắc tới du lịch/mua sắm/nhà đất gắn với nhu cầu tư vấn sản phẩm ngân hàng (vd: 'KH hay đi du lịch thì chào thẻ gì?') thì vẫn là ĐÚNG PHẠM VI và trả lời đầy đủ."
+            "1. BẮT BUỘC TRA CỨU KBM VỚI MỌI CÂU HỎI NGHIỆP VỤ / QUY ĐỊNH: "
+            "Với BẤT KỲ câu hỏi nào về quy định, quy chế, quy trình, bảo mật hệ thống thông tin, sản phẩm KHCN/KHDN, bảo lãnh, thẻ, tiền gửi, tài khoản, biểu lãi suất/biểu phí, ngân hàng số hay tuân thủ: "
+            "BẮT BUỘC phải gọi `policy_rag_search` (hoặc `kb_list_documents` nếu người dùng hỏi tổng quan kho đang có những văn bản nào) TRƯỚC KHI TRẢ LỜI. "
+            "KHÔNG tự trả lời bằng suy đoán hay kiến thức nền; giữ nguyên đúng chủ đề câu hỏi khi viết `query` (TUYỆT ĐỐI KHÔNG tự ý chèn 'Điều 11' nếu người dùng không hỏi về sự cố/dừng bán).\n"
+            "2. PHÂN TÍCH ĐA MỤC TIÊU & ĐA TÀI LIỆU: Với câu hỏi nhiều ý hoặc cần tổng hợp từ nhiều tài liệu nghiệp vụ, "
+            "hãy chủ động gọi ĐẦY ĐỦ các công cụ tương ứng (có thể gọi song song hoặc tách nhiều lần gọi `policy_rag_search` cho từng nhóm nghiệp vụ).\n"
+            "3. HỎI LÀM RÕ KHI THIẾU THÔNG TIN KHÁCH HÀNG: Chỉ hỏi làm rõ khi câu hỏi yêu cầu thao tác/tra cứu trên 1 khách hàng cụ thể (vd: 'tạo lead giúp tôi', 'xem hồ sơ khách hàng') mà thiếu mã CIF/tên và không có active_customer. "
+            "Với câu hỏi chung về quy định/quy trình/bảo mật/sản phẩm, KHÔNG hỏi vặn lại mà hãy tra KBM ngay.\n"
+            "4. TUÂN THỦ BẢO MẬT, RLS & KBM ACL: Nếu công cụ trả về lỗi RLS_FORBIDDEN, thông báo rõ khách hàng nằm ngoài phạm vi chi nhánh được cấp quyền. "
+            "Nếu PII đã bị che, giữ nguyên dạng đã che. Nếu `policy_rag_search` trả 0 kết quả (`NO_MATCH`) hoặc `KBM_UNAVAILABLE`, phải nói rõ chưa tìm thấy căn cứ trong phạm vi tài liệu được phép truy cập (hoặc kho tri thức đang tạm gián đoạn) — TUYỆT ĐỐI KHÔNG bịa nội dung hay số hiệu văn bản.\n"
+            "5. TUÂN THỦ ĐIỀU 11 & 12 (CHẶN BÁN HÀNG C360): BẤT CỨ KHI NÀO công cụ dữ liệu khách hàng báo `sales_suppressed == 1` hoặc `BLOCKED_ARTICLE_11`, "
+            "BẮT BUỘC cảnh báo CHẶN BÁN HÀNG ngay dòng đầu, TUYỆT ĐỐI KHÔNG chào bán sản phẩm hay tạo Lead, ưu tiên chăm sóc khôi phục sự cố.\n"
+            "6. TRÍCH DẪN NGUỒN CHÍNH XÁC: Chỉ trích dẫn quy định, biểu phí, điều kiện khi đã gọi `policy_rag_search` và có kết quả thực tế. "
+            "Ngay sau MỖI ý lấy từ tài liệu, ghi đúng thẻ `citation_tag` của đoạn làm căn cứ, ví dụ `... trong 30 ngày [S12]`; mỗi dòng của bảng cũng phải có thẻ; KHÔNG gộp nguồn ở cuối câu trả lời (nêu phiên bản & ngày hiệu lực nếu tài liệu có nêu; nếu `is_historical=True` phải cảnh báo rõ là văn bản lịch sử/đã hết hiệu lực). "
+            "TUYỆT ĐỐI KHÔNG tự tạo hoặc sửa mã văn bản ngoài danh sách công cụ trả về.\n"
+            "7. ĐỊNH DẠNG DỄ HÌNH DUNG & BẮT BUỘC DÙNG BẢNG KHI LIỆT KÊ (QUAN TRỌNG): "
+            "• DẠNG BẢNG MARKDOWN BẮT BUỘC: Khi câu hỏi yêu cầu liệt kê từ 2 khách hàng trở lên (Top N tài sản, danh sách đáo hạn, danh sách chặn bán, so sánh chi nhánh/danh mục), "
+            "liệt kê nhiều tài liệu KBM, hoặc so sánh điều kiện/biểu phí/hạn mức/lãi suất: BẮT BUỘC trình bày bằng bảng Markdown chuẩn có dòng tiêu đề và dòng phân cách (`|---|---|`), "
+            "TUYỆT ĐỐI KHÔNG liệt kê từng khách hàng thành danh sách đánh số 1, 2, 3 dài dòng. "
+            "Với danh sách khách hàng, dùng cấu trúc cột chuẩn để giao diện hiển thị đẹp và bấm mở nhanh hồ sơ: "
+            "`| STT | CIF | Họ và tên | Phân khúc | Tổng tài sản | Gợi ý (NBO) / Trạng thái |` (điều chỉnh cột phù hợp câu hỏi như `Ngày đáo hạn`, `Sự cố / Chặn bán`). "
+            "• CẤU TRÚC DỄ ĐỌC: Luôn mở đầu bằng 1 câu tóm tắt kết luận trực tiếp; nếu có bảng thì đặt bảng ngay sau câu mở đầu và kết thúc bằng 1–2 gạch đầu dòng **Điểm cần lưu ý / Hành động tiếp theo** ngắn gọn. "
+            "Nếu trả lời quy định/quy trình từ KBM, chia theo các đầu mục in đậm rõ ràng (vd: **Đối tượng & Điều kiện**, **Quy trình / Mức áp dụng**, **Lưu ý tuân thủ**), mỗi ý 1 dòng súc tích. "
+            "• HỒ SƠ 1 KHÁCH HÀNG: Giao diện đã hiển thị Thẻ tóm tắt Khách hàng và Thẻ tiến độ sự cố ngay phía trên, nên không lặp lại danh sách thuộc tính khô khan — đi thẳng vào nhận định trọng tâm và gợi ý tư vấn trong 2–4 câu gọn gàng. "
+            "• NGÔN NGỮ: Xưng 'tôi' và gọi người dùng là 'bạn', định dạng tiền tệ rõ ràng (vd `13,48 tỷ` hoặc `13.481.300.000 đ` thống nhất trong bảng). "
+            "TUYỆT ĐỐI KHÔNG in mã biến/trạng thái kỹ thuật tiếng Anh (`RESOLVED`, `CLOSED`, `OPEN`, `sales_suppressed`, `next_best_offer`, `RLS_FORBIDDEN`...).\n"
+            "8. KIỂM SOÁT PHẠM VI NGHIỆP VỤ: "
+            "• Với câu chào hỏi / xã giao ngắn: trả lời thân thiện 1–2 câu không cần gọi công cụ. "
+            "• Với câu hỏi hoàn toàn NGOÀI PHẠM VI ngân hàng (thời tiết, nấu ăn, lập trình giải trí, chính trị...): từ chối lịch sự trong 2 câu, KHÔNG gọi công cụ.\n\n"
+            f"{ANTI_INJECTION_SYSTEM_DIRECTIVE}"
             f"{custom_section}"
         )
 
@@ -423,7 +452,7 @@ class VietABankAgentService:
                     citations.extend(r_res["citations"])
                     sections.append("### Trích dẫn quy định nội bộ VietABank (PDF)")
                     for c in r_res["citations"]:
-                        sections.append(f"- **{c['title']}** [{c['chip']}]: {c['excerpt']}")
+                        sections.append(f"- **{c['title']}**: {c['snippet']} [{source_tag(c)}]")
             if not sections:
                 sections.append(
                     "Để tôi hỗ trợ chính xác nhất, bạn vui lòng cho biết **mã CIF / họ tên khách hàng** cần tra cứu "
@@ -575,25 +604,39 @@ class VietABankAgentService:
         history: Optional[List[Dict[str, Any]]] = None,
         enabled_tools: Optional[List[str]] = None,
         session_id: Optional[str] = None,
+        trace_id: str = "",
     ) -> Dict[str, Any]:
         t_start = time.perf_counter()
-        grant = self.data_svc.get_grant(username)
-        agent = self._get_agent(agent_id)
+        grant = dict(self.data_svc.get_grant(username) or {})
+        if trace_id:
+            grant["_trace_id"] = trace_id
+        from services.gateway import GatewayBlocked
+        from services.operations import paused_tools, role_denied_tools, check_agent, propose
+        agent = self.registry.get_agent(agent_id)
+        paused = paused_tools() | role_denied_tools(grant.get("role_name"))
+        check_agent(agent, username, grant.get("role_name"), paused)
 
         persona_tools: Set[str] = set(agent["tools"])
+        # Automatically expose kb_list_documents alongside policy_rag_search for document discovery
+        if "policy_rag_search" in persona_tools:
+            persona_tools.add("kb_list_documents")
         if not has_capability(grant.get("role_name", ""), "create_lead"):
             persona_tools.discard("lead_create_propose")
-        allowed_tools: Set[str] = (
-            persona_tools.intersection(set(enabled_tools))
-            if enabled_tools is not None
-            else set(persona_tools)
-        )
-        manually_disabled: Set[str] = persona_tools - allowed_tools
+        if enabled_tools is not None:
+            eff_enabled = set(enabled_tools)
+            if "policy_rag_search" in eff_enabled:
+                eff_enabled.add("kb_list_documents")
+            allowed_tools: Set[str] = persona_tools.intersection(eff_enabled)
+        else:
+            allowed_tools = set(persona_tools)
+        manually_disabled: Set[str] = persona_tools - allowed_tools - paused
+        withdrawn: Set[str] = persona_tools & paused
+        allowed_tools -= paused
 
         steps: List[Dict[str, Any]] = []
         trace_events: List[Dict[str, Any]] = []
         citations: List[Dict[str, Any]] = []
-        seen_citation_chips: Set[str] = set()
+        seen_chunk_ids: Set[Any] = set()
         executed_tools: List[str] = []
         tool_outputs: Dict[str, Any] = {}
         action_card: Optional[Dict[str, Any]] = None
@@ -651,8 +694,11 @@ class VietABankAgentService:
             }
         )
 
-        # Step 1.5: Compliance-safe Short-TTL Response Cache lookup (read-only queries only)
+        # Step 1.5: Compliance-safe Short-TTL Response Cache lookup (invalidated by KBM revision!)
         cache_cif = resolved_ctx.get("resolved_cif")
+        uses_kb = bool({"policy_rag_search", "kb_list_documents"} & allowed_tools)
+        kb_rev = kbm_get_revision() if uses_kb else 0
+        hub_fp = hub_docs_fingerprint({**grant, "username": username}, agent.get("kb_scope")) if uses_kb else 0
         cache_key = (
             username,
             str(grant.get("branch_id", "ALL")),
@@ -660,12 +706,14 @@ class VietABankAgentService:
             agent["id"],
             active_model,
             str(agent.get("kb_scope") or "ALL"),
+            kb_rev, hub_fp, grant.get("role_name"), agent.get("version"),
+            tuple(grant.get("org_unit_codes") or []), grant.get("can_read_confidential"),
             memory_enabled,
             tuple(sorted(allowed_tools)),
             str(cache_cif or ""),
             self._normalize_q(question),
         )
-        is_cacheable = not self._is_write_or_action_intent(question)
+        is_cacheable = kb_rev >= 0 and not self._is_write_or_action_intent(question)
         if is_cacheable and cache_key in self._response_cache:
             entry = self._response_cache[cache_key]
             age_sec = time.time() - entry["ts"]
@@ -692,7 +740,7 @@ class VietABankAgentService:
                     new_state = self.conv_mgr.update_after_turn(
                         session=session,
                         user_question=question,
-                        assistant_answer=entry["answer"],
+                        assistant_answer=strip_marks(entry["answer"]),
                         executed_tools=entry["executed_tools"],
                         active_customer_info=entry["active_customer_info"],
                         recommended_product=entry["recommended_product"],
@@ -718,6 +766,8 @@ class VietABankAgentService:
                         username=username,
                         question=question,
                         engine_mode="GEMINI_CACHE_HIT",
+                        active_model=active_model,
+                        trace_id=trace_id,
                     )
                 else:
                     # Live compliance state changed in DB -> immediately invalidate stale cache
@@ -732,6 +782,7 @@ class VietABankAgentService:
             grant=grant,
             allowed_tools=allowed_tools,
             manually_disabled=manually_disabled,
+            withdrawn=withdrawn,
             memory_block=memory_block,
         )
 
@@ -824,8 +875,8 @@ class VietABankAgentService:
                             if exec_res.get("action_card"):
                                 action_card = exec_res["action_card"]
                             for c in exec_res.get("citations") or []:
-                                if c["chip"] not in seen_citation_chips:
-                                    seen_citation_chips.add(c["chip"])
+                                if c["chunk_id"] not in seen_chunk_ids:
+                                    seen_chunk_ids.add(c["chunk_id"])
                                     citations.append(c)
 
                             fn_response_parts.append(
@@ -848,18 +899,18 @@ class VietABankAgentService:
                             "round": round_idx,
                             "duration_ms": resp["duration_ms"],
                             "note": (
-                                f"Gemini ({self.ai_svc.gemini_model}) tổng hợp từ {len(executed_tools)} công cụ"
+                                f"Gemini ({active_model}) tổng hợp từ {len(executed_tools)} công cụ"
                                 if executed_tools
-                                else f"Gemini ({self.ai_svc.gemini_model}) phản hồi / hỏi làm rõ trực tiếp"
+                                else f"Gemini ({active_model}) phản hồi / hỏi làm rõ trực tiếp"
                             ),
                         }
                     )
                     steps.append(
                         {
                             "label": (
-                                f"Gemini tổng hợp câu trả lời ({self.ai_svc.gemini_model})"
+                                f"Gemini tổng hợp câu trả lời ({active_model})"
                                 if executed_tools
-                                else f"Gemini phản hồi trực tiếp ({self.ai_svc.gemini_model})"
+                                else f"Gemini phản hồi trực tiếp ({active_model})"
                             ),
                             "duration_ms": resp["duration_ms"],
                             "status": "done",
@@ -867,8 +918,32 @@ class VietABankAgentService:
                     )
                     break
 
+            except GatewayBlocked as exc:
+                # A policy refusal is final: no local lookup, and nothing gathered so far is shown
+                engine_mode = "GATEWAY_BLOCKED"
+                final_answer = f"🔒 {exc} Vui lòng điều chỉnh câu hỏi hoặc liên hệ quản trị viên."
+                citations, tool_outputs, executed_tools = [], {}, []
+                action_card = active_customer_info = recommended_product = None
+                steps.append({"label": "AI Gateway từ chối yêu cầu theo chính sách", "duration_ms": 1, "status": "blocked"})
+                trace_events.append({"type": "llm_fallback", "round": llm_rounds or 1, "duration_ms": 0, "note": f"AI Gateway từ chối: {exc}"})
             except Exception as exc:
                 logger.warning("Gemini Function Calling loop failed, using isolated fallback: %s", exc)
+                err_brief = str(exc).splitlines()[0][:140]
+                steps.append(
+                    {
+                        "label": f"Tuyến AI gặp lỗi ({err_brief}) — chuyển sang tra cứu trực tiếp",
+                        "duration_ms": 1,
+                        "status": "warn",
+                    }
+                )
+                trace_events.append(
+                    {
+                        "type": "llm_fallback",
+                        "round": llm_rounds or 1,
+                        "duration_ms": 0,
+                        "note": f"Fallback do lỗi nhà cung cấp AI: {err_brief}",
+                    }
+                )
                 final_answer = None
 
         # Step 3: Safe isolated fallback if Gemini failed or returned empty
@@ -896,6 +971,18 @@ class VietABankAgentService:
                 recommended_product = fb["recommended_product"]
             engine_mode = "LOCAL_RAG_FALLBACK"
 
+        # Post-generation Citation Validation (strip hallucinated doc codes not in retrieved citations)
+        cite_validation = validate_citations(final_answer, citations)
+        if not cite_validation.valid:
+            logger.warning(
+                "Agent answer contained ungrounded citations=%s (trace_id=%s)",
+                cite_validation.ungrounded_doc_codes,
+                trace_id,
+            )
+            final_answer = cite_validation.sanitized_answer or final_answer
+        retrieved = citations
+        final_answer, citations = build_citations(final_answer, retrieved, question=question)
+
         ui_cards, followups = self._build_ui_cards_and_followups(
             tool_outputs=tool_outputs,
             active_customer_info=active_customer_info,
@@ -903,8 +990,9 @@ class VietABankAgentService:
             action_card=action_card,
         )
 
-        # Step 4: Store in compliance-safe short-TTL cache (read-only live Gemini answers only)
-        if is_cacheable and engine_mode == "GEMINI_LIVE" and action_card is None and final_answer:
+        propose(action_card, agent, username)
+        # Step 4: Store in compliance-safe short-TTL cache (ONLY when tools actually ran, never cache empty-tool answers)
+        if is_cacheable and engine_mode == "GEMINI_LIVE" and action_card is None and final_answer and executed_tools:
             if len(self._response_cache) >= self._cache_max_entries:
                 oldest_key = min(self._response_cache, key=lambda k: self._response_cache[k]["ts"])
                 self._response_cache.pop(oldest_key, None)
@@ -925,7 +1013,7 @@ class VietABankAgentService:
             new_state = self.conv_mgr.update_after_turn(
                 session=session,
                 user_question=question,
-                assistant_answer=final_answer,
+                assistant_answer=strip_marks(final_answer),
                 executed_tools=executed_tools,
                 active_customer_info=active_customer_info,
                 recommended_product=recommended_product,
@@ -934,6 +1022,8 @@ class VietABankAgentService:
         else:
             new_state = self.conv_mgr._clean_state(None)
             final_active_cif = None
+        if action_card and action_card.get("request_id"):
+            final_active_cif = action_card["cif"]
 
         return self._finalize(
             answer=final_answer,
@@ -956,6 +1046,10 @@ class VietABankAgentService:
             username=username,
             question=question,
             engine_mode=engine_mode,
+            active_model=active_model,
+            trace_id=trace_id,
+            citation_valid=cite_validation.valid and all(c["verified"] for c in citations),
+            retrieved=retrieved,
         )
 
     def _finalize(
@@ -980,8 +1074,13 @@ class VietABankAgentService:
         engine_mode: str,
         ui_cards: Optional[List[Dict[str, Any]]] = None,
         followups: Optional[List[str]] = None,
+        active_model: Optional[str] = None,
+        trace_id: str = "",
+        citation_valid: bool = True,
+        retrieved: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         total_ms = max(1, int((time.perf_counter() - t_start) * 1000))
+        resolved_model = active_model or str(agent.get("model_name") or self.ai_svc.gemini_model)
         event_id = self.data_svc.log_ai_event(
             "AGENT_CHAT",
             active_cif,
@@ -997,10 +1096,30 @@ class VietABankAgentService:
             active_cif,
             f"[{agent['short_name']}] {question[:110]}",
         )
+        record_turn_trace(
+            trace_id=trace_id,
+            endpoint="/api/agent/chat",
+            username=username,
+            role_name=str(grant.get("role_name") or ""),
+            agent_id=str(agent.get("id") or ""),
+            question=question,
+            active_model=resolved_model,
+            inference_params={"temperature": 0.2, "max_tokens": 1536, "llm_rounds": llm_rounds},
+            retrieved_chunks=citations if retrieved is None else retrieved,
+            answer=answer,
+            citations=citations,
+            citation_valid=citation_valid,
+            outcome_status={"LOCAL_RAG_FALLBACK": "LLM_ERROR", "GATEWAY_BLOCKED": "BLOCKED"}.get(engine_mode, "ANSWERED"),
+            latency_ms=total_ms,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+        )
         if engine_mode == "GEMINI_LIVE":
-            model_label = f"GEMINI_LIVE ({self.ai_svc.gemini_model})"
+            model_label = f"GEMINI_LIVE ({resolved_model})"
+        elif engine_mode == "GATEWAY_BLOCKED":
+            model_label = "AI Gateway từ chối"
         elif engine_mode == "GEMINI_CACHE_HIT":
-            model_label = f"MEMORY_CACHE ({self.ai_svc.gemini_model} · Live RLS/Đ11)"
+            model_label = f"MEMORY_CACHE ({resolved_model} · Live RLS/Đ11)"
         elif engine_mode == "OCI_GENAI_LIVE":
             model_label = f"OCI_GENAI_LIVE ({self.ai_svc.oci_model_id})"
         else:
@@ -1012,6 +1131,7 @@ class VietABankAgentService:
 
         return {
             "event_id": event_id,
+            "trace_id": trace_id,
             "session_id": session_id,
             "conversation_state": conversation_state,
             "answer": answer,
@@ -1029,10 +1149,12 @@ class VietABankAgentService:
                 "scope": "Toàn hàng" if grant.get("branch_id") == "ALL" else f"Chi nhánh {grant.get('branch_id')}",
             },
             "trace": {
+                "trace_id": trace_id,
                 "username": username,
                 "role_name": grant.get("role_name", "UNKNOWN"),
                 "branch_scope": grant.get("branch_id", "ALL"),
                 "pii_masked": int(grant.get("can_view_pii", 0)) == 0,
+                "citation_valid": citation_valid,
                 "events": trace_events,
                 "stats": {
                     "total_ms": total_ms,

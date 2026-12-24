@@ -32,6 +32,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    kbm_ingest_dir: str = ""
     kbm_port: int = 8100
     kbm_service_key: str = "vab-kbm-internal-secret-2026"
     kbm_jwt_secret: str = "vab-kbm-platform-jwt-secret-2026"
@@ -39,6 +40,9 @@ class Settings(BaseSettings):
     kbm_default_app_id: str = "vietabank_c360"
     kbm_db_url: str = "postgresql://kbm_user:kbm_pass_dev@127.0.0.1:5435/vietabank_kbm"
     kbm_auto_migrate: bool = True
+    kbm_seed_demo: bool = False
+    kbm_default_auto_activate: bool = True
+    kbm_allow_local_hash_embedding: bool = False
 
     minio_endpoint: str = "127.0.0.1:9000"
     minio_access_key: str = "minioadmin"
@@ -50,6 +54,10 @@ class Settings(BaseSettings):
     kbm_embedding_model: str = "gemini-embedding-001"
     kbm_embedding_dim: int = 768
     kbm_ocr_model: str = "gemini-3.5-flash-lite"
+    kbm_reranker_mode: str = "gemini"  # gemini | balanced_rrf
+    kbm_reranker_model: str = "gemini-3.5-flash-lite"
+    kbm_rerank_threshold: float = 0.42
+    kbm_min_vec_sim: float = 0.58
 
     cors_allowed_origins: str = "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:8000"
 

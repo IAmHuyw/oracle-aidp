@@ -12,15 +12,30 @@ import time
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from schemas.responses import AccessDTO, GroupDTO, GrantDTO, SourceDTO, JobDTO, RunDTO, OperationDTO
+from urllib.parse import quote
+
+from routers.kbm_hub import get_kbm_svc
+from services.kbm_client import kbm_operation
+from services.db import pg_connect
+from routers.operations import admin
 from deps.auth_deps import get_current_user
-from services.kbm_client import KBM_BASE_URL, build_kbm_headers, kbm_search
-from services.privacy_gateway import scrub_for_llm
+from services.kb_qa_service import KbQaService
+from services.kbm_client import KBM_BASE_URL, build_kbm_headers
+from services.trace_service import get_turn_trace
 
 router = APIRouter(prefix="/api/kb", tags=["Knowledge Base (KBM V2 Proxy)"])
+_kb_qa_svc: Optional[KbQaService] = None
+
+
+def configure_kb_qa_service(ai_svc: Any, data_svc: Any) -> None:
+    """Bind shared Unified LLM Gateway (ai_svc) & telemetry service into KB Q&A router."""
+    global _kb_qa_svc
+    _kb_qa_svc = KbQaService(ai_svc=ai_svc, data_svc=data_svc)
 
 
 def _handle_kbm_error(resp: httpx.Response) -> Any:
@@ -171,7 +186,7 @@ def list_kb_documents(
 
 
 @router.post("/documents")
-async def upload_kb_document(
+def upload_kb_document(
     file: UploadFile = File(...),
     title: str = Form(default=""),
     doc_code: str = Form(default=""),
@@ -197,7 +212,7 @@ async def upload_kb_document(
     user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
     headers = build_kbm_headers(user)
-    raw = await file.read()
+    raw = file.file.read()
     files = {"file": (file.filename or "document.pdf", raw, file.content_type or "application/pdf")}
     data = {
         "title": title,
@@ -244,7 +259,7 @@ def list_kb_document_versions(
 
 
 @router.post("/documents/{doc_id}/versions")
-async def create_kb_document_version(
+def create_kb_document_version(
     doc_id: int,
     file: UploadFile = File(...),
     chunk_mode: str = Form(default="HYBRID"),
@@ -254,7 +269,7 @@ async def create_kb_document_version(
     user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
     headers = build_kbm_headers(user)
-    raw = await file.read()
+    raw = file.file.read()
     files = {"file": (file.filename or "document.pdf", raw, file.content_type or "application/pdf")}
     data = {
         "chunk_mode": chunk_mode,
@@ -272,12 +287,24 @@ async def create_kb_document_version(
         raise HTTPException(status_code=503, detail=f"Lỗi cập nhật phiên bản tài liệu: {exc}") from exc
 
 
+def _hub_document(user: Any, doc_id: int) -> Optional[Dict[str, Any]]:
+    """Hub documents cited by the AI are served from the Hub, under the Hub's permissions."""
+    u = user.model_dump() if hasattr(user, "model_dump") else dict(user)
+    try:
+        return get_kbm_svc().get_indexed_document(u, doc_id)
+    except (PermissionError, LookupError) as exc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy văn bản hoặc bạn không có quyền xem.") from exc
+
+
 @router.get("/documents/{doc_id}/chunks")
 def preview_kb_chunks(
     doc_id: int,
     version_id: Optional[int] = Query(default=None),
     user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
+    hub_doc = _hub_document(user, doc_id)
+    if hub_doc:
+        return {"document": hub_doc["document"], "chunks": hub_doc["chunks"], "total": len(hub_doc["chunks"])}
     headers = build_kbm_headers(user)
     params = {"version_id": version_id} if version_id is not None else {}
     with httpx.Client(timeout=10.0) as client:
@@ -314,6 +341,13 @@ def download_kb_file(
     version_id: Optional[int] = Query(default=None),
     user: Dict[str, Any] = Depends(get_current_user),
 ) -> Response:
+    hub_doc = _hub_document(user, doc_id)
+    if hub_doc:
+        return Response(
+            content=hub_doc["data"],
+            media_type=hub_doc["document"]["mime_type"],
+            headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(hub_doc['document']['file_name'])}"},
+        )
     headers = build_kbm_headers(user)
     params = {"version_id": version_id} if version_id is not None else {}
     with httpx.Client(timeout=20.0) as client:
@@ -378,117 +412,172 @@ class KbChatTurn(BaseModel):
 
 
 class KbChatRequest(BaseModel):
+    doc_id: Optional[int] = None
     query: str = Field(..., min_length=1, max_length=1200)
     history: List[KbChatTurn] = Field(default_factory=list)
     domain_code: Optional[str] = None
     topic_code: Optional[str] = None
+    include_historical: bool = False
+    effective_at: Optional[str] = None
     top_k: int = Field(default=5, ge=1, le=8)
 
 
-def _call_gemini_kb_qa(system_prompt: str, user_prompt: str) -> Optional[str]:
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        return None
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    raw_payload = {
-        "systemInstruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1024},
-    }
-    payload, privacy = scrub_for_llm(raw_payload)
-    try:
-        with httpx.Client(timeout=28.0) as client:
-            resp = client.post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=payload,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            candidates = data.get("candidates") or []
-            if not candidates:
-                return None
-            parts = candidates[0].get("content", {}).get("parts") or []
-            text = "".join(str(p.get("text") or "") for p in parts if not p.get("thought")).strip()
-            return privacy.detokenize(text, allow_restore=True) if text else None
-    except Exception:
-        return None
+@router.get("/traces/{trace_id}")
+def get_kb_turn_trace(
+    trace_id: str,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    role = str(getattr(user, "role_name", "") or (user.get("role_name") if isinstance(user, dict) else "")).upper()
+    if role != "HO_ADMIN":
+        raise HTTPException(status_code=403, detail="FORBIDDEN: Chỉ Quản trị Hội sở (HO_ADMIN) mới được xem AI turn trace.")
+    row = get_turn_trace(trace_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy trace_id.")
+    return {"trace": row}
 
 
 @router.post("/chat")
 def chat_with_kb(
     payload: KbChatRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
     """Direct RAG Q&A Chatbot inside Knowledge Base — strictly ACL-filtered via KBM Platform (:8100)."""
-    t0 = time.perf_counter()
-    filters: Dict[str, Any] = {}
-    if payload.domain_code and payload.domain_code.upper() != "ALL":
-        filters["domain_codes"] = [payload.domain_code.strip().upper()]
-    if payload.topic_code and payload.topic_code.upper() != "ALL":
-        filters["topic_codes"] = [payload.topic_code.strip().upper()]
-
-    search_res = kbm_search(
-        user=user,
+    qa_svc = _kb_qa_svc or KbQaService()
+    trace_id = str(getattr(request.state, "trace_id", "") or "")
+    res = qa_svc.answer_question(
         query=payload.query.strip(),
+        user=user,
+        history=[t.model_dump() for t in (payload.history or [])],
+        doc_id=payload.doc_id,
+        domain_code=payload.domain_code,
+        topic_code=payload.topic_code,
+        include_historical=payload.include_historical,
+        effective_at=payload.effective_at,
         top_k=payload.top_k,
-        agent_id="kb_chatbot",
-        filters=filters or None,
+        trace_id=trace_id,
     )
-    if search_res is None:
-        raise HTTPException(status_code=503, detail="Kho tri thức hiện chưa sẵn sàng để tra cứu.")
-
-    hits = search_res.get("hits") or []
-    if not hits:
-        return {
-            "answer": (
-                "Mình chưa tìm thấy quy định hoặc tài liệu phù hợp với câu hỏi này "
-                "trong phạm vi văn bản bạn được phép truy cập. Bạn thử đổi từ khóa hoặc tìm trên toàn kho nhé."
-            ),
-            "citations": [],
-            "latency_ms": max(1, int((time.perf_counter() - t0) * 1000)),
-        }
-
-    context_blocks = []
-    for idx, h in enumerate(hits, 1):
-        context_blocks.append(
-            f"[Nguồn {idx}] {h.get('doc_code', '')} — {h.get('title', '')} "
-            f"(Mục: {h.get('section_title', '')} · Trang {h.get('page', 1)})\n"
-            f"{(h.get('full_content') or h.get('snippet') or '')[:1500]}"
-        )
-    context_text = "\n\n---\n\n".join(context_blocks)
-
-    history_lines = []
-    for turn in (payload.history or [])[-4:]:
-        who = "Người dùng" if turn.role == "user" else "Trợ lý"
-        if turn.content.strip():
-            history_lines.append(f"{who}: {turn.content.strip()[:400]}")
-    history_text = ("\n".join(history_lines) + "\n\n") if history_lines else ""
-
-    system_prompt = (
-        "Bạn là Trợ lý Tra cứu Kho tri thức nội bộ của VietABank. "
-        "CHỈ trả lời dựa trên các đoạn tài liệu được cung cấp bên dưới. "
-        "Trình bày ngắn gọn, rõ ràng bằng tiếng Việt (dùng gạch đầu dòng nếu có nhiều ý). "
-        "Luôn ghi rõ mã văn bản và số trang ở cuối ý trích dẫn, ví dụ: [KCNTT-1/2026 · tr.2]. "
-        "Nếu tài liệu không có thông tin để trả lời chính xác, hãy nói rõ là không có trong tài liệu được cung cấp, tuyệt đối không suy đoán."
-    )
-    user_prompt = (
-        f"{history_text}"
-        f"Câu hỏi hiện tại: {payload.query.strip()}\n\n"
-        f"=== TÀI LIỆU THAM KHẢO ĐƯỢC PHÉP TRUY CẬP ===\n{context_text}"
-    )
-
-    answer = _call_gemini_kb_qa(system_prompt, user_prompt)
-    if not answer:
-        # Clean deterministic fallback quoting top retrieved excerpts
-        lines = ["Dựa trên các tài liệu phù hợp nhất trong kho tri thức:"]
-        for h in hits[:3]:
-            lines.append(f"- **{h.get('doc_code', '')} (tr.{h.get('page', 1)}):** {h.get('snippet', '')}")
-        answer = "\n".join(lines)
-
+    if res.get("status") == "UNAVAILABLE":
+        raise HTTPException(status_code=503, detail=res.get("error") or "Kho tri thức hiện chưa sẵn sàng để tra cứu.")
     return {
-        "answer": answer,
-        "citations": hits,
-        "latency_ms": max(1, int((time.perf_counter() - t0) * 1000)),
+        "answer": res["answer"],
+        "citations": res.get("citations") or [],
+        "latency_ms": res.get("latency_ms", 1),
+        "abstained": bool(res.get("abstained", False)),
+        "trace_id": res.get("trace_id", trace_id),
     }
+
+
+def operation(*args, **kwargs):
+    try:
+        return _handle_kbm_error(kbm_operation(*args, **kwargs))
+    except httpx.HTTPError:
+        raise HTTPException(503, "Không kết nối được dịch vụ tri thức")
+
+
+@router.get("/groups", response_model=list[GroupDTO])
+def groups(user=Depends(admin)):
+    return operation("groups", user)
+
+
+@router.put("/groups", response_model=OperationDTO)
+def set_group(body: GroupDTO, user=Depends(admin)):
+    return operation("groups", user, "PUT", body.model_dump())
+
+
+@router.get("/grants", response_model=list[GrantDTO])
+def grants(user=Depends(admin)):
+    return operation("grants", user)
+
+
+@router.put("/grants", response_model=OperationDTO)
+def set_grant(body: GrantDTO, user=Depends(admin)):
+    return operation("grants", user, "PUT", body.model_dump())
+
+
+@router.get("/effective-access", response_model=list[AccessDTO])
+def access(target: str, doc_id: int, agent_id: str = "", user=Depends(admin)):
+    with pg_connect() as db:
+        subject = db.execute(
+            """SELECT g.username,g.role_name,g.org_unit_codes,g.can_read_confidential
+            FROM data_grant g JOIN app_users u USING(username) WHERE g.username=%s AND u.is_active=1""",
+            (target,),
+        ).fetchone()
+        if not subject:
+            raise HTTPException(404, "Không tìm thấy tài khoản hoạt động")
+        scope = None
+        if agent_id:
+            agent = db.execute(
+                """SELECT kb_scope FROM ai_agents a WHERE agent_id=%s
+                AND (status='PUBLISHED' OR created_by=%s)
+                AND tools_json::jsonb ? 'policy_rag_search'
+                AND NOT EXISTS(SELECT FROM ai_tools t WHERE NOT enabled AND a.tools_json::jsonb ? t.code)""",
+                (agent_id, target),
+            ).fetchone()
+            if not agent:
+                raise HTTPException(
+                    409, "Agent không khả dụng hoặc thiếu công cụ tra cứu"
+                )
+            scope = agent["kb_scope"]
+    return operation(
+        "effective-access", subject, params={"doc_id": doc_id}, scope=scope
+    )
+
+
+@router.get("/ingestion/sources", response_model=list[SourceDTO])
+def sources(user=Depends(admin)):
+    return operation("ingestion/sources", user)
+
+
+@router.get("/ingestion/jobs", response_model=list[JobDTO])
+def jobs(user=Depends(admin)):
+    return operation("ingestion/jobs", user)
+
+
+@router.get("/ingestion/runs", response_model=list[RunDTO])
+def runs(user=Depends(admin)):
+    return operation("ingestion/runs", user)
+
+
+@router.get("/ingestion/pipeline", response_model=SourceDTO)
+def pipeline(user=Depends(admin)):
+    return operation("ingestion/pipeline", user)
+
+
+@router.put("/ingestion/pipeline", response_model=OperationDTO)
+def configure_pipeline(body: dict, user=Depends(admin)):
+    return operation("ingestion/pipeline", user, "PUT", body)
+
+
+@router.post("/ingestion/runs", response_model=OperationDTO)
+def start_run(user=Depends(admin)):
+    return operation("ingestion/runs", user, "POST")
+
+
+@router.post("/ingestion/jobs/{job_id}/retry", response_model=OperationDTO)
+def retry_job(job_id: int, user=Depends(admin)):
+    return operation(f"ingestion/jobs/{job_id}/retry", user, "POST")
+
+
+@router.get("/ingestion/config")
+def get_ingestion_config(user=Depends(admin)):
+    with pg_connect() as db:
+        row = db.execute(
+            "SELECT value FROM ai_settings WHERE key='ingestion_config'"
+        ).fetchone()
+    val = row["value"] if row and isinstance(row["value"], dict) else {}
+    return {
+        "sources": val.get("sources") if isinstance(val.get("sources"), list) else [],
+        "pipeline": val.get("pipeline") if isinstance(val.get("pipeline"), dict) else {},
+    }
+
+
+@router.put("/ingestion/config", response_model=OperationDTO)
+def save_ingestion_config(body: dict, user=Depends(admin)):
+    from routers.operations import save as save_setting
+
+    clean = {
+        "sources": body.get("sources") if isinstance(body.get("sources"), list) else [],
+        "pipeline": body.get("pipeline") if isinstance(body.get("pipeline"), dict) else {},
+    }
+    return save_setting("ingestion_config", clean, user)

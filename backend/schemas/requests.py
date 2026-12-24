@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class LoginRequest(BaseModel):
@@ -34,6 +34,8 @@ class AgentFeedbackRequest(BaseModel):
 
 
 class AgentUpsertRequest(BaseModel):
+    rpm: int = Field(30, ge=1, le=300)
+    version: Optional[int] = None
     username: str = "admin_vietabank"
     name: str
     short_name: str = ""
@@ -53,6 +55,7 @@ class AgentPublishRequest(BaseModel):
 
 
 class CreateLeadRequest(BaseModel):
+    request_id: Optional[str] = None
     cif: str
     username: str = "admin_vietabank"
     product_code: str = ""
@@ -88,6 +91,9 @@ class SmartNoteSaveRequest(BaseModel):
     recommended_products: List[Dict[str, Any]] = []
     sentiment: str = "Tích cực"
     trigger_suppression: bool = False
+    classification: str = ""  # INCIDENT | VERIFY | GUIDE
+    ai_initial_classification: str = ""
+    override_reason: str = ""
 
 
 class WorkQueueUpdateRequest(BaseModel):
@@ -101,18 +107,6 @@ class CarePlanRequest(BaseModel):
     username: str = "admin_vietabank"
     title: str = "Kế hoạch chăm sóc NBO"
     steps: List[str] = []
-
-
-class CreateCustomerRequest(BaseModel):
-    username: str = "admin_vietabank"
-    full_name: str
-    phone: str = ""
-    email: str = ""
-    address: str = ""
-    branch_id: str = ""
-    segment: str = "Affluent"
-    rm_name: str = ""
-    total_assets: float = 500_000_000
 
 
 class BulkNoteRequest(BaseModel):
@@ -136,6 +130,8 @@ class UserCreateRequest(BaseModel):
     role_name: str = "BRANCH_RM"
     branch_id: str = "HN01"
     can_view_pii: bool = False
+    org_unit_codes: Optional[List[str]] = None
+    can_read_confidential: Optional[bool] = None
 
 
 class UserUpdateRequest(BaseModel):
@@ -145,6 +141,8 @@ class UserUpdateRequest(BaseModel):
     role_name: str = "BRANCH_RM"
     branch_id: str = "HN01"
     can_view_pii: bool = False
+    org_unit_codes: Optional[List[str]] = None
+    can_read_confidential: Optional[bool] = None
 
 
 class UserStatusRequest(BaseModel):
@@ -157,6 +155,22 @@ class UserResetPasswordRequest(BaseModel):
 
 class LeadStatusUpdateRequest(BaseModel):
     status: str
+    username: str = "admin_vietabank"
+    reason: str = ""
+    transaction_ref: str = ""
+    expected_version: Optional[int] = None
+
+
+class LeadCallbackRequest(BaseModel):
+    callback_at: str
+    note: str = ""
+    username: str = "admin_vietabank"
+
+
+class CloseIncidentRequest(BaseModel):
+    ticket_id: str = ""
+    resolution_note: str = ""
+    cooling_off_passed: bool = False
     username: str = "admin_vietabank"
 
 

@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, clearAuthToken, getAuthToken } from './lib/api'
+import { friendlyError } from './lib/format'
 import { ROLE_LABELS, T, useTheme } from './lib/theme'
 import LoginPage from './pages/LoginPage'
 import ExecutiveDashboardView from './pages/DashboardPage'
@@ -44,8 +45,13 @@ import SourceDocDrawer from './components/SourceDocDrawer'
 import CustomerQuickDrawer from './components/CustomerQuickDrawer'
 import AlertBellMenu from './components/AlertBellMenu'
 import { AidpShareModal, LeadConfirmationModal } from './components/SharedModals'
+import { AiCopilotDrawer, CommandPaletteModal, SmartNoteDrawer } from './components/WorkspaceDrawers'
 
-const VALID_TABS = new Set(['dashboard', 'list', 'c360', 'agent', 'agents', 'portfolio', 'smart-note', 'kbm', 'kbm-portal', 'ai', 'leads', 'governance', 'admin'])
+import {allNavGroups,pageTitles,VALID_TABS} from './navigation'
+import ToolRegistryPage from './pages/ToolRegistryPage'
+import AiGatewayPage from './pages/AiGatewayPage'
+import DataIngestionPage from './pages/DataIngestionPage'
+import KnowledgeAdminPage from './pages/KnowledgeAdminPage'
 
 function readInitialRoute() {
   if (typeof window === 'undefined') return { tab: 'dashboard', cif: '200001' }
@@ -67,19 +73,23 @@ export default function App() {
   const [authUser, setAuthUser] = useState(null)
   const [authChecking, setAuthChecking] = useState(true)
 
-  // 6 Template Screens + AI Agent + Governance
-  const [tab, setTab] = useState(initialRoute.tab)
+  // 1-to-1 RBAC navigation + true Back memory for Customer 360 detail view
+  const [tab, setTab] = useState(() => (initialRoute.tab === 'governance' ? 'leads' : initialRoute.tab))
+  const [prevTab, setPrevTab] = useState('list')
   const [status, setStatus] = useState(null)
 
   const [period, setPeriod] = useState('12/2026')
   const [dashboardBranch, setDashboardBranch] = useState('ALL')
-  const [globalQuery, setGlobalQuery] = useState('')
-  const [globalOpen, setGlobalOpen] = useState(false)
-  const globalInputRef = useRef(null)
+  const [dashboardRegion, setDashboardRegion] = useState('ALL')
+  const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false)
   const isPopNavRef = useRef(false)
   const hasSyncedUrlRef = useRef(false)
   const [dashboard, setDashboard] = useState(null)
+  const [dashboardError, setDashboardError] = useState(null)
   const [customerListData, setCustomerListData] = useState(null)
+  const [customersError, setCustomersError] = useState(null)
+  const [customerPickerList, setCustomerPickerList] = useState([])
+  const customerPickerLoadedForRef = useRef('')
 
   const [selectedCif, setSelectedCif] = useState(initialRoute.cif)
   const [customerDetail, setCustomerDetail] = useState(null)
@@ -89,16 +99,19 @@ export default function App() {
   const [agentLaunchPayload, setAgentLaunchPayload] = useState(null)
 
   const [leads, setLeads] = useState([])
+  const [leadsError, setLeadsError] = useState(null)
   const [policies, setPolicies] = useState([])
-  const [auditLogs, setAuditLogs] = useState([])
+  const policiesLoadedRef = useRef(false)
 
-  // Customer List filters
+  // Customer List filters & server-side pagination state
   const [search, setSearch] = useState('')
   const [segmentFilter, setSegmentFilter] = useState('ALL')
   const [branchFilter, setBranchFilter] = useState('ALL')
   const [rmFilter, setRmFilter] = useState('ALL')
   const [careFilter, setCareFilter] = useState('ALL')
   const [suppressedOnly, setSuppressedOnly] = useState(false)
+  const [listPage, setListPage] = useState(1)
+  const [listPageSize, setListPageSize] = useState(10)
 
   // Modals & Drawers
   const [showShareModal, setShowShareModal] = useState(false)
@@ -107,12 +120,33 @@ export default function App() {
   const [shareMsg, setShareMsg] = useState(null)
 
   const [leadModal, setLeadModal] = useState(null)
+  // Suggested notes come from the server with a decimal point: "9.56 tỷ" -> "9,56 tỷ"
+  const openLeadModal = (lead) =>
+    setLeadModal(lead && { ...lead, notes: String(lead.notes || '').replace(/(\d)\.(\d+)(?= (?:tỷ|tr)(?:\s|$))/g, '$1,$2') })
   const [leadSaving, setLeadSaving] = useState(false)
   const [sourceDocState, setSourceDocState] = useState(null)
   const [quickDrawerCif, setQuickDrawerCif] = useState(null)
+  const [smartNoteDrawerCust, setSmartNoteDrawerCust] = useState(null)
+  const [copilotTarget, setCopilotTarget] = useState(null)
   const [toast, setToast] = useState(null)
+  const [gwSection, setGwSection] = useState(null)
+  const [kbmSubView, setKbmSubView] = useState('')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [sidebarPinned, setSidebarPinned] = useState(true)
+
+  const ensurePolicies = async () => {
+    if (policiesLoadedRef.current) return
+    try {
+      const pol = await api.getPolicies()
+      setPolicies(pol.articles || [])
+      policiesLoadedRef.current = true
+    } catch {
+      // fallback policies are optional when KBM :8100 is live
+    }
+  }
+
+  // Reading a source next to the chat needs the width of the navigation labels
+  const sidebarCollapsed = !sidebarPinned || Boolean(sourceDocState?.index)
 
   const openSourceDoc = (pageOrCitation) => {
     if (pageOrCitation === null || pageOrCitation === undefined) {
@@ -120,31 +154,75 @@ export default function App() {
       return
     }
     if (typeof pageOrCitation === 'number') {
+      ensurePolicies()
       setSourceDocState({ page: pageOrCitation })
     } else {
+      if (!pageOrCitation.doc_id) ensurePolicies()
       setSourceDocState(pageOrCitation)
     }
   }
 
   const showToast = (msg, type = 'success') => {
-    setToast({ msg, type })
+    const clean = type === 'error' ? friendlyError(msg) : msg
+    setToast({ msg: clean, type })
     setTimeout(() => setToast(null), 3500)
   }
 
   const username = authUser?.username || ''
+  const currentUser = authUser || {
+    username: '',
+    display_name: '',
+    role_name: '',
+    branch_id: 'ALL',
+    can_view_pii: 0,
+  }
+  const perms = currentUser?.permissions
+  const allowedTabs = new Set(
+    perms?.tabs || ['dashboard', 'list', 'c360', 'portfolio', 'leads', 'agent', 'agents', 'smart-note', 'kbm', 'kbm-work', 'ai']
+  )
+  const caps = new Set(perms?.capabilities || [])
+  // These older addresses open Knowledge Admin, so they follow its visibility
+  for (const alias of ['ingestion', 'knowledge-admin'])
+    allowedTabs[allowedTabs.has('kbm-admin') ? 'add' : 'delete'](alias)
+  const canAccessAdmin = allowedTabs.has('admin')
+  const [review,setReview]=useState(false)
+  useEffect(()=>{
+    if(!username)return
+    const refresh=()=>api.getMe().then(({user})=>{
+      if(user.username!==username || user.role_name!==authUser.role_name || user.branch_id!==authUser.branch_id || user.can_view_pii!==authUser.can_view_pii || user.can_read_confidential!==authUser.can_read_confidential || JSON.stringify(user.org_unit_codes)!==JSON.stringify(authUser.org_unit_codes) || JSON.stringify(user.permissions)!==JSON.stringify(perms)) window.location.reload()
+    }).catch(err=>{if(err.status===401)window.location.reload()})
+    const interval=setInterval(refresh,60000)
+    window.addEventListener('vab:permissions',refresh)
+    window.addEventListener('focus',refresh)
+    return ()=>{clearInterval(interval);window.removeEventListener('vab:permissions',refresh);window.removeEventListener('focus',refresh)}
+  },[authUser])
 
-  const loadMeta = async () => {
+  // Dedicated, RBAC-scoped on-demand loaders (no more 8-API fanout on login!)
+  const loadStatus = async () => {
     try {
-      const [st, pol] = await Promise.all([api.getStatus(), api.getPolicies()])
+      const st = await api.getStatus()
       setStatus(st)
-      setPolicies(pol.articles || [])
     } catch (err) {
       showToast(err.message, 'error')
     }
   }
 
-  const loadCustomers = async (u = username) => {
+  const loadDashboard = async (u = username, p = period, br = dashboardBranch, rg = dashboardRegion) => {
     if (!u) return
+    setDashboardError(null)
+    try {
+      const dash = await api.getDashboard(u, p, br, rg)
+      setDashboard(dash)
+    } catch (err) {
+      const msg = friendlyError(err)
+      setDashboardError(msg)
+      showToast(msg, 'error')
+    }
+  }
+
+  const loadCustomers = async (u = username, pg = listPage, sz = listPageSize) => {
+    if (!u) return
+    setCustomersError(null)
     try {
       const res = await api.listCustomers({
         username: u,
@@ -154,38 +232,37 @@ export default function App() {
         rm_name: rmFilter,
         care_status: careFilter,
         suppressed_only: suppressedOnly,
+        page: pg,
+        page_size: sz,
       })
       setCustomerListData(res)
     } catch (err) {
-      showToast(err.message, 'error')
+      const msg = friendlyError(err)
+      setCustomersError(msg)
+      showToast(msg, 'error')
     }
   }
 
-  const loadWorkspaceData = async (u = username, p = period, br = dashboardBranch) => {
-    if (!u) return null
+  const ensureCustomerPicker = async (u = username) => {
+    if (!u || customerPickerLoadedForRef.current === u) return
+    customerPickerLoadedForRef.current = u
     try {
-      const [dash, custs, lds, logs] = await Promise.all([
-        api.getDashboard(u, p, br),
-        api.listCustomers({
-          username: u,
-          search,
-          segment: segmentFilter,
-          branch_id: branchFilter,
-          rm_name: rmFilter,
-          care_status: careFilter,
-          suppressed_only: suppressedOnly,
-        }),
-        api.listLeads(u),
-        api.getAuditLogs(u),
-      ])
-      setDashboard(dash)
-      setCustomerListData(custs)
+      const res = await api.listCustomers({ username: u, page: 1, page_size: 100 })
+      setCustomerPickerList(res.customers || [])
+    } catch {
+      customerPickerLoadedForRef.current = ''
+    }
+  }
+
+  const loadLeads = async (u = username) => {
+    if (!u) return
+    try {
+      const lds = await api.listLeads(u)
       setLeads(lds.leads || [])
-      setAuditLogs(logs.logs || [])
-      return custs
+      setLeadsError(null)
     } catch (err) {
+      setLeadsError(friendlyError(err))
       showToast(err.message, 'error')
-      return null
     }
   }
 
@@ -198,8 +275,18 @@ export default function App() {
       setCustomerDetail(d)
     } catch (err) {
       setCustomerDetail(null)
-      setDetailError(err.message)
+      setDetailError({ message: friendlyError(err), status: err.status })
     }
+  }
+
+  const refreshActiveTab = async () => {
+    if (!username) return
+    if (currentUser?.role_name === 'HO_ADMIN') loadStatus()
+    if (tab === 'dashboard' || tab === 'admin') await loadDashboard(username, period, dashboardBranch)
+    if (tab === 'list') await loadCustomers(username, listPage, listPageSize)
+    if (tab === 'c360' && selectedCif) await loadCustomer(selectedCif, username)
+    if (tab === 'leads' || tab === 'governance') await loadLeads(username)
+    showToast('Đã đồng bộ dữ liệu mới nhất')
   }
 
   // Bootstrap authentication session via HttpOnly Cookie on mount
@@ -216,6 +303,9 @@ export default function App() {
   // Listen for 401 unauthorized events from API client
   useEffect(() => {
     const onUnauth = () => {
+      setSourceDocState(null)
+      setLeads([])
+      setCustomerPickerList([])
       setAuthUser(null)
       setDashboard(null)
       setCustomerListData(null)
@@ -261,39 +351,79 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState)
   }, [authUser?.username])
 
-  // Cmd+K / Ctrl+K shortcut for Global Customer Search
+  // Cmd+K / Ctrl+K shortcut for Global Command Palette
   useEffect(() => {
     const onKey = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        globalInputRef.current?.focus()
-        setGlobalOpen(true)
-      } else if (e.key === 'Escape') {
-        setGlobalOpen(false)
+        setCmdPaletteOpen((v) => !v)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  // 1. HO_ADMIN status pills (only fetched for HO_ADMIN)
   useEffect(() => {
     if (!authUser) return
-    loadMeta()
-    loadWorkspaceData(authUser.username, period, dashboardBranch).then((custs) => {
-      const list = custs?.customers || []
-      const hasCurrent = list.some((c) => String(c.cif) === String(selectedCif))
-      const targetCif = hasCurrent ? selectedCif : list[0]?.cif
-      if (targetCif) loadCustomer(targetCif, authUser.username)
-    })
-  }, [authUser, period, dashboardBranch])
+    if (authUser.role_name === 'HO_ADMIN') {
+      loadStatus()
+    }
+  }, [authUser?.username])
 
+  // 2. Leads badge count (only fetched if user has 'leads' tab permission)
   useEffect(() => {
     if (!authUser) return
+    const userTabs = new Set(authUser.permissions?.tabs || [])
+    if (userTabs.has('leads')) {
+      loadLeads(authUser.username)
+    }
+  }, [authUser?.username])
+
+  // 3. Dashboard data (only fetched when viewing Executive View or Admin Reconciliation)
+  useEffect(() => {
+    if (!authUser) return
+    const userTabs = new Set(authUser.permissions?.tabs || [])
+    const canDash = userTabs.has('dashboard') || userTabs.has('admin') || authUser.role_name === 'HO_ADMIN' || authUser.role_name === 'BRANCH_MANAGER'
+    if (canDash && (tab === 'dashboard' || tab === 'admin')) {
+      loadDashboard(authUser.username, period, dashboardBranch, dashboardRegion)
+    }
+  }, [authUser?.username, tab, period, dashboardBranch, dashboardRegion])
+
+  // 4. Server-side paginated Customers list (only fetched when on 'list' tab)
+  useEffect(() => {
+    if (!authUser || tab !== 'list') return
     const t = setTimeout(() => {
-      loadCustomers(authUser.username)
+      loadCustomers(authUser.username, listPage, listPageSize)
     }, 180)
     return () => clearTimeout(t)
-  }, [search, segmentFilter, branchFilter, rmFilter, careFilter, suppressedOnly, authUser])
+  }, [authUser?.username, tab, search, segmentFilter, branchFilter, rmFilter, careFilter, suppressedOnly, listPage, listPageSize])
+
+  // 5. Customer 360 detail (only fetched when actually viewing 'c360')
+  useEffect(() => {
+    if (!authUser || tab !== 'c360') return
+    if (selectedCif) {
+      loadCustomer(selectedCif, authUser.username)
+    }
+    ensureCustomerPicker(authUser.username)
+  }, [authUser?.username, tab, selectedCif])
+
+  // 6. Lazy customer picker for Command Palette (Cmd+K) & standalone Smart Note
+  useEffect(() => {
+    if (!authUser) return
+    if (cmdPaletteOpen || tab === 'smart-note' || Boolean(smartNoteDrawerCust)) {
+      ensureCustomerPicker(authUser.username)
+    }
+  }, [authUser?.username, cmdPaletteOpen, tab, smartNoteDrawerCust])
+
+  // 7. Refresh Leads when explicitly opening Leads tab
+  useEffect(() => {
+    if (!authUser || (tab !== 'leads' && tab !== 'governance')) return
+    const userTabs = new Set(authUser.permissions?.tabs || [])
+    if (userTabs.has('leads')) {
+      loadLeads(authUser.username)
+    }
+  }, [authUser?.username, tab])
 
   const handleLoginSuccess = (user) => {
     setSearch('')
@@ -303,6 +433,12 @@ export default function App() {
     setRmFilter('ALL')
     setCareFilter('ALL')
     setSuppressedOnly(false)
+    setListPage(1)
+    setDashboard(null)
+    setCustomerListData(null)
+    setCustomerDetail(null)
+    setCustomerPickerList([])
+    customerPickerLoadedForRef.current = ''
     setMobileMenuOpen(false)
     setAuthUser(user)
     showToast(`Chào mừng ${user.display_name || user.username} đăng nhập hệ thống`)
@@ -315,21 +451,15 @@ export default function App() {
       // Ignore network errors on logout
     }
     clearAuthToken()
+    setSourceDocState(null)
     setAuthUser(null)
     setDashboard(null)
     setCustomerListData(null)
     setCustomerDetail(null)
+    setCustomerPickerList([])
+    customerPickerLoadedForRef.current = ''
     setLeads([])
-    setAuditLogs([])
     setMobileMenuOpen(false)
-  }
-
-  const currentUser = authUser || {
-    username: '',
-    display_name: '',
-    role_name: '',
-    branch_id: 'ALL',
-    can_view_pii: 0,
   }
 
   const handleConfirmLead = async () => {
@@ -345,8 +475,8 @@ export default function App() {
       })
       showToast(`Đã tạo Lead ${res.lead.lead_id} cho ${leadModal.full_name}`)
       setLeadModal(null)
-      await loadWorkspaceData(username, period)
-      await loadCustomer(selectedCif, username)
+      await loadLeads(username)
+      if (tab === 'c360' && selectedCif) await loadCustomer(selectedCif, username)
     } catch (err) {
       showToast(err.message, 'error')
     } finally {
@@ -358,7 +488,7 @@ export default function App() {
     try {
       await api.deleteLead(leadId, username)
       showToast(`Đã xóa Lead ${leadId}`)
-      await loadWorkspaceData(username, period)
+      await loadLeads(username)
     } catch (err) {
       showToast(err.message, 'error')
     }
@@ -370,18 +500,22 @@ export default function App() {
       const st = await api.connectAidp(shareText, shareName)
       setStatus((prev) => ({ ...prev, ...st }))
       setShareMsg({ ok: st.mode === 'LIVE_AIDP_DELTA_SHARING', text: st.message })
-      await loadWorkspaceData(username, period)
-      await loadCustomer(selectedCif, username)
+      await refreshActiveTab()
     } catch (err) {
       setShareMsg({ ok: false, text: err.message })
     }
   }
 
+  const navigateTo = (nextTab) => {
+    setTab(nextTab === 'governance' ? 'leads' : nextTab)
+  }
+
   const openCustomerIn360 = (cif) => {
     setQuickDrawerCif(null)
+    if (tab !== 'c360') setPrevTab(tab)
+    setSelectedCif(String(cif))
     setTab('c360')
     setMobileMenuOpen(false)
-    loadCustomer(cif, username)
   }
 
   const previewCustomer = (cif) => {
@@ -389,9 +523,18 @@ export default function App() {
     setQuickDrawerCif(String(cif))
   }
 
+  // Open AI Copilot Drawer in-place (no context-breaking page jump!)
   const askAiForCustomer = (custOrCif) => {
     const cif = typeof custOrCif === 'object' ? String(custOrCif.cif) : String(custOrCif)
-    const fullName = typeof custOrCif === 'object' ? custOrCif.full_name : ''
+    const fullName = typeof custOrCif === 'object' ? custOrCif.full_name || '' : ''
+    setQuickDrawerCif(null)
+    setCopilotTarget({ cif, full_name: fullName })
+  }
+
+  // Promote Copilot inquiry to full-screen AI Assistant workspace when user clicks Expand
+  const expandAiForCustomer = (custOrCif) => {
+    const cif = typeof custOrCif === 'object' ? String(custOrCif.cif) : String(custOrCif)
+    const fullName = typeof custOrCif === 'object' ? custOrCif.full_name || '' : ''
     setAgentLaunchPayload({
       id: Date.now(),
       cif,
@@ -401,23 +544,19 @@ export default function App() {
     setMobileMenuOpen(false)
   }
 
+  // Open Smart Note slide-over Drawer in-place (no page jump!)
   const openSmartNoteFor = (cust) => {
-    setSmartNoteTarget(cust)
-    setTab('smart-note')
+    if (!cust) return
+    setQuickDrawerCif(null)
+    setSmartNoteDrawerCust(cust)
     setMobileMenuOpen(false)
   }
 
   const handleFilterRmFromDashboard = (rmName) => {
     setRmFilter(rmName)
+    setListPage(1)
     setTab('list')
   }
-
-  const perms = currentUser?.permissions
-  const allowedTabs = new Set(
-    perms?.tabs || ['dashboard', 'list', 'c360', 'portfolio', 'leads', 'agent', 'agents', 'smart-note', 'ai']
-  )
-  const caps = new Set(perms?.capabilities || [])
-  const canAccessAdmin = allowedTabs.has('admin') || currentUser?.role_name === 'HO_ADMIN' || currentUser?.role_name === 'BRANCH_MANAGER'
 
   useEffect(() => {
     if (!authUser || !perms?.tabs?.length) return
@@ -427,62 +566,21 @@ export default function App() {
     }
   }, [authUser?.username, tab])
 
-  const allNavGroups = [
-    {
-      label: 'Business',
-      items: [
-        { key: 'dashboard', label: 'Executive View', icon: Gauge },
-        { key: 'list', label: 'Customer List', icon: Users },
-        { key: 'c360', label: 'Customer 360', icon: UserCheck },
-        { key: 'portfolio', label: 'RM Portfolio', icon: Target },
-        { key: 'leads', label: 'Leads', icon: Briefcase },
-      ],
-    },
-    {
-      label: 'AI Copilot',
-      items: [
-        { key: 'agent', label: 'AI Assistant', icon: Bot, badge: 'Live' },
-        { key: 'agents', label: 'My Agents', icon: Cpu },
-        { key: 'smart-note', label: 'Smart Note', icon: FileEdit, badge: 'AI' },
-        { key: 'kbm', label: 'KBM', icon: BookOpen },
-        { key: 'ai', label: 'AI Performance', icon: BarChart3 },
-      ],
-    },
-    {
-      label: 'Admin',
-      items: [{ key: 'admin', label: 'System Admin', icon: Shield }],
-    },
-  ]
-
   const navGroups = allNavGroups
     .map((g) => ({
       ...g,
-      items: g.items.filter((it) => allowedTabs.has(it.key)),
+      items: g.items.filter((it) => (it.key === 'admin' ? canAccessAdmin : allowedTabs.has(it.key))),
     }))
     .filter((g) => g.items.length > 0)
+  const flatNavItems = navGroups.flatMap((g) => g.items)
 
-  const pageTitles = {
-    dashboard: 'Executive View',
-    list: 'Customer List',
-    c360: 'Customer 360',
-    agent: 'AI Assistant · C360 & Policy RAG',
-    agents: 'My Agents',
-    portfolio: 'RM Portfolio',
-    'smart-note': 'Smart Note',
-    kbm: 'Knowledge Base',
-    ai: 'AI Performance',
-    leads: 'Leads',
-    governance: 'Leads',
-    admin: 'System Admin',
-  }
-
-  const allVisibleCustomers = customerListData?.customers || []
+  const allVisibleCustomers = customerPickerList.length > 0 ? customerPickerList : customerListData?.customers || []
 
   if (authChecking) {
     return (
       <div className="h-screen w-screen flex flex-col items-center justify-center gap-3" style={{ backgroundColor: T.pageBg }}>
         <img src="/vietabank-logo.png" alt="VietABank" className="h-10 w-auto object-contain" />
-        <div className="text-xs font-semibold animate-pulse" style={{ color: T.textMuted }}>
+        <div className="text-[13px] font-medium" style={{ color: T.textMuted }}>
           Đang xác thực phiên đăng nhập...
         </div>
       </div>
@@ -494,7 +592,7 @@ export default function App() {
   }
 
   // Standalone KBM Platform Portal (Option A: dedicated workspace without VietABank C360 sidebar)
-  if (tab === 'kbm-portal') {
+  if (tab === 'kbm-portal' && allowedTabs.has('kbm')) {
     return (
       <>
         <KbmPortalPage
@@ -513,6 +611,8 @@ export default function App() {
         />
         {toast && (
           <div
+            role={toast.type === 'error' ? 'alert' : 'status'}
+            aria-live="polite"
             className="fixed bottom-5 right-5 z-[60] px-4 py-2.5 rounded-xl shadow-xl border text-[13px] font-semibold flex items-center gap-2 fade-up"
             style={{
               backgroundColor: toast.type === 'error' ? T.errorBg : T.cardBg,
@@ -548,9 +648,7 @@ export default function App() {
           sidebarCollapsed ? 'w-[228px] lg:w-[72px]' : 'w-[228px]'
         } ${mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'}`}
         style={{
-          background: isDark
-            ? 'linear-gradient(180deg, #0b1833 0%, #071021 100%)'
-            : 'linear-gradient(180deg, #132d5e 0%, #0c1f44 100%)',
+          background: T.sidebarBg,
         }}
       >
         {/* Brand Logo + Collapse Toggle */}
@@ -563,8 +661,9 @@ export default function App() {
           {sidebarCollapsed ? (
             <button
               type="button"
-              onClick={() => setSidebarCollapsed(false)}
+              onClick={() => setSidebarPinned(true)}
               title="Mở rộng thanh điều hướng"
+              aria-label="Mở rộng thanh điều hướng"
               className="hidden lg:flex w-9 h-9 rounded-lg items-center justify-center text-white/80 hover:text-white hover:bg-white/10 cursor-pointer"
             >
               <PanelLeftOpen className="w-4 h-4" />
@@ -579,8 +678,9 @@ export default function App() {
           {!sidebarCollapsed && (
             <button
               type="button"
-              onClick={() => setSidebarCollapsed(true)}
+              onClick={() => setSidebarPinned(false)}
               title="Thu gọn thanh điều hướng"
+              aria-label="Thu gọn thanh điều hướng"
               className="hidden lg:flex p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10 cursor-pointer transition"
             >
               <PanelLeftClose className="w-4 h-4" />
@@ -601,20 +701,25 @@ export default function App() {
           {navGroups.map((group) => (
             <div key={group.label} className="space-y-0.5">
               {!sidebarCollapsed && (
-                <div className="px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-white/45">
+                <div className="px-3.5 pb-1 text-[10.5px] font-bold uppercase tracking-wider text-white/45">
                   {group.label}
                 </div>
               )}
               {group.items.map((item) => {
                 const Icon = item.icon
-                const active = tab === item.key || (item.key === 'leads' && tab === 'governance')
+                const active =
+                  tab === item.key ||
+                  (item.key === 'list' && tab === 'c360') ||
+                  (item.key === 'leads' && tab === 'governance') ||
+                  (item.key === 'kbm-admin' && (tab === 'knowledge-admin' || tab === 'ingestion'))
                 return (
                   <button
                     key={item.key}
                     type="button"
+                    aria-current={active ? 'page' : undefined}
+                    aria-label={sidebarCollapsed ? item.label : undefined}
                     title={sidebarCollapsed ? item.label : undefined}
                     onClick={() => {
-                      if (item.key === 'smart-note') setSmartNoteTarget(null)
                       setTab(item.key)
                       setMobileMenuOpen(false)
                     }}
@@ -635,7 +740,7 @@ export default function App() {
                     <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
                     {item.badge && (
                       <span
-                        className={`ml-auto text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-full text-white ${
+                        className={`ml-auto text-[10px] leading-none font-extrabold px-1.5 py-1 rounded-full text-white ${
                           sidebarCollapsed ? 'lg:hidden' : ''
                         }`}
                         style={{ backgroundColor: T.accent }}
@@ -643,16 +748,23 @@ export default function App() {
                         {item.badge}
                       </span>
                     )}
-                    {item.key === 'leads' && leads.length > 0 && (
-                      <span
-                        className={`ml-auto text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white ${
-                          sidebarCollapsed ? 'lg:hidden' : ''
-                        }`}
-                        style={{ backgroundColor: 'rgba(236,34,39,0.85)' }}
-                      >
-                        {leads.length}
-                      </span>
-                    )}
+                    {item.key === 'leads' && (() => {
+                      const openCount = leads.filter(
+                        (l) => !['CONVERTED', 'CLOSED', 'CANCELLED', 'REJECTED'].includes(String(l.status || '').toUpperCase()),
+                      ).length
+                      if (openCount <= 0) return null
+                      return (
+                        <span
+                          className={`ml-auto text-[10.5px] leading-none font-bold px-1.5 py-1 rounded-full text-white ${
+                            sidebarCollapsed ? 'lg:hidden' : ''
+                          }`}
+                          style={{ backgroundColor: 'rgba(255,255,255,0.18)' }}
+                          title={`${openCount} Lead đang mở / ${leads.length} tổng`}
+                        >
+                          {openCount}
+                        </span>
+                      )
+                    })()}
                   </button>
                 )
               })}
@@ -682,7 +794,7 @@ export default function App() {
                 }`}
               >
                 <div
-                  className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-[11px] tracking-wide text-white shrink-0 bg-white/15"
+                  className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs tracking-wide text-white shrink-0 bg-white/15"
                   title={`${fullName} (@${currentUser.username}) · ${roleMeta}`}
                 >
                   {initials}
@@ -691,7 +803,7 @@ export default function App() {
                   <div className="text-[12.5px] font-semibold text-white truncate leading-tight" title={fullName}>
                     {fullName}
                   </div>
-                  <div className="text-[10.5px] text-white/60 truncate mt-0.5 leading-tight" title={`${roleMeta} (@${currentUser.username})`}>
+                  <div className="text-xs text-white/60 truncate mt-0.5 leading-tight" title={`${roleMeta} (@${currentUser.username})`}>
                     {roleMeta}
                   </div>
                 </div>
@@ -714,7 +826,7 @@ export default function App() {
       <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         {/* Top Header Bar */}
         <header
-          className="shrink-0 px-4 sm:px-6 lg:px-8 pt-4 lg:pt-5 pb-3.5 flex items-center justify-between gap-3 sm:gap-4"
+          className="shrink-0 px-4 sm:px-6 lg:px-8 pt-4 lg:pt-5 pb-3.5 flex items-center justify-between gap-2 sm:gap-4"
           style={{ backgroundColor: T.pageBg }}
         >
           <div className="min-w-0 flex items-center gap-2 sm:gap-3">
@@ -728,119 +840,52 @@ export default function App() {
               <Menu className="w-4 h-4" />
             </button>
             {tab === 'c360' ? (
-              <button
-                type="button"
-                onClick={() => setTab('list')}
-                className="inline-flex items-center gap-1.5 text-[13px] font-semibold transition hover:opacity-80 cursor-pointer truncate"
-                style={{ color: T.textSecondary }}
-              >
-                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Quay lại Danh sách KH</span>
-              </button>
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setTab(prevTab && prevTab !== 'c360' ? prevTab : 'list')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border bg-white text-xs font-bold transition hover:bg-[#f5f8fd] cursor-pointer shrink-0"
+                  style={{ borderColor: T.cardBorder, color: T.textSecondary }}
+                >
+                  <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                  <span className="max-sm:sr-only">{pageTitles[prevTab] || 'Customers'}</span>
+                </button>
+                <span className="hidden sm:inline text-xs shrink-0" style={{ color: T.textLight }}>/</span>
+                <h1 className="text-[16px] sm:text-[18px] font-extrabold tracking-tight max-sm:break-words sm:truncate" style={{ color: T.textHeading }}>
+                  <span className="sm:hidden">C360</span>
+                  <span className="hidden sm:inline">{customerDetail?.profile?.full_name || `CIF ${selectedCif}`}</span>
+                </h1>
+              </div>
             ) : (
               <div className="flex items-center gap-2 min-w-0">
                 <h1
-                  className="text-[17px] sm:text-[21px] lg:text-[22px] font-extrabold tracking-tight truncate"
+                  className="text-[17px] sm:text-[21px] lg:text-[22px] font-extrabold tracking-tight leading-tight sm:truncate"
                   style={{ color: T.textHeading }}
                 >
                   {pageTitles[tab]}
                 </h1>
-                {tab === 'smart-note' && (
-                  <span
-                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold shrink-0"
-                    style={{ backgroundColor: T.primaryLight, color: T.primary }}
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    Trích xuất AI
-                  </span>
-                )}
               </div>
             )}
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Global Customer Quick Search (Cmd+K) */}
-            <div className="relative hidden md:block w-56 lg:w-64">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 pointer-events-none" style={{ color: T.textLight }} />
-              <input
-                ref={globalInputRef}
-                value={globalQuery}
-                onFocus={() => setGlobalOpen(true)}
-                onBlur={() => setTimeout(() => setGlobalOpen(false), 160)}
-                onChange={(e) => {
-                  setGlobalQuery(e.target.value)
-                  setGlobalOpen(true)
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && globalQuery.trim()) {
-                    const q = globalQuery.trim().toLowerCase()
-                    const first = allVisibleCustomers.find(
-                      (c) => String(c.cif).includes(q) || (c.full_name || '').toLowerCase().includes(q)
-                    )
-                    if (first) {
-                      previewCustomer(first.cif)
-                      setGlobalQuery('')
-                      setGlobalOpen(false)
-                    }
-                  }
-                }}
-                placeholder="Tìm nhanh CIF / Tên KH... (⌘K)"
-                className="w-full pl-8 pr-3 py-1.5 rounded-full text-xs border bg-white focus:outline-none transition"
-                style={{ borderColor: T.cardBorder, color: T.textHeading }}
-              />
-              {globalOpen && globalQuery.trim().length > 0 && (
-                <div
-                  className="absolute right-0 mt-1.5 w-80 rounded-xl border shadow-xl overflow-hidden z-50 bg-white"
-                  style={{ borderColor: T.cardBorder }}
-                >
-                  {(() => {
-                    const q = globalQuery.trim().toLowerCase()
-                    const hits = allVisibleCustomers
-                      .filter((c) => String(c.cif).includes(q) || (c.full_name || '').toLowerCase().includes(q))
-                      .slice(0, 6)
-                    if (hits.length === 0) {
-                      return (
-                        <div className="px-3 py-3 text-xs text-center" style={{ color: T.textMuted }}>
-                          Không tìm thấy khách hàng khớp "{globalQuery}"
-                        </div>
-                      )
-                    }
-                    return hits.map((c) => (
-                      <button
-                        key={c.cif}
-                        type="button"
-                        onMouseDown={(e) => {
-                          e.preventDefault()
-                          previewCustomer(c.cif)
-                          setGlobalQuery('')
-                          setGlobalOpen(false)
-                        }}
-                        className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-[#f0f5fc] transition cursor-pointer"
-                        style={{ borderBottom: `1px solid ${T.divider}` }}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold truncate" style={{ color: T.textHeading }}>
-                            {c.full_name}
-                          </div>
-                          <div className="text-[10.5px]" style={{ color: T.textMuted }}>
-                            CIF {c.cif} · {c.branch_id} · {c.segment}
-                          </div>
-                        </div>
-                        {c.sales_suppressed ? (
-                          <span className="text-[10px] font-bold shrink-0" style={{ color: T.errorDark }}>
-                            Chặn bán
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-semibold shrink-0" style={{ color: T.primary }}>
-                            Xem 360 ›
-                          </span>
-                        )}
-                      </button>
-                    ))
-                  })()}
-                </div>
-              )}
-            </div>
+            {/* Compact Command Palette Trigger (replaces redundant second search bar) */}
+            <button
+              type="button"
+              onClick={() => setCmdPaletteOpen(true)}
+              aria-label="Tìm nhanh khách hàng hoặc chuyển trang (Command K)"
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs border bg-white hover:bg-[#f5f8fd] transition cursor-pointer"
+              style={{ borderColor: T.cardBorder, color: T.textMuted }}
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">Tìm nhanh…</span>
+              <kbd
+                className="hidden md:inline-block px-1.5 py-0.5 rounded text-[10.5px] font-mono border"
+                style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}
+              >
+                ⌘K
+              </kbd>
+            </button>
 
             {/* Real-time RM Alert Bell */}
             <AlertBellMenu
@@ -868,75 +913,27 @@ export default function App() {
               )}
             </button>
 
-            {/* Technical AI Engine & AIDP Pills — shown ONLY to HO_ADMIN to keep RM/Business topbar clean */}
-            {currentUser?.role_name === 'HO_ADMIN' && (
-              <>
-                <div
-                  className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-semibold border bg-white"
-                  style={{
-                    borderColor:
-                      status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
-                        ? '#b8e4cf'
-                        : T.cardBorder,
-                    color:
-                      status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
-                        ? T.successDark
-                        : T.textSecondary,
-                  }}
-                  title={status?.ai_model || 'Local RAG'}
-                >
-                  <span
-                    className="w-1.5 h-1.5 rounded-full"
-                    style={{
-                      backgroundColor:
-                        status?.ai_mode === 'GEMINI_LIVE' || status?.ai_mode === 'OCI_GENAI_LIVE'
-                          ? T.success
-                          : T.primary,
-                    }}
-                  />
-                  {status?.ai_mode === 'GEMINI_LIVE'
-                    ? 'Gemini Live'
-                    : status?.ai_mode === 'OCI_GENAI_LIVE'
-                      ? 'OCI GenAI Live'
-                      : 'Local Policy RAG'}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setShowShareModal(true)}
-                  className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-semibold border transition hover:shadow-xs cursor-pointer"
-                  style={{
-                    backgroundColor:
-                      status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? T.successBg : T.primaryLight,
-                    borderColor:
-                      status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? '#b8e4cf' : '#c3d6f5',
-                    color:
-                      status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? T.successDark : T.primaryDark,
-                  }}
-                >
-                  <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{
-                      backgroundColor:
-                        status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? T.success : T.primary,
-                    }}
-                  />
-                  <span>{status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? 'AIDP Live' : 'Nối AIDP (.share)'}</span>
-                </button>
-              </>
+            {import.meta.env.VITE_C360_DEMO&&<span className="text-xs font-semibold">Demo</span>}
+            {['dashboard', 'list', 'c360', 'portfolio', 'leads', 'ai'].includes(tab) && currentUser?.role_name === 'HO_ADMIN' && (
+              <button
+                type="button"
+                onClick={() => setShowShareModal(true)}
+                className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer"
+                style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.textSecondary }}
+                title={status?.ai_model || status?.ai_mode || 'Kết nối AIDP (.share)'}
+              >
+                {status?.mode === 'LIVE_AIDP_DELTA_SHARING' && <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: T.success }} />}
+                {status?.mode === 'LIVE_AIDP_DELTA_SHARING' ? 'AIDP Live' : 'Nối AIDP'}
+              </button>
             )}
 
             <button
               type="button"
-              onClick={() => {
-                loadMeta()
-                loadWorkspaceData(username, period, dashboardBranch)
-                if (tab === 'c360') loadCustomer(selectedCif, username)
-                showToast('Đã đồng bộ dữ liệu mới nhất')
-              }}
+              onClick={refreshActiveTab}
               className="p-2 rounded-lg bg-white border hover:bg-[#f5f8fd] transition cursor-pointer"
               style={{ borderColor: T.cardBorder, color: T.textSecondary }}
               title="Làm mới dữ liệu"
+              aria-label="Làm mới dữ liệu"
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
@@ -946,6 +943,8 @@ export default function App() {
         {/* Toast Notification */}
         {toast && (
           <div
+            role={toast.type === 'error' ? 'alert' : 'status'}
+            aria-live="polite"
             className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-lg text-xs font-semibold flex items-center gap-2 text-white fade-up"
             style={{ backgroundColor: toast.type === 'error' ? T.error : T.success }}
           >
@@ -959,37 +958,55 @@ export default function App() {
         )}
 
         {/* Scrollable Content Canvas */}
-        <main className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 pb-8 lg:pb-10">
-          {tab === 'dashboard' && (
+        <main
+          className={
+            ['kbm', 'kbm-work', 'kbm-admin', 'ingestion', 'knowledge-admin'].includes(tab)
+              ? 'flex-1 min-h-0 overflow-hidden p-0'
+              : 'flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 pb-8 lg:pb-10'
+          }
+        >
+          {tab === 'dashboard' && allowedTabs.has('dashboard') && (
             <ExecutiveDashboardView
               dashboard={dashboard}
+              error={dashboardError}
+              onRetry={() => loadDashboard(username, period, dashboardBranch, dashboardRegion)}
               username={username}
               period={period}
               onChangePeriod={setPeriod}
               branchId={dashboardBranch}
               onChangeBranch={setDashboardBranch}
+              region={dashboardRegion}
+              onChangeRegion={setDashboardRegion}
               canFilterBranch={currentUser?.branch_id === 'ALL'}
               canOpenLeads={allowedTabs.has('leads')}
+              canOpenPortfolio={allowedTabs.has('portfolio')}
               onOpenSuppressedList={() => {
                 setSuppressedOnly(true)
+                setListPage(1)
                 setTab('list')
               }}
               onOpenCustomer={previewCustomer}
-              onNavigate={setTab}
+              onNavigate={navigateTo}
               onFilterRm={handleFilterRmFromDashboard}
             />
           )}
 
-          {tab === 'list' && (
+          {tab === 'list' && allowedTabs.has('list') && (
             <CustomerListView
               username={username}
               customerListData={customerListData}
-              canCreateCustomer={caps.has('create_customer')}
+              error={customersError}
+              onRetry={() => loadCustomers(username, listPage, listPageSize)}
+              page={listPage}
+              setPage={setListPage}
+              pageSize={listPageSize}
+              setPageSize={setListPageSize}
               canCreateLead={caps.has('create_lead')}
               canCreateSmartNote={caps.has('create_smart_note')}
+              canCloseIncident={caps.has('close_incident')}
               canAssignRm={caps.has('manage_branch_users')}
               canFilterBranch={currentUser?.branch_id === 'ALL'}
-              canExport={currentUser?.role_name !== 'BRANCH_TELESALES'}
+              canExport={true}
               search={search}
               setSearch={setSearch}
               segmentFilter={segmentFilter}
@@ -1005,34 +1022,36 @@ export default function App() {
               onOpenCustomer={previewCustomer}
               onOpenSmartNoteFor={openSmartNoteFor}
               onAskAiForCustomer={askAiForCustomer}
-              onReload={() => loadWorkspaceData(username, period)}
+              onReload={() => loadCustomers(username, listPage, listPageSize)}
               showToast={showToast}
             />
           )}
 
-          {tab === 'c360' && (
+          {tab === 'c360' && allowedTabs.has('c360') && (
             <Customer360View
               username={username}
               status={status}
               selectedCif={selectedCif}
               customerDetail={customerDetail}
               detailError={detailError}
+              onRetryDetail={() => loadCustomer(selectedCif, username)}
               visibleCustomers={allVisibleCustomers}
               canCreateLead={caps.has('create_lead')}
               canCreateSmartNote={caps.has('create_smart_note')}
-              onSelectCif={(cif) => loadCustomer(cif, username)}
-              onOpenLeadModal={setLeadModal}
+              canCloseIncident={caps.has('close_incident')}
+              onSelectCif={(cif) => setSelectedCif(String(cif))}
+              onOpenLeadModal={openLeadModal}
               onOpenPdfPage={openSourceDoc}
               onAskAiForCustomer={askAiForCustomer}
+              onOpenSmartNoteFor={openSmartNoteFor}
               onRefreshCustomer={() => {
                 loadCustomer(selectedCif, username)
-                loadWorkspaceData(username, period)
               }}
               showToast={showToast}
             />
           )}
 
-          {tab === 'agent' && (
+          {tab === 'agent' && allowedTabs.has('agent') && (
             <AiAgentWorkspace
               username={username}
               currentUser={currentUser}
@@ -1041,18 +1060,17 @@ export default function App() {
               onOpenCitation={openSourceDoc}
               onOpenCustomer360={openCustomerIn360}
               onLeadCreated={() => {
-                loadWorkspaceData(username, period)
-                if (selectedCif) loadCustomer(selectedCif, username)
+                if (allowedTabs.has('leads')) loadLeads(username)
               }}
               onGoToLeads={() => {
-                loadWorkspaceData(username, period)
+                if (allowedTabs.has('leads')) loadLeads(username)
                 setTab('leads')
               }}
               showToast={showToast}
             />
           )}
 
-          {tab === 'agents' && (
+          {tab === 'agents' && allowedTabs.has('agents') && (
             <AgentBuilderPage
               username={username}
               currentUser={currentUser}
@@ -1065,51 +1083,96 @@ export default function App() {
                 setTab('agent')
                 setMobileMenuOpen(false)
               }}
+              onOpenGateway={
+                allowedTabs.has('gateway')
+                  ? () => {
+                      setGwSection('budget')
+                      setTab('gateway')
+                    }
+                  : undefined
+              }
               showToast={showToast}
             />
           )}
 
-          {tab === 'portfolio' && (
+          {tab === 'portfolio' && allowedTabs.has('portfolio') && (
             <RmPortfolioView
               username={username}
               status={status}
               customers={allVisibleCustomers}
               onOpenCustomer={previewCustomer}
               onAskAiForCustomer={askAiForCustomer}
-              onOpenLeadModal={setLeadModal}
+              onOpenSmartNoteFor={openSmartNoteFor}
+              onOpenLeadModal={openLeadModal}
               onOpenPdfPage={openSourceDoc}
-              onDataChanged={() => loadWorkspaceData(username, period)}
+              onDataChanged={() => {
+                if (allowedTabs.has('leads')) loadLeads(username)
+              }}
               showToast={showToast}
             />
           )}
 
-          {tab === 'smart-note' && (
+          {tab === 'smart-note' && allowedTabs.has('smart-note') && (
             <SmartNoteWorkspace
               key={smartNoteTarget ? `sn-${smartNoteTarget.cif}` : `sn-standalone-${username}`}
               username={username}
               customers={allVisibleCustomers}
               lockedCustomer={smartNoteTarget}
               onSaved={() => {
-                loadWorkspaceData(username, period)
-                if (selectedCif) loadCustomer(selectedCif, username)
+                if (tab === 'c360' && selectedCif) loadCustomer(selectedCif, username)
               }}
               showToast={showToast}
             />
           )}
 
-          {tab === 'kbm' && (
-            <KnowledgeBasePage
-              currentUser={currentUser}
-              canManageKb={caps.has('manage_kb')}
-              onOpenSourceDoc={openSourceDoc}
+          {tab === 'tools' && allowedTabs.has(tab) && <ToolRegistryPage showToast={showToast} />}
+          {tab === 'gateway' && allowedTabs.has(tab) && (
+            <AiGatewayPage
+              initialSection={gwSection}
+              onSectionHandled={() => setGwSection(null)}
               showToast={showToast}
             />
           )}
+          {['kbm', 'kbm-work', 'kbm-admin', 'ingestion', 'knowledge-admin'].includes(tab) &&
+            allowedTabs.has(tab) && (
+              <KnowledgeBasePage
+                section={
+                  tab === 'kbm-work'
+                    ? 'work'
+                    : tab === 'kbm-admin' || tab === 'knowledge-admin' || tab === 'ingestion'
+                      ? 'admin'
+                      : 'vault'
+                }
+                initialView={
+                  kbmSubView ||
+                  (tab === 'ingestion' ? 'processing' : review ? 'reviews' : '')
+                }
+                onInitialViewConsumed={() => {
+                  if (kbmSubView) setKbmSubView('')
+                  if (review) setReview(false)
+                }}
+                onSwitchSection={(nextSec, subView) => {
+                  const next = nextSec === 'work' ? 'kbm-work' : nextSec === 'admin' ? 'kbm-admin' : 'kbm'
+                  if (!allowedTabs.has(next)) {
+                    showToast(`Màn hình ${pageTitles[next]} chưa được mở cho vai trò của bạn.`, 'error')
+                    return
+                  }
+                  if (subView) setKbmSubView(subView)
+                  setTab(next)
+                }}
+                onOpenSourceDoc={openSourceDoc}
+                showToast={showToast}
+              />
+            )}
 
-          {tab === 'ai' && (
+          {tab === 'ai' && allowedTabs.has('ai') && (
             <AiPerformanceView
               username={username}
               canFilterBranch={currentUser?.branch_id === 'ALL'}
+              onOpenCustomer={previewCustomer}
+              onDataChanged={() => {
+                if (allowedTabs.has('leads')) loadLeads(username)
+              }}
               showToast={showToast}
             />
           )}
@@ -1117,17 +1180,11 @@ export default function App() {
           {(tab === 'leads' || tab === 'governance') && allowedTabs.has('leads') && (
             <GovernanceView
               leads={leads}
-              dashboard={dashboard}
-              policies={policies}
-              auditLogs={auditLogs}
+              loadError={leadsError}
               username={username}
-              canDeleteLead={caps.has('delete_lead')}
-              canUpdateLead={caps.has('create_lead')}
               canFilterBranch={currentUser?.branch_id === 'ALL'}
-              onReload={() => loadWorkspaceData(username, period, dashboardBranch)}
-              onDeleteLead={handleDeleteLead}
+              onReload={() => loadLeads(username)}
               onOpenCustomer={previewCustomer}
-              onOpenPdfPage={openSourceDoc}
               showToast={showToast}
             />
           )}
@@ -1136,18 +1193,48 @@ export default function App() {
             <AdminPage
               currentUser={currentUser}
               dashboard={dashboard}
-              policies={policies}
-              auditLogs={auditLogs}
-              onReloadWorkspace={() => loadWorkspaceData(username, period)}
+              onReloadWorkspace={() => loadDashboard(username, period, dashboardBranch)}
               onOpenCustomer={previewCustomer}
-              onOpenPdfPage={openSourceDoc}
               showToast={showToast}
             />
           )}
         </main>
       </div>
 
-      {/* ================= SHARED MODALS & SOURCE DOCUMENT DRAWER ================= */}
+      {/* ================= SHARED MODALS & IN-PLACE WORKSPACE DRAWERS ================= */}
+      <CommandPaletteModal
+        open={cmdPaletteOpen}
+        onClose={() => setCmdPaletteOpen(false)}
+        customers={allVisibleCustomers}
+        navItems={flatNavItems}
+        onSelectCustomer={previewCustomer}
+        onOpenFull360={openCustomerIn360}
+        onNavigate={navigateTo}
+      />
+
+      <SmartNoteDrawer
+        customer={smartNoteDrawerCust}
+        username={username}
+        customers={allVisibleCustomers}
+        onClose={() => setSmartNoteDrawerCust(null)}
+        onAskAi={askAiForCustomer}
+        onSaved={() => {
+          if (tab === 'list') loadCustomers(username, listPage, listPageSize)
+          if (tab === 'c360' && selectedCif) loadCustomer(selectedCif, username)
+        }}
+        showToast={showToast}
+      />
+
+      <AiCopilotDrawer
+        target={copilotTarget}
+        username={username}
+        onClose={() => setCopilotTarget(null)}
+        onExpandFull={expandAiForCustomer}
+        onOpenCitation={openSourceDoc}
+        onOpenFull360={openCustomerIn360}
+        showToast={showToast}
+      />
+
       <AidpShareModal
         open={showShareModal}
         onClose={() => setShowShareModal(false)}
@@ -1169,12 +1256,11 @@ export default function App() {
       <CustomerQuickDrawer
         cif={quickDrawerCif}
         username={username}
+        canCreateSmartNote={caps.has('create_smart_note')}
         onClose={() => setQuickDrawerCif(null)}
         onOpenFull360={(cif) => openCustomerIn360(cif)}
-        onAskAboutCustomer={(cif, fullName) => {
-          setQuickDrawerCif(null)
-          askAiForCustomer({ cif, full_name: fullName })
-        }}
+        onOpenSmartNote={(cust) => openSmartNoteFor(cust)}
+        onAskAboutCustomer={(cust) => askAiForCustomer(cust)}
       />
 
       <LeadConfirmationModal

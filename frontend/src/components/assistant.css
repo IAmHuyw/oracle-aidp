@@ -1,0 +1,776 @@
+/* ================= VietABank AI Assistant Workspace (unified 12px radius & flat surface) ================= */
+.vab-gpt-shell {
+  height: 100%;
+  min-height: 540px;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--vab-card-border);
+  background: var(--vab-card-bg);
+}
+
+/* Left Chat History Sidebar (ChatGPT-style) */
+.vab-gpt-sidebar {
+  width: 232px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--vab-warm-bg);
+  border-right: 1px solid var(--vab-divider);
+  transition: width 0.2s ease, opacity 0.2s ease;
+  overflow: hidden;
+}
+html.dark .vab-gpt-sidebar {
+  background: #0b1426;
+}
+.vab-gpt-sidebar.is-closed {
+  width: 0;
+  border-right-color: transparent;
+  opacity: 0;
+  pointer-events: none;
+}
+.vab-gpt-sidebar-backdrop {
+  display: none;
+}
+@media (max-width: 1023px) {
+  .vab-gpt-sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 40;
+    width: 276px;
+    max-width: 84vw;
+    box-shadow: 12px 0 32px rgba(15, 31, 61, 0.16);
+  }
+  .vab-gpt-sidebar.is-closed {
+    transform: translateX(-100%);
+    width: 276px;
+  }
+  .vab-gpt-sidebar-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 35;
+    background: rgba(10, 18, 34, 0.38);
+    backdrop-filter: blur(1px);
+  }
+}
+
+.vab-gpt-side-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 10px 6px;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.vab-gpt-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--vab-text-secondary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+  flex-shrink: 0;
+}
+.vab-gpt-icon-btn:hover:not(:disabled) {
+  background: var(--vab-deep-warm-bg);
+  color: var(--vab-text-heading);
+}
+.vab-gpt-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.vab-gpt-newchat-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: calc(100% - 20px);
+  margin: 2px 10px 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--vab-text-heading);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.15s ease;
+}
+.vab-gpt-newchat-btn:hover:not(:disabled) {
+  background: var(--vab-deep-warm-bg);
+}
+.vab-gpt-newchat-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vab-gpt-hist-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 2px 8px 12px;
+}
+.vab-gpt-hist-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--vab-text-muted);
+  padding: 10px 10px 5px;
+  letter-spacing: 0.01em;
+}
+.vab-gpt-hist-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 10px;
+  padding: 2px 4px 2px 0;
+  margin-bottom: 2px;
+  transition: background-color 0.14s ease;
+}
+.vab-gpt-hist-item:hover {
+  background: var(--vab-deep-warm-bg);
+}
+.vab-gpt-hist-item.is-active {
+  background: var(--vab-primary-light);
+}
+.vab-gpt-hist-main {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 7px 6px 7px 10px;
+  cursor: pointer;
+}
+.vab-gpt-hist-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--vab-text-heading);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
+}
+.vab-gpt-hist-item.is-active .vab-gpt-hist-title {
+  font-weight: 600;
+  color: var(--vab-primary-dark);
+}
+.vab-gpt-hist-meta {
+  font-size: 11px;
+  color: var(--vab-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+.vab-gpt-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--vab-text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+  flex-shrink: 0;
+}
+.vab-gpt-hist-item:hover .vab-gpt-pin-btn,
+.vab-gpt-pin-btn.is-pinned {
+  opacity: 1;
+}
+.vab-gpt-pin-btn.is-pinned {
+  color: var(--vab-primary);
+}
+.vab-gpt-pin-btn:hover {
+  background: rgba(30, 68, 133, 0.1);
+  color: var(--vab-primary);
+}
+.vab-gpt-side-foot {
+  padding: 10px 14px;
+  border-top: 1px solid var(--vab-divider);
+  font-size: 11px;
+  color: var(--vab-text-muted);
+  line-height: 1.45;
+  flex-shrink: 0;
+}
+
+/* Main Column */
+.vab-gpt-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--vab-card-bg);
+}
+
+/* Minimal ChatGPT Top Bar */
+.vab-gpt-topbar {
+  height: 54px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+  border-bottom: 1px solid transparent;
+  background: var(--vab-card-bg);
+  z-index: 20;
+}
+.vab-gpt-topbar.has-messages {
+  border-bottom-color: var(--vab-divider);
+}
+
+/* Model / Agent Picker (ChatGPT style) */
+.vab-gpt-model-wrap {
+  position: relative;
+}
+.vab-gpt-model-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 11px;
+  border: none;
+  background: transparent;
+  color: var(--vab-text-heading);
+  font-size: 14.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+  max-width: 100%;
+}
+.vab-gpt-model-btn:hover:not(:disabled) {
+  background: var(--vab-warm-bg);
+}
+.vab-gpt-model-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.vab-gpt-model-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--vab-primary-light);
+  color: var(--vab-primary);
+  line-height: 1.3;
+}
+.vab-gpt-model-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 312px;
+  max-width: calc(100vw - 32px);
+  border-radius: 16px;
+  border: 1px solid var(--vab-card-border);
+  background: var(--vab-card-bg);
+  box-shadow: 0 12px 34px rgba(15, 31, 61, 0.14);
+  padding: 6px;
+  z-index: 60;
+}
+html.dark .vab-gpt-model-menu {
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.45);
+}
+.vab-gpt-model-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.vab-gpt-model-item:hover {
+  background: var(--vab-warm-bg);
+}
+.vab-gpt-model-item.is-selected {
+  background: var(--vab-primary-light);
+}
+
+/* Subtle Ghost Action Button in Topbar */
+.vab-gpt-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--vab-text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+}
+.vab-gpt-ghost-btn:hover {
+  background: var(--vab-warm-bg);
+  color: var(--vab-text-heading);
+}
+.vab-gpt-ghost-btn.is-active {
+  background: var(--vab-primary-light);
+  color: var(--vab-primary-dark);
+  border-color: rgba(30, 68, 133, 0.18);
+}
+
+/* Collapsible Advanced Drawer Strip */
+.vab-gpt-adv-strip {
+  padding: 10px 16px;
+  background: var(--vab-warm-bg);
+  border-bottom: 1px solid var(--vab-divider);
+  flex-shrink: 0;
+}
+
+/* Centered Empty Hero (Signature ChatGPT Landing) */
+.vab-gpt-empty-wrap {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 20px 16px;
+}
+.vab-gpt-empty-center {
+  width: 100%;
+  max-width: 740px;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+  padding: 12px 0 20px;
+}
+.vab-gpt-greeting {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.vab-gpt-greeting h2 {
+  font-size: clamp(22px, 2.5vw, 28px);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--vab-text-heading);
+  margin: 0;
+  line-height: 1.25;
+}
+.vab-gpt-greeting p {
+  font-size: 13px;
+  color: var(--vab-text-muted);
+  margin: 0;
+  max-width: 560px;
+}
+
+/* Floating Rounded ChatGPT Composer */
+.vab-gpt-composer-shell {
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
+}
+.vab-gpt-composer {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--vab-card-border);
+  background: var(--vab-card-bg);
+  padding: 12px 14px 10px 16px;
+  transition: border-color 0.16s ease;
+}
+.vab-gpt-composer:focus-within {
+  border-color: var(--vab-primary);
+}
+html.dark .vab-gpt-composer {
+  background: #132038;
+  border-color: #253b61;
+}
+html.dark .vab-gpt-composer:focus-within {
+  border-color: #4d83e8;
+}
+.vab-gpt-textarea,
+html.dark .vab-gpt-textarea {
+  width: 100%;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  resize: none;
+  background: transparent !important;
+  color: var(--vab-text-heading);
+  font-family: inherit;
+  font-size: 14.5px;
+  line-height: 1.5;
+  min-height: 26px;
+  max-height: 168px;
+  overflow-y: auto;
+  padding: 2px 4px 6px 0;
+}
+.vab-gpt-textarea::placeholder {
+  color: var(--vab-text-muted);
+}
+.vab-gpt-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+.vab-gpt-composer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--vab-card-border);
+  background: transparent;
+  color: var(--vab-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.vab-gpt-composer-pill:hover {
+  background: var(--vab-warm-bg);
+  color: var(--vab-text-heading);
+}
+.vab-gpt-composer-pill.is-active {
+  background: var(--vab-primary-light);
+  border-color: rgba(30, 68, 133, 0.28);
+  color: var(--vab-primary-dark);
+}
+.vab-gpt-send-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--vab-primary);
+  color: #ffffff;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+  flex-shrink: 0;
+}
+html.dark .vab-gpt-send-btn {
+  background: var(--vab-primary);
+  color: #ffffff;
+}
+.vab-gpt-send-btn:hover:not(:disabled) {
+  opacity: 0.88;
+  transform: scale(1.03);
+}
+.vab-gpt-send-btn:disabled,
+html.dark .vab-gpt-send-btn:disabled {
+  background: var(--vab-divider);
+  color: var(--vab-text-light);
+  cursor: not-allowed;
+  transform: none;
+}
+
+.assist-heading,.assist-actions,.assist-heading button,.assist-list button{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:600}
+.assist-heading,.assist-list small{color:var(--vab-text-muted)}
+.assist-heading button,.assist-actions button{color:var(--vab-primary,#204584);cursor:pointer;min-height:32px}
+.assist-picks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.assist-picks .vab-gpt-prompt-card{border-radius:12px;min-width:0;font-size:13px;min-height:52px}
+.assist-picks svg,.assist-list svg{flex:none}
+.assist-picks span,.vab-gpt-greeting p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.assist-library{display:flex;flex-direction:column;padding:14px 18px;gap:10px;max-height:70dvh;min-width:0}
+.assist-library>input,.assist-library select{width:100%;min-width:0;flex:none;background:var(--vab-card-bg);border:1px solid var(--vab-card-border);border-radius:10px;padding:10px;font-size:14px;text-overflow:ellipsis}
+.assist-actions{flex-wrap:wrap;font-size:12px}
+.assist-actions label{margin-right:auto}
+.assist-list{max-height:45dvh;overflow:auto;overscroll-behavior:contain}
+.assist-list button{width:100%;min-height:48px;border-top:1px solid var(--vab-card-border);text-align:left;cursor:pointer;padding:10px;overflow-wrap:anywhere}
+.assist-list button:hover{background:var(--vab-warm-bg)}
+.assist-list small{display:block;margin-top:3px;font-size:12px;font-weight:400}
+.assist-list i{flex:none;width:34px;border-radius:20px;padding:3px;background:#8997aa}
+.assist-list i:after{content:"";display:block;width:14px;height:14px;background:white;border-radius:50%}
+.assist-list [aria-checked=true] i{background:var(--vab-primary)}
+.assist-list [aria-checked=true] i:after{margin-left:auto}
+.vab-gpt-main .vab-gpt-model-menu{max-height:min(48dvh,380px);overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain}
+@media(max-width:700px){.assist-picks{grid-template-columns:minmax(0,1fr)}.assist-picks .vab-gpt-prompt-card{min-height:42px}.assist-picks span{-webkit-line-clamp:1}}
+/* Suggestion Pills & Clean Prompt Grid below Composer */
+.vab-gpt-sug-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.vab-gpt-cat-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.vab-gpt-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--vab-card-border);
+  background: var(--vab-card-bg);
+  color: var(--vab-text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.vab-gpt-cat-pill:hover {
+  background: var(--vab-warm-bg);
+  color: var(--vab-text-heading);
+}
+.vab-gpt-cat-pill.is-active {
+  background: var(--vab-primary-light);
+  border-color: rgba(30, 68, 133, 0.32);
+  color: var(--vab-primary-dark);
+}
+.vab-gpt-prompt-grid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.vab-gpt-prompt-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--vab-card-border);
+  background: var(--vab-card-bg);
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+.vab-gpt-prompt-card:hover {
+  background: var(--vab-warm-bg);
+  border-color: rgba(30, 68, 133, 0.32);
+  transform: translateY(-1px);
+}
+.vab-gpt-prompt-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--vab-text-heading);
+  line-height: 1.35;
+}
+.vab-gpt-prompt-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--vab-warm-bg);
+  color: var(--vab-text-muted);
+  text-transform: uppercase;
+  flex-shrink: 0;
+  letter-spacing: 0.02em;
+}
+
+/* Conversation Thread (Authentic ChatGPT Stream) */
+.vab-gpt-thread-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 20px 28px;
+}
+.vab-gpt-thread-inner {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.vab-gpt-user-row {
+  display: flex;
+  justify-content: flex-end;
+}
+.vab-gpt-user-bubble {
+  max-width: 76%;
+  padding: 11px 18px;
+  border-radius: 22px;
+  background: #eef3fa;
+  color: var(--vab-text-heading);
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+html.dark .vab-gpt-user-bubble {
+  background: #1a2a46;
+  color: #f1f5f9;
+}
+
+.vab-gpt-ai-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  border-radius: 14px;
+  padding: 4px 6px;
+  transition: background-color 0.15s ease;
+}
+.vab-gpt-ai-row.is-trace-selected {
+  background: rgba(30, 68, 133, 0.035);
+  box-shadow: inset 2.5px 0 0 var(--vab-primary);
+  padding-left: 12px;
+}
+html.dark .vab-gpt-ai-row.is-trace-selected {
+  background: rgba(59, 130, 246, 0.08);
+}
+.vab-gpt-ai-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--vab-card-border);
+  background: var(--vab-card-bg);
+  color: var(--vab-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.vab-gpt-ai-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 14px;
+}
+.vab-gpt-thought-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 4px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--vab-text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.vab-gpt-thought-btn:hover {
+  background: var(--vab-warm-bg);
+  color: var(--vab-text-heading);
+}
+.vab-gpt-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+.vab-gpt-action-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.vab-gpt-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--vab-text-muted);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.vab-gpt-mini-btn:hover {
+  background: var(--vab-warm-bg);
+  color: var(--vab-text-heading);
+}
+.vab-gpt-mini-btn.is-up {
+  color: var(--vab-success-dark);
+  background: var(--vab-success-bg);
+}
+.vab-gpt-mini-btn.is-down {
+  color: var(--vab-error-dark);
+  background: var(--vab-error-bg);
+}
+
+/* Bottom Docked Composer Area */
+.vab-gpt-dock {
+  flex-shrink: 0;
+  padding: 8px 20px 10px;
+  background: var(--vab-card-bg);
+}
+.vab-gpt-quota-foot {
+  width: 100%;
+  max-width: 740px;
+  margin: 6px auto 0;
+  display: flex;
+  justify-content: center;
+  opacity: 0.85;
+}
+.vab-gpt-quota-foot > div {
+  justify-content: center;
+  font-size: 11px !important;
+}
+
+/* Right Execution Trace Inspector Panel */
+.vab-gpt-trace {
+  width: 360px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--vab-divider);
+  background: var(--vab-card-bg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+@media (max-width: 1023px) {
+  .vab-gpt-trace {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    z-index: 45;
+    border-left: none;
+  }
+}
+
+/* Thinking pulse dot */
+@keyframes vabGptPulse {
+  0%, 100% { transform: scale(0.88); opacity: 0.5; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
+.vab-gpt-pulse-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--vab-primary);
+  animation: vabGptPulse 1.2s ease-in-out infinite;
+  display: inline-block;
+}
+.vab-gpt-shell{height:calc(100dvh - 108px);min-height:460px;color:var(--vab-text-body)}
+.vab-gpt-shell .vab-gpt-model-wrap{min-width:0;flex:1}
+.vab-gpt-shell .vab-gpt-model-btn{max-width:100%}
+.vab-gpt-shell .vab-gpt-model-menu{max-width:calc(100vw - 80px);z-index:30}
+.vab-gpt-empty-wrap .vab-gpt-greeting h2{font-size:20px;font-weight:700}
+.vab-gpt-empty-wrap .vab-gpt-empty-center{gap:21px}
+.vab-gpt-empty-wrap .vab-gpt-composer{border-radius:12px}
+.vab-gpt-shell .vab-gpt-prompt-card{justify-content:flex-start;width:100%;max-width:none;text-align:left}
+.vab-gpt-shell .vab-gpt-prompt-card span{min-width:0}
+.vab-gpt-shell .vab-gpt-hist-main{text-align:left;cursor:pointer}
+.vab-gpt-shell .vab-gpt-topbar{position:relative}
+@media(max-width:720px){.vab-gpt-shell{height:calc(100dvh - 90px)}.vab-gpt-empty-wrap{padding:12px}.assist-picks{grid-template-columns:100%}.vab-gpt-topbar{padding:0 7px;gap:3px}.vab-gpt-model-badge{display:none}.vab-gpt-adv-strip{max-height:38vh;overflow:auto}}

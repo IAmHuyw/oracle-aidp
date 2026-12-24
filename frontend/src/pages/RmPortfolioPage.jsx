@@ -23,10 +23,12 @@ import {
   Zap,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { friendlyError, humanizeBankingText } from '../lib/format'
 import VabSelect from '../components/VabSelect'
+import { EmptyState, ErrorState, PaginationBar, TableSkeleton } from '../components/StatePrimitives'
 import RecommendationFeedbackModal from '../components/RecommendationFeedbackModal'
-import { avatarColor, fmtVnd, getInitials, SectionCard, SegmentPill, T } from '../lib/theme'
-import SmartNoteWorkspace from './SmartNotePage'
+import LeadDetailDrawer, { slaBadgeStyle } from '../components/LeadDetailDrawer'
+import { avatarColor, fmtVnd, getInitials, PageTabs, SectionCard, SegmentPill, T } from '../lib/theme'
 
 export default function RmPortfolioView({
   username,
@@ -34,6 +36,7 @@ export default function RmPortfolioView({
   customers = [],
   onOpenCustomer,
   onAskAiForCustomer,
+  onOpenSmartNoteFor,
   onOpenLeadModal,
   onOpenPdfPage,
   onDataChanged,
@@ -41,16 +44,21 @@ export default function RmPortfolioView({
 }) {
   const [subTab, setSubTab] = useState('portfolio') // portfolio | today
   const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
   const [productFilter, setProductFilter] = useState('ALL')
   const [priorityFilter, setPriorityFilter] = useState('ALL')
   const [search, setSearch] = useState('')
+  const [oppPage, setOppPage] = useState(1)
+  const [oppPageSize, setOppPageSize] = useState(10)
   const [workFilter, setWorkFilter] = useState('all')
   const [workPage, setWorkPage] = useState(1)
+  const [workPageSize, setWorkPageSize] = useState(8)
   const [activeTodayCust, setActiveTodayCust] = useState(null)
-  const [noteDrawerOpen, setNoteDrawerOpen] = useState(false)
   const [feedbackTarget, setFeedbackTarget] = useState(null)
+  const [activeLeadId, setActiveLeadId] = useState(null)
 
   const loadPortfolio = async () => {
+    setError(null)
     try {
       const res = await api.getRmPortfolio({
         username,
@@ -70,11 +78,14 @@ export default function RmPortfolioView({
         setActiveTodayCust(match)
       }
     } catch (err) {
-      showToast?.(err.message, 'error')
+      const msg = friendlyError(err)
+      setError(msg)
+      showToast?.(msg, 'error')
     }
   }
 
   useEffect(() => {
+    setOppPage(1)
     loadPortfolio()
   }, [username, productFilter, priorityFilter, search])
 
@@ -99,84 +110,62 @@ export default function RmPortfolioView({
       customers.find((c) => String(c.cif) === String(cif)) ||
       (data?.today?.work_queue || []).find((w) => String(w.cif) === String(cif))
     if (found) setActiveTodayCust(found)
-    if (openDrawer) setNoteDrawerOpen(true)
+    if (openDrawer && found) onOpenSmartNoteFor?.(found)
   }
 
   if (!data) {
-    return (
-      <div className="py-16 text-center text-xs" style={{ color: T.textMuted }}>
-        Đang tải Danh mục RM...
-      </div>
-    )
+    if (error) {
+      return <ErrorState title="Không tải được Danh mục RM" message={error} onRetry={loadPortfolio} />
+    }
+    return <TableSkeleton rows={5} kpiCount={4} label="Đang tải Danh mục RM" />
   }
 
+  const opportunityQueue = data.opportunity_queue || []
+  const oppTotalPages = Math.max(1, Math.ceil(opportunityQueue.length / oppPageSize))
+  const safeOppPage = Math.min(oppPage, oppTotalPages)
+  const pagedOpportunities = opportunityQueue.slice((safeOppPage - 1) * oppPageSize, safeOppPage * oppPageSize)
+
   const workQueue = data.today?.work_queue || []
-  const filteredWork = workFilter === 'all' ? workQueue : workQueue.filter((w) => w.type === workFilter)
-  const pageSize = 6
-  const totalPages = Math.max(1, Math.ceil(filteredWork.length / pageSize))
-  const pagedWork = filteredWork.slice((workPage - 1) * pageSize, workPage * pageSize)
+  const filteredWork =
+    workFilter === 'all'
+      ? workQueue
+      : workFilter === 'high'
+      ? workQueue.filter((w) => w.priority === 'High')
+      : workQueue.filter((w) => w.type === workFilter)
+  const totalPages = Math.max(1, Math.ceil(filteredWork.length / workPageSize))
+  const safeWorkPage = Math.min(workPage, totalPages)
+  const pagedWork = filteredWork.slice((safeWorkPage - 1) * workPageSize, safeWorkPage * workPageSize)
 
   return (
-    <div className="space-y-4 fade-up">
-      {/* Sub-tab Switcher (matches Template Zk: Portfolio / All Customers & Today / My Day) */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-2.5">
-          {[
-            { key: 'portfolio', label: 'Danh mục', sub: 'Tất cả KH' },
-            { key: 'today', label: 'Hôm nay', sub: 'Việc cần làm' },
-          ].map((t) => {
-            const active = subTab === t.key
-            return (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => setSubTab(t.key)}
-                className="inline-flex items-baseline gap-2 px-4 py-2 rounded-xl border transition cursor-pointer"
-                style={{
-                  backgroundColor: active ? T.primary : T.cardBg,
-                  borderColor: active ? T.primary : T.cardBorder,
-                }}
-              >
-                <span className="text-[13.5px] font-extrabold" style={{ color: active ? '#ffffff' : T.textHeading }}>
-                  {t.label}
-                </span>
-                <span className="text-[11px] font-semibold" style={{ color: active ? 'rgba(255,255,255,0.7)' : T.textLight }}>
-                  / {t.sub}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-
-        <div className="flex items-center gap-2">
+    <div className="space-y-5 fade-up">
+      {/* Unified Underline Page Tabs (removed duplicate Refresh button already in global header) */}
+      <PageTabs
+        tabs={[
+          { key: 'portfolio', label: 'Danh mục cơ hội', count: opportunityQueue.length },
+          { key: 'today', label: 'Việc cần làm hôm nay', count: workQueue.length },
+        ]}
+        activeKey={subTab}
+        onChange={setSubTab}
+        right={
           <span
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-white border"
-            style={{ borderColor: T.cardBorder, color: T.textBody }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-white border"
+            style={{ borderColor: T.cardBorder, color: T.textSecondary }}
           >
             <Calendar className="w-3.5 h-3.5" style={{ color: T.primary }} />
             Tháng 12/2026
           </span>
-          <button
-            type="button"
-            onClick={loadPortfolio}
-            className="p-2 rounded-lg bg-white border hover:bg-[#f5f8fd] cursor-pointer"
-            style={{ borderColor: T.cardBorder, color: T.textSecondary }}
-            title="Làm mới"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+        }
+      />
 
       {/* ================= SUB-TAB 1: PORTFOLIO (ALL CUSTOMERS) ================= */}
-      {subTab === 'portfolio' && (
+      {subTab === 'portfolio' && data && (
         <div className="space-y-6">
           {/* 1. Sản phẩm chỉ tiêu (KPI) — 6 Spacious Progress Cards (3x2 up to 2xl) */}
           <SectionCard
             title="Sản phẩm chỉ tiêu (KPI)"
             action={
               <span
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold"
                 style={{ backgroundColor: T.primaryLight, color: T.primary }}
               >
                 <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: T.primary }} />
@@ -185,28 +174,28 @@ export default function RmPortfolioView({
             }
             bodyClassName="px-5 pb-5 pt-2"
           >
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,148px),1fr))] gap-3">
               {data.kpi_targets.map((k) => (
                 <div
                   key={k.key}
                   className="p-3 rounded-xl border bg-white space-y-2 hover:shadow-xs transition min-w-0"
-                  style={{ borderColor: T.cardBorder, borderTopWidth: 3, borderTopColor: k.color }}
+                  style={{ borderColor: T.cardBorder }}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold truncate" style={{ color: T.textMuted }}>
                       {k.label}
                     </span>
-                    <span className="text-[16px] font-extrabold tabular-nums" style={{ color: k.color }}>
+                    <span className="text-[16px] font-extrabold tabular-nums" style={{ color: T.textHeading }}>
                       {k.progress}%
                     </span>
                   </div>
                   <div className="w-full h-2 rounded-full overflow-hidden" style={{ backgroundColor: T.divider }}>
                     <div
                       className="h-full rounded-full transition-all"
-                      style={{ width: `${k.progress}%`, backgroundColor: k.color }}
+                      style={{ width: `${k.progress}%`, backgroundColor: T.primary }}
                     />
                   </div>
-                  <div className="text-[11px] pt-0.5 font-bold tabular-nums whitespace-nowrap truncate" style={{ color: T.textHeading }}>
+                  <div className="text-xs pt-0.5 font-bold tabular-nums whitespace-nowrap truncate" style={{ color: T.textHeading }}>
                     {k.current}
                   </div>
                 </div>
@@ -219,37 +208,36 @@ export default function RmPortfolioView({
             title="Cơ hội kinh doanh"
             action={
               <span
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold"
                 style={{ backgroundColor: T.blueBg, color: T.blue }}
               >
-                7 nhóm
+                {data.business_opportunities.length} nhóm
               </span>
             }
             bodyClassName="px-5 pb-5 pt-2"
           >
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,130px),1fr))] gap-2.5">
               {data.business_opportunities.map((opp) => {
                 const active = productFilter === opp.key
+                const cleanLabel = opp.label === 'DEPOSIT' || opp.label === 'Deposit' ? 'Tiền gửi' : opp.label
                 return (
                   <button
                     key={opp.key}
                     type="button"
                     onClick={() => setProductFilter(active ? 'ALL' : opp.key)}
-                    className="text-left px-3 py-2.5 rounded-xl border transition cursor-pointer hover:shadow-xs flex flex-col justify-start min-w-0"
+                    className="text-left px-3.5 py-3 rounded-xl border transition cursor-pointer flex flex-col justify-start min-w-0"
                     style={{
                       backgroundColor: active ? T.primaryLight : T.cardBg,
-                      borderColor: active ? opp.color : T.cardBorder,
-                      borderTopWidth: 3,
-                      borderTopColor: opp.color,
+                      borderColor: active ? T.primary : T.cardBorder,
                     }}
                   >
-                    <div className="text-[11px] font-bold uppercase tracking-wide leading-snug truncate" style={{ color: T.textMuted }}>
-                      {opp.label}
+                    <div className="text-[12.5px] font-semibold leading-snug truncate" style={{ color: T.textSecondary }}>
+                      {cleanLabel}
                     </div>
-                    <div className="text-[26px] font-extrabold tabular-nums tracking-tight leading-none mt-1.5" style={{ color: T.textHeading }}>
+                    <div className="text-[24px] font-bold tabular-nums tracking-tight leading-none mt-1.5" style={{ color: T.textHeading }}>
                       {opp.value}
                     </div>
-                    <div className="text-[11.5px] mt-1.5 leading-snug truncate" title={opp.sub} style={{ color: T.textSecondary }}>
+                    <div className="text-[12px] mt-1.5 leading-snug truncate" title={opp.sub} style={{ color: T.textMuted }}>
                       {opp.sub}
                     </div>
                   </button>
@@ -259,7 +247,7 @@ export default function RmPortfolioView({
           </SectionCard>
 
           {/* 3. AI Opportunity Queue */}
-          <div className="rounded-2xl border overflow-hidden" style={{ backgroundColor: T.deepWarmBg, borderColor: T.cardBorder }}>
+          <div className="rounded-2xl border overflow-hidden" style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }}>
             <div className="p-4 flex items-center justify-between gap-3 flex-wrap" style={{ borderBottom: `1px solid ${T.divider}` }}>
               <div className="flex items-center gap-2.5">
                 <span
@@ -273,11 +261,8 @@ export default function RmPortfolioView({
                     <h3 className="text-[15.5px] font-extrabold" style={{ color: T.textHeading }}>
                       Danh sách cơ hội AI
                     </h3>
-                    <span
-                      className="text-[10px] font-extrabold px-2 py-0.5 rounded-full text-white"
-                      style={{ backgroundColor: T.accent }}
-                    >
-                      ƯU TIÊN CAO
+                    <span className="text-xs font-semibold" style={{ color: T.textSecondary }}>
+                      ({opportunityQueue.length})
                     </span>
                   </div>
                 </div>
@@ -287,12 +272,15 @@ export default function RmPortfolioView({
                 <VabSelect
                   value={productFilter}
                   onChange={setProductFilter}
-                  menuMinWidth={170}
+                  menuMinWidth={190}
                   options={[
                     { value: 'ALL', label: 'Tất cả sản phẩm' },
-                    { value: 'Thẻ', label: 'Thẻ' },
-                    { value: 'Deposit', label: 'Tiền gửi' },
+                    { value: 'Deposit', label: 'Deposit / Tiền gửi' },
                     { value: 'CASA', label: 'CASA' },
+                    { value: 'Thẻ', label: 'Thẻ tín dụng' },
+                    { value: 'Vay', label: 'Vay' },
+                    { value: 'Bảo hiểm', label: 'Bảo hiểm' },
+                    { value: 'Retention', label: 'Cần giữ chân' },
                   ]}
                 />
                 <VabSelect
@@ -320,23 +308,45 @@ export default function RmPortfolioView({
             </div>
 
             <div className="overflow-x-auto bg-white">
-              <table className="w-full text-left border-collapse text-xs">
+              <table className="w-full text-left border-collapse text-[13px]">
                 <thead>
                   <tr style={{ borderBottom: `1px solid ${T.cardBorder}`, backgroundColor: T.deepWarmBg }}>
                     <th className="py-2.5 px-4 lbl">Khách hàng</th>
                     <th className="py-2.5 px-3 lbl">Phân khúc</th>
                     <th className="py-2.5 px-3 lbl">Nhóm SP</th>
-                    <th className="py-2.5 px-3 lbl">Gợi ý (NBO)</th>
-                    <th className="py-2.5 px-3 lbl text-center">Điểm AI</th>
+                    <th className="py-2.5 px-3 lbl">Gợi ý sản phẩm</th>
+                    <th className="py-2.5 px-3 lbl text-right">Độ phù hợp</th>
                     <th className="py-2.5 px-3 lbl">Lý do chính</th>
                     <th className="py-2.5 px-3 lbl">Ưu tiên</th>
                     <th className="py-2.5 px-4 lbl text-right">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {data.opportunity_queue.map((row) => (
+                  {pagedOpportunities.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-4">
+                        <EmptyState
+                          icon={Target}
+                          title="Không có cơ hội phù hợp bộ lọc"
+                          description="Thử thay đổi nhóm sản phẩm, mức độ ưu tiên hoặc từ khóa tìm kiếm."
+                          actionLabel={
+                            productFilter !== 'ALL' || priorityFilter !== 'ALL' || search.trim()
+                              ? 'Xóa bộ lọc'
+                              : undefined
+                          }
+                          onAction={() => {
+                            setProductFilter('ALL')
+                            setPriorityFilter('ALL')
+                            setSearch('')
+                          }}
+                          compact
+                        />
+                      </td>
+                    </tr>
+                  ) : (
+                    pagedOpportunities.map((row) => (
                     <tr
-                      key={row.cif}
+                      key={row.opp_id || `${row.cif}-${row.product_kpi}`}
                       className="hover:bg-[#f5f8fd] transition"
                       style={{ borderBottom: `1px solid ${T.divider}` }}
                     >
@@ -347,7 +357,7 @@ export default function RmPortfolioView({
                           className="flex items-center gap-2.5 text-left cursor-pointer"
                         >
                           <div
-                            className="w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-bold text-white shrink-0"
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0"
                             style={{ backgroundColor: avatarColor(row.full_name) }}
                           >
                             {getInitials(row.full_name)}
@@ -356,7 +366,7 @@ export default function RmPortfolioView({
                             <div className="font-bold hover:underline whitespace-nowrap" style={{ color: T.textHeading }}>
                               {row.full_name}
                             </div>
-                            <div className="text-[10.5px] font-mono whitespace-nowrap" style={{ color: T.textMuted }}>
+                            <div className="text-xs font-mono whitespace-nowrap" style={{ color: T.textMuted }}>
                               CIF {row.cif} · {row.branch_id}
                             </div>
                           </div>
@@ -367,35 +377,35 @@ export default function RmPortfolioView({
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <span
-                          className="px-2 py-0.5 rounded-md font-bold text-[11px] whitespace-nowrap"
+                          className="px-2 py-0.5 rounded-md font-bold text-xs whitespace-nowrap"
                           style={{
-                            backgroundColor: row.product_kpi === 'Thẻ' ? T.warningBg : row.product_kpi === 'Deposit' ? T.successBg : T.purpleBg,
-                            color: row.product_kpi === 'Thẻ' ? T.warning : row.product_kpi === 'Deposit' ? T.successDark : T.purple,
+                            backgroundColor: T.grayBg,
+                            color: T.grayText,
                           }}
                         >
                           {row.product_kpi}
                         </span>
                       </td>
-                      <td className="py-3 px-3 font-semibold min-w-[180px]" style={{ color: T.textHeading }}>
+                      <td className="py-3 px-3 font-semibold min-w-[130px]" style={{ color: T.textHeading }}>
                         {row.recommendation}
                       </td>
                       <td className="py-3 px-3 text-center whitespace-nowrap">
                         <span
                           className="inline-flex items-center justify-center px-2.5 py-0.5 rounded-full font-extrabold tabular-nums whitespace-nowrap"
                           style={{
-                            backgroundColor: row.score >= 85 ? T.successBg : T.warningBg,
-                            color: row.score >= 85 ? T.successDark : T.warning,
+                            backgroundColor: T.warmBg,
+                            color: T.textHeading,
                           }}
                         >
                           {row.score}%
                         </span>
                       </td>
-                      <td className="py-3 px-3 min-w-[200px] max-w-[260px]" style={{ color: T.textSecondary }}>
+                      <td className="py-3 px-3 min-w-[135px] max-w-[260px]" style={{ color: T.textSecondary }}>
                         {row.driver}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <span
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold whitespace-nowrap"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold whitespace-nowrap"
                           style={{
                             backgroundColor: row.priority === 'High' ? T.errorBg : row.priority === 'Medium' ? T.warningBg : T.divider,
                             color: row.priority === 'High' ? T.errorDark : row.priority === 'Medium' ? T.warning : T.textSecondary,
@@ -403,29 +413,40 @@ export default function RmPortfolioView({
                         >
                           <span
                             className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: row.priority === 'High' ? T.error : row.priority === 'Medium' ? T.primary : T.textMuted }}
+                            style={{ backgroundColor: row.priority === 'High' ? T.error : row.priority === 'Medium' ? T.warning : T.textMuted }}
                           />
                           {row.priority === 'High' ? 'Cao' : row.priority === 'Medium' ? 'Trung bình' : 'Thấp'}
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenLeadModal?.({
-                                cif: row.cif,
-                                full_name: row.full_name,
-                                product_code: row.product_code,
-                                product_name: row.recommendation,
-                                notes: row.driver,
-                              })
-                            }
-                            className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-white cursor-pointer"
-                            style={{ backgroundColor: T.primary }}
-                          >
-                            Tạo Lead
-                          </button>
+                          {row.can_create_lead === false ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenCustomer(row.cif)}
+                              className="px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer"
+                              style={{ backgroundColor: T.errorBg, borderColor: '#eab7aa', color: T.errorDark }}
+                            >
+                              Xử lý sự cố
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenLeadModal?.({
+                                  cif: row.cif,
+                                  full_name: row.full_name,
+                                  product_code: row.product_code,
+                                  product_name: row.recommendation,
+                                  notes: row.driver,
+                                })
+                              }
+                              className="px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer"
+                              style={{ borderColor: T.cardBorder, color: T.primaryDark }}
+                            >
+                              Tạo Lead
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() =>
@@ -440,6 +461,7 @@ export default function RmPortfolioView({
                             className="p-1.5 rounded-lg border bg-white hover:bg-[#f5f8fd] cursor-pointer"
                             style={{ borderColor: T.cardBorder, color: T.primary }}
                             title="Hẹn follow-up"
+                            aria-label="Hẹn follow-up"
                           >
                             <CalendarClock className="w-3.5 h-3.5" />
                           </button>
@@ -457,6 +479,7 @@ export default function RmPortfolioView({
                             className="p-1.5 rounded-lg border bg-white hover:bg-[#fdecec] cursor-pointer"
                             style={{ borderColor: T.cardBorder, color: T.errorDark }}
                             title="Từ chối khuyến nghị & ghi nhận lý do"
+                            aria-label="Từ chối khuyến nghị & ghi nhận lý do"
                           >
                             <ThumbsDown className="w-3.5 h-3.5" />
                           </button>
@@ -466,66 +489,63 @@ export default function RmPortfolioView({
                             className="p-1.5 rounded-lg border bg-white hover:bg-[#f5f8fd] cursor-pointer"
                             style={{ borderColor: T.cardBorder, color: T.textSecondary }}
                             title="Xem nhanh Customer 360"
+                            aria-label="Xem nhanh Customer 360"
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </td>
                     </tr>
-                  ))}
+                  ))
+                  )}
                 </tbody>
               </table>
             </div>
+            {opportunityQueue.length > 0 && (
+              <PaginationBar
+                page={safeOppPage}
+                pageSize={oppPageSize}
+                total={opportunityQueue.length}
+                onPageChange={setOppPage}
+                onPageSizeChange={setOppPageSize}
+                itemLabel="cơ hội"
+              />
+            )}
           </div>
         </div>
       )}
 
       {/* ================= SUB-TAB 2: TODAY (MY DAY) ================= */}
-      {subTab === 'today' && (
+      {subTab === 'today' && data && (
         <div className="space-y-4">
           {/* Full-Width Today Workspace */}
           <div className="space-y-4">
-            {/* 6 Today KPIs */}
-            <div className="bg-white rounded-2xl border p-4" style={{ borderColor: T.cardBorder }}>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-                {data.today.kpis.map((k, idx) => (
-                  <div
-                    key={k.key}
-                    className="p-3 rounded-xl border"
-                    style={{
-                      backgroundColor: idx === 0 ? T.sidebarBg : T.cardBg,
-                      borderColor: idx === 0 ? T.sidebarBg : T.cardBorder,
-                    }}
-                  >
-                    <div className="text-[10px] font-bold uppercase tracking-wide truncate" style={{ color: idx === 0 ? 'rgba(255,255,255,0.65)' : T.textMuted }}>
+            {/* 6 Today KPIs — single unified strip without nested boxes */}
+            <div className="bg-white rounded-xl border overflow-hidden" style={{ borderColor: T.cardBorder }}>
+              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x" style={{ borderColor: T.divider }}>
+                {data.today.kpis.map((k) => (
+                  <div key={k.key} className="p-4" style={{ borderColor: T.divider }}>
+                    <div className="text-[12.5px] font-medium truncate" style={{ color: T.textSecondary }}>
                       {k.label}
                     </div>
-                    <div className="text-[22px] font-extrabold tabular-nums mt-1 leading-tight" style={{ color: idx === 0 ? '#ffffff' : k.color }}>
+                    <div className="text-[22px] font-bold tabular-nums mt-1.5 leading-tight" style={{ color: T.textHeading }}>
                       {k.value}
                     </div>
                     {k.progress !== undefined && (
-                      <div className="w-full h-1.5 rounded-full overflow-hidden mt-1.5" style={{ backgroundColor: T.divider }}>
-                        <div className="h-full rounded-full" style={{ width: `${k.progress}%`, backgroundColor: k.color }} />
+                      <div className="w-full h-1.5 rounded-full overflow-hidden mt-2" style={{ backgroundColor: T.divider }}>
+                        <div className="h-full rounded-full" style={{ width: `${k.progress}%`, backgroundColor: T.primary }} />
                       </div>
                     )}
-                    <div className="text-[10px] mt-1 truncate" style={{ color: idx === 0 ? 'rgba(255,255,255,0.75)' : T.textSecondary }}>
-                      {k.sub}
+                    <div className="text-[12px] mt-1.5 truncate" style={{ color: T.textMuted }}>
+                      {String(k.sub || '').replace(/(\d+)\.(\d+)/g, '$1,$2')}
                     </div>
                   </div>
                 ))}
               </div>
             </div>
 
-            {/* AI Suggested Focus (4 cards) */}
-            <div className="rounded-2xl border p-4 space-y-3" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="w-1 h-4.5 rounded-xs" style={{ backgroundColor: T.primary }} />
-                  <h3 className="text-[15px] font-extrabold" style={{ color: T.textHeading }}>
-                    Gợi ý ưu tiên hôm nay
-                  </h3>
-                </div>
-              </div>
+            {/* AI Suggested Focus — clean 2-column priority bar without boxed sparkles slop */}
+            <SectionCard title="Gợi ý ưu tiên hôm nay" bodyClassName="px-5 pb-4 pt-1">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {data.today.suggested_focus.map((f, i) => (
                   <button
@@ -535,22 +555,19 @@ export default function RmPortfolioView({
                       setWorkFilter(f.filter_type)
                       setWorkPage(1)
                     }}
-                    className="flex items-center gap-3 p-3 rounded-xl bg-white border text-left hover:border-[#1e4485] transition cursor-pointer"
-                    style={{ borderColor: T.cardBorder }}
+                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg text-left hover:opacity-90 transition cursor-pointer"
+                    style={{ backgroundColor: T.warmBg }}
                   >
-                    <span
-                      className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-                      style={{ backgroundColor: f.bg, color: f.color }}
-                    >
-                      <Sparkles className="w-4 h-4" />
-                    </span>
-                    <span className="text-xs font-bold leading-snug" style={{ color: T.textHeading }}>
+                    <span className="text-[13px] font-semibold leading-snug" style={{ color: T.textHeading }}>
                       {f.title}
+                    </span>
+                    <span className="text-[12px] font-semibold shrink-0" style={{ color: T.primaryDark }}>
+                      Lọc →
                     </span>
                   </button>
                 ))}
               </div>
-            </div>
+            </SectionCard>
 
             {/* Priority Work Queue */}
             <div className="bg-white rounded-2xl border overflow-hidden" style={{ borderColor: T.cardBorder }}>
@@ -559,7 +576,7 @@ export default function RmPortfolioView({
                   <span className="text-[15px] font-extrabold" style={{ color: T.textHeading }}>
                     Công việc ưu tiên
                   </span>
-                  <span className="px-2 py-0.5 rounded-full text-[11px] font-extrabold text-white" style={{ backgroundColor: T.error }}>
+                  <span className="px-2 py-0.5 rounded-full text-xs font-extrabold text-white" style={{ backgroundColor: T.grayBg, color: T.grayText }}>
                     {data.today.counts.all}
                   </span>
                 </div>
@@ -569,7 +586,9 @@ export default function RmPortfolioView({
               <div className="px-4 pb-3 flex flex-wrap gap-1.5">
                 {[
                   { key: 'all', label: 'Tất cả', count: data.today.counts.all },
+                  { key: 'high', label: 'Ưu tiên cao', count: data.today.counts.high ?? 0 },
                   { key: 'service', label: 'Vấn đề DV', count: data.today.counts.service },
+                  { key: 'callback', label: 'Lịch hẹn Lead', count: data.today.counts.callback ?? 0 },
                   { key: 'maturity', label: 'Đáo hạn', count: data.today.counts.maturity },
                   { key: 'followup', label: 'Sau 48h hạ nhiệt', count: data.today.counts.followup },
                   { key: 'opportunity', label: 'Cơ hội NBO', count: data.today.counts.opportunity },
@@ -598,19 +617,45 @@ export default function RmPortfolioView({
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
+                <table className="w-full text-left border-collapse text-[13px]">
                   <thead>
                     <tr style={{ borderBottom: `1px solid ${T.cardBorder}`, backgroundColor: T.deepWarmBg }}>
                       <th className="py-2.5 px-3.5 lbl">Khách hàng</th>
                       <th className="py-2.5 px-2.5 lbl">Lý do cần xử lý</th>
                       <th className="py-2.5 px-2.5 lbl">Loại</th>
-                      <th className="py-2.5 px-2.5 lbl">NBO / NBA</th>
+                      <th className="py-2.5 px-2.5 lbl">Đề xuất hành động</th>
+                      <th className="py-2.5 px-2.5 lbl">Hạn xử lý</th>
                       <th className="py-2.5 px-2.5 lbl">Trạng thái</th>
                       <th className="py-2.5 px-3.5 lbl text-right">Thao tác</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {pagedWork.map((w) => {
+                    {pagedWork.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="p-4">
+                          <EmptyState
+                            icon={CheckCircle2}
+                            title="Không có việc cần xử lý trong mục này"
+                            description={
+                              workFilter !== 'all'
+                                ? 'Không có công việc nào thuộc phân loại đang chọn.'
+                                : 'Bạn đã xử lý xong toàn bộ danh sách việc hôm nay.'
+                            }
+                            actionLabel={workFilter !== 'all' ? 'Xem tất cả công việc' : undefined}
+                            onAction={
+                              workFilter !== 'all'
+                                ? () => {
+                                    setWorkFilter('all')
+                                    setWorkPage(1)
+                                  }
+                                : undefined
+                            }
+                            compact
+                          />
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedWork.map((w) => {
                       const isDone = w.status === 'Hoàn thành'
                       const isSelected = activeTodayCust && String(activeTodayCust.cif) === String(w.cif)
                       return (
@@ -624,14 +669,16 @@ export default function RmPortfolioView({
                             opacity: isDone ? 0.65 : 1,
                           }}
                         >
-                          <td className="py-2.5 px-3.5 whitespace-nowrap">
-                            <div className="font-bold" style={{ color: T.textHeading }}>{w.full_name}</div>
-                            <div className="text-[10.5px] font-mono" style={{ color: T.textMuted }}>CIF {w.cif} · {w.segment}</div>
+                          <td className="py-3 px-3.5 whitespace-nowrap">
+                            <div className="font-semibold" style={{ color: T.textHeading }}>{w.full_name}</div>
+                            <div className="text-[12px] tabular-nums" style={{ color: T.textMuted }}>CIF {w.cif} · {w.segment}</div>
                           </td>
-                          <td className="py-2.5 px-2.5 font-medium leading-snug" style={{ color: T.textBody }}>{w.reason}</td>
-                          <td className="py-2.5 px-2.5 whitespace-nowrap">
+                          <td className="py-3 px-2.5 font-medium leading-snug max-w-[240px]" style={{ color: T.textBody }}>
+                            {humanizeBankingText(w.reason).replace(/(\d+)\s+ngày/g, '$1\u00A0ngày')}
+                          </td>
+                          <td className="py-3 px-2.5 whitespace-nowrap">
                             <span
-                              className="px-2 py-0.5 rounded-md text-[10.5px] font-bold whitespace-nowrap"
+                              className="px-2 py-0.5 rounded-md text-[12px] font-semibold whitespace-nowrap"
                               style={{
                                 backgroundColor: w.type === 'service' ? T.errorBg : w.type === 'maturity' ? T.warningBg : T.blueBg,
                                 color: w.type === 'service' ? T.errorDark : w.type === 'maturity' ? T.warning : T.blue,
@@ -640,38 +687,71 @@ export default function RmPortfolioView({
                               {w.type_label}
                             </span>
                           </td>
-                          <td className="py-2.5 px-2.5 min-w-[220px] leading-snug font-medium" style={{ color: T.textHeading }}>
+                          <td className="py-3 px-2.5 min-w-[200px] leading-snug font-medium" style={{ color: T.textHeading }}>
                             {w.nba}
                           </td>
-                          <td className="py-2.5 px-2.5 whitespace-nowrap">
+                          <td className="py-3 px-2.5 whitespace-nowrap">
+                            {w.sla_label ? (
+                              <span
+                                className="inline-flex px-2 py-0.5 rounded-md text-[12px] font-semibold"
+                                style={{
+                                  backgroundColor: slaBadgeStyle(w.sla_status).bg,
+                                  color: slaBadgeStyle(w.sla_status).fg,
+                                }}
+                              >
+                                {w.sla_label}
+                              </span>
+                            ) : (
+                              <span className="text-[12.5px] font-medium tabular-nums" style={{ color: T.textSecondary }}>
+                                {w.deadline || '—'}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-2.5 whitespace-nowrap">
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation()
                                 handleToggleWorkStatus(w)
                               }}
-                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold cursor-pointer whitespace-nowrap"
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[12px] font-semibold cursor-pointer whitespace-nowrap"
                               style={{
                                 backgroundColor: isDone ? T.successBg : T.warningBg,
                                 color: isDone ? T.successDark : T.warning,
                               }}
                               title="Bấm để đánh dấu Hoàn thành / Mở lại"
+                              aria-label="Bấm để đánh dấu Hoàn thành / Mở lại"
                             >
                               <CheckCircle2 className="w-3 h-3" />
                               {w.status}
                             </button>
                           </td>
-                          <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
+                          <td className="py-3 px-3.5 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
+                              {w.lead_id && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setActiveLeadId(w.lead_id)
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg border bg-white text-[12px] font-semibold cursor-pointer hover:bg-[#e8effa]"
+                                  style={{ borderColor: T.cardBorder, color: T.primaryDark }}
+                                  title="Mở chi tiết Lead & đặt lịch"
+                                >
+                                  Lead
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation()
                                   selectTodayCustomer(w.cif, true)
                                 }}
-                                className="p-1.5 rounded-lg border bg-white hover:bg-[#e6eefb] cursor-pointer"
+                                className="w-8 h-8 rounded-lg border bg-white hover:bg-[#e6eefb] flex items-center justify-center cursor-pointer"
                                 style={{ borderColor: T.cardBorder, color: T.blue }}
                                 title="Ghi Smart Note"
+                                aria-label="Ghi Smart Note"
                               >
                                 <FileEdit className="w-3.5 h-3.5" />
                               </button>
@@ -679,41 +759,12 @@ export default function RmPortfolioView({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation()
-                                  onAskAiForCustomer?.({ cif: w.cif, full_name: w.full_name })
-                                }}
-                                className="p-1.5 rounded-lg border bg-white hover:bg-[#e8effa] cursor-pointer"
-                                style={{ borderColor: T.cardBorder, color: T.primaryDark }}
-                                title="Hỏi Trợ lý AI"
-                              >
-                                <Sparkles className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setFeedbackTarget({
-                                    cif: w.cif,
-                                    full_name: w.full_name,
-                                    product_name: w.nba,
-                                    item_key: w.item_key,
-                                    initialMode: 'REJECTED',
-                                  })
-                                }}
-                                className="p-1.5 rounded-lg border bg-white hover:bg-[#fdecec] cursor-pointer"
-                                style={{ borderColor: T.cardBorder, color: T.errorDark }}
-                                title="Từ chối khuyến nghị / Hẹn follow-up"
-                              >
-                                <ThumbsDown className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
                                   onOpenCustomer(w.cif)
                                 }}
-                                className="p-1.5 rounded-lg border bg-white hover:bg-[#f5f8fd] cursor-pointer"
+                                className="w-8 h-8 rounded-lg border bg-white hover:bg-[#f5f8fd] flex items-center justify-center cursor-pointer"
                                 style={{ borderColor: T.cardBorder, color: T.textSecondary }}
-                                title="Xem nhanh Customer 360"
+                                title="Xem nhanh hồ sơ khách hàng"
+                                aria-label="Xem nhanh hồ sơ khách hàng"
                               >
                                 <Eye className="w-3.5 h-3.5" />
                               </button>
@@ -721,110 +772,25 @@ export default function RmPortfolioView({
                           </td>
                         </tr>
                       )
-                    })}
+                    })
+                    )}
                   </tbody>
                 </table>
               </div>
 
               {/* Pagination Footer */}
-              <div className="px-4 py-2.5 flex items-center justify-between text-xs" style={{ borderTop: `1px solid ${T.divider}`, color: T.textMuted }}>
-                <span>
-                  Hiển thị {filteredWork.length === 0 ? 0 : (workPage - 1) * pageSize + 1} –{' '}
-                  {Math.min(workPage * pageSize, filteredWork.length)} / {filteredWork.length}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={workPage <= 1}
-                    onClick={() => setWorkPage((p) => Math.max(1, p - 1))}
-                    className="px-2.5 py-1 rounded-lg border bg-white disabled:opacity-40 cursor-pointer"
-                    style={{ borderColor: T.cardBorder }}
-                  >
-                    Trước
-                  </button>
-                  <span className="font-bold px-1.5" style={{ color: T.textHeading }}>
-                    {workPage} / {totalPages}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={workPage >= totalPages}
-                    onClick={() => setWorkPage((p) => Math.min(totalPages, p + 1))}
-                    className="px-2.5 py-1 rounded-lg border bg-white disabled:opacity-40 cursor-pointer"
-                    style={{ borderColor: T.cardBorder }}
-                  >
-                    Sau
-                  </button>
-                </div>
-              </div>
+              <PaginationBar
+                page={safeWorkPage}
+                pageSize={workPageSize}
+                total={filteredWork.length}
+                onPageChange={setWorkPage}
+                onPageSizeChange={setWorkPageSize}
+                pageSizeOptions={[6, 10, 20]}
+                itemLabel="công việc"
+              />
             </div>
           </div>
 
-          {/* Slide-over Smart Note Side Drawer (opens only when RM clicks Ghi Smart Note) */}
-          {noteDrawerOpen && activeTodayCust && (
-            <div className="fixed inset-0 z-50 flex justify-end">
-              <div
-                className="fixed inset-0 bg-slate-900/35 backdrop-blur-[1px]"
-                onClick={() => setNoteDrawerOpen(false)}
-              />
-              <div
-                className="relative z-10 w-full max-w-lg h-full flex flex-col border-l shadow-2xl overflow-hidden"
-                style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }}
-              >
-                <div
-                  className="px-4 py-3 flex items-center justify-between gap-2 shrink-0"
-                  style={{ backgroundColor: T.deepWarmBg, borderBottom: `1px solid ${T.cardBorder}` }}
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-extrabold truncate" style={{ color: T.textHeading }}>
-                      Smart Note · {activeTodayCust.full_name}
-                    </div>
-                    <div className="text-[10.5px] font-mono" style={{ color: T.textMuted }}>
-                      CIF {activeTodayCust.cif} · {activeTodayCust.segment || ''}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {onAskAiForCustomer && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNoteDrawerOpen(false)
-                          onAskAiForCustomer(activeTodayCust)
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white cursor-pointer hover:opacity-95"
-                        style={{ backgroundColor: T.primary }}
-                      >
-                        <Sparkles className="w-3 h-3" /> Hỏi Trợ lý AI
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setNoteDrawerOpen(false)}
-                      className="w-7 h-7 rounded-lg border bg-white flex items-center justify-center cursor-pointer"
-                      style={{ borderColor: T.cardBorder, color: T.textSecondary }}
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex-1 overflow-y-auto p-3">
-                  <SmartNoteWorkspace
-                    key={activeTodayCust.cif}
-                    username={username}
-                    customers={customers}
-                    lockedCustomer={activeTodayCust}
-                    compact
-                    showToast={showToast}
-                    onSaved={() => {
-                      loadPortfolio()
-                      onDataChanged?.()
-                      setNoteDrawerOpen(false)
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       )}
 
@@ -836,6 +802,18 @@ export default function RmPortfolioView({
           loadPortfolio()
           onDataChanged?.()
         }}
+        showToast={showToast}
+      />
+
+      <LeadDetailDrawer
+        leadId={activeLeadId}
+        username={username}
+        onClose={() => setActiveLeadId(null)}
+        onUpdated={() => {
+          loadPortfolio()
+          onDataChanged?.()
+        }}
+        onOpenCustomer={onOpenCustomer}
         showToast={showToast}
       />
     </div>

@@ -20,6 +20,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from services.citation_service import strip_marks
 from services.db import pg_connect
 
 
@@ -162,7 +163,7 @@ class ConversationManager:
                             INSERT INTO agent_messages (session_id, username, role, content, meta_json, created_at)
                             VALUES (%s, %s, %s, %s, '{}', %s)
                             """,
-                            (sid, username, role, content[:2500], now),
+                            (sid, username, role, strip_marks(content)[:2500], now),
                         )
                 conn.commit()
                 summary = ""

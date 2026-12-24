@@ -94,7 +94,7 @@ export default function AlertBellMenu({
         <Bell className="w-4 h-4" />
         {unreadCount > 0 && (
           <span
-            className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-[9.5px] font-extrabold text-white flex items-center justify-center"
+            className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-xs font-extrabold text-white flex items-center justify-center"
             style={{ backgroundColor: T.error }}
           >
             {unreadCount > 9 ? '9+' : unreadCount}
@@ -119,7 +119,7 @@ export default function AlertBellMenu({
               </span>
               {unreadCount > 0 && (
                 <span
-                  className="px-2 py-0.5 rounded-full text-[10px] font-bold text-white whitespace-nowrap shrink-0"
+                  className="px-2 py-0.5 rounded-full text-xs font-bold text-white whitespace-nowrap shrink-0"
                   style={{ backgroundColor: T.error }}
                 >
                   {unreadCount} mới
@@ -130,9 +130,10 @@ export default function AlertBellMenu({
               type="button"
               disabled={simulating}
               onClick={handleSimulate}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border bg-white hover:bg-[#e8effa] text-[10.5px] font-bold cursor-pointer transition disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border bg-white hover:bg-[#e8effa] text-xs font-bold cursor-pointer transition disabled:opacity-50 whitespace-nowrap shrink-0"
               style={{ borderColor: T.cardBorder, color: T.primary }}
               title="Mô phỏng 1 sự kiện Real-time từ kênh số / thẻ / Contact Center"
+              aria-label="Mô phỏng 1 sự kiện Real-time từ kênh số / thẻ / Contact Center"
             >
               <Zap className="w-3 h-3" />
               {simulating ? 'Đang phát...' : 'Mô phỏng sự kiện'}
@@ -140,13 +141,13 @@ export default function AlertBellMenu({
           </div>
 
           {/* Alert list */}
-          <div className="max-h-[420px] overflow-y-auto divide-y" style={{ borderColor: T.divider }}>
+          <div className="max-h-[420px] overflow-y-auto">
             {alerts.length === 0 ? (
               <div className="py-10 text-center text-xs" style={{ color: T.textMuted }}>
                 Chưa có cảnh báo nào trong phạm vi quản lý.
               </div>
             ) : (
-              alerts.map((a) => {
+              alerts.map((a, i) => {
                 const isHandled = a.status === 'HANDLED'
                 const isUnread = a.status === 'UNREAD'
                 const isHigh = a.severity === 'HIGH'
@@ -155,6 +156,7 @@ export default function AlertBellMenu({
                     key={a.alert_id}
                     className="px-4 py-3 space-y-1.5 transition"
                     style={{
+                      borderTop: i ? `1px solid ${T.divider}` : 'none',
                       backgroundColor: isUnread ? '#f7faff' : 'transparent',
                       opacity: isHandled ? 0.72 : 1,
                     }}
@@ -172,28 +174,28 @@ export default function AlertBellMenu({
                           }}
                         />
                         <div className="min-w-0">
-                          <div className="text-xs font-bold leading-snug" style={{ color: T.textHeading }}>
+                          <div className="text-[13px] font-semibold leading-snug" style={{ color: T.textHeading }}>
                             {a.title}
                           </div>
-                          <div className="text-[10.5px] mt-0.5" style={{ color: T.textMuted }}>
+                          <div className="text-[12px] mt-0.5 tabular-nums" style={{ color: T.textMuted }}>
                             <strong style={{ color: T.textBody }}>{a.full_name}</strong> · CIF {a.cif} · {a.branch_id}
                           </div>
                         </div>
                       </div>
-                      <span className="text-[10px] font-mono shrink-0" style={{ color: T.textLight }}>
+                      <span className="text-[12px] tabular-nums shrink-0" style={{ color: T.textLight }}>
                         {String(a.created_at || '').slice(11, 16) || String(a.created_at || '').slice(5, 10)}
                       </span>
                     </div>
 
                     {a.description && (
-                      <p className="text-[11px] leading-relaxed pl-4" style={{ color: T.textSecondary }}>
+                      <p className="text-[12.5px] leading-relaxed pl-4" style={{ color: T.textSecondary }}>
                         {a.description}
                       </p>
                     )}
 
                     {a.suggested_nba && (
                       <div
-                        className="ml-4 px-2.5 py-1.5 rounded-lg text-[11px] font-medium flex items-start gap-1.5"
+                        className="ml-4 px-2.5 py-1.5 rounded-lg text-[12.5px] font-medium flex items-start gap-1.5"
                         style={{
                           backgroundColor: isHigh ? T.errorBg : T.blueBg,
                           color: isHigh ? T.errorDark : T.primaryDark,
@@ -204,7 +206,7 @@ export default function AlertBellMenu({
                         ) : (
                           <Sparkles className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                         )}
-                        <span>NBA: {a.suggested_nba}</span>
+                        <span>Đề xuất: {a.suggested_nba}</span>
                       </div>
                     )}
 
@@ -216,21 +218,21 @@ export default function AlertBellMenu({
                           setOpen(false)
                           onPreviewCustomer?.(a.cif)
                         }}
-                        className="inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer hover:underline"
+                        className="inline-flex items-center gap-1 text-xs font-bold cursor-pointer hover:underline"
                         style={{ color: T.primary }}
                       >
                         <Eye className="w-3 h-3" /> Xem nhanh KH
                       </button>
 
                       {isHandled ? (
-                        <span className="inline-flex items-center gap-1 text-[10.5px] font-bold" style={{ color: T.successDark }}>
+                        <span className="inline-flex items-center gap-1 text-xs font-bold" style={{ color: T.successDark }}>
                           <CheckCircle2 className="w-3 h-3" /> Đã xử lý
                         </span>
                       ) : (
                         <button
                           type="button"
                           onClick={() => handleMarkStatus(a.alert_id, 'HANDLED')}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border bg-white hover:bg-[#e3f6ee] text-[10.5px] font-bold cursor-pointer transition"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border bg-white hover:bg-[#e3f6ee] text-xs font-bold cursor-pointer transition"
                           style={{ borderColor: T.cardBorder, color: T.successDark }}
                         >
                           <CheckCircle2 className="w-3 h-3" /> Đánh dấu đã xử lý

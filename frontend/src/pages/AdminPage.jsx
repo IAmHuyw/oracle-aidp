@@ -1,3 +1,4 @@
+import {Menus,Reconciliation} from './AdminControls'
 import React, { useEffect, useMemo, useState } from 'react'
 import {
   CheckCircle2,
@@ -14,8 +15,11 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { fmtDateTime } from '../lib/format'
 import VabSelect from '../components/VabSelect'
-import { ConfirmModal, fmtVnd, RECON_LABELS, ROLE_LABELS, SectionCard, T } from '../lib/theme'
+import { Modal } from '../components/OverlayPrimitives'
+import { EmptyState, PaginationBar } from '../components/StatePrimitives'
+import { ConfirmModal, fmtVnd, PageTabs, RECON_LABELS, ROLE_LABELS, SectionCard, T } from '../lib/theme'
 
 const AUDIT_ACTION_LABELS = {
   USER_LOGIN: 'Đăng nhập',
@@ -40,11 +44,30 @@ const AUDIT_ACTION_LABELS = {
   SMART_NOTE_SAVED: 'Lưu Smart Note',
   EXPORT_DASHBOARD: 'Xuất báo cáo Tổng quan',
   EXPORT_CUSTOMERS: 'Xuất danh sách KH',
+  EXPORT_AI_PERFORMANCE: 'Xuất báo cáo Hiệu quả AI',
+  EXPORT_RM_PORTFOLIO: 'Xuất báo cáo Danh mục RM',
+  EXPORT_LEADS: 'Xuất danh sách Lead',
   BULK_ASSIGN_RM: 'Phân công RM hàng loạt',
   RECOMMENDATION_FEEDBACK: 'Phản hồi khuyến nghị NBO',
   ALERT_HANDLED: 'Xử lý cảnh báo RM',
-  REALTIME_EVENT_ALERT: 'Cảnh báo sự kiện Real-time',
+  REALTIME_EVENT_ALERT: 'Cảnh báo sự kiện tức thời',
   RLS_FORBIDDEN: 'Chặn truy cập trái chi nhánh',
+  KBM_UPLOAD: 'Tải lên tài liệu KBM',
+  KBM_NEW_VERSION: 'Cập nhật phiên bản tài liệu',
+  KBM_PIPELINE_DONE: 'Hoàn tất xử lý tài liệu',
+  KBM_PIPELINE_FAIL: 'Lỗi xử lý tài liệu',
+  KBM_PIPELINE_RETRY: 'Thử lại xử lý tài liệu',
+  KBM_REVIEW_APPROVED: 'Phê duyệt tài liệu KBM',
+  KBM_REVIEW_REJECTED: 'Từ chối phê duyệt tài liệu',
+  KBM_REVIEW_SUBMITTED: 'Gửi duyệt tài liệu KBM',
+  KBM_SHARE_ADD: 'Chia sẻ tài liệu / thư mục',
+  KBM_SHARE_REVOKE: 'Thu hồi quyền chia sẻ',
+  KBM_CREATE_FOLDER: 'Tạo thư mục KBM',
+  KBM_DELETE_DOC: 'Xóa tài liệu KBM',
+  KBM_RESTORE_DOC: 'Khôi phục tài liệu KBM',
+  KBM_ASK_AI: 'Hỏi đáp Kho tri thức',
+  KBM_MEMBER_ADD: 'Thêm thành viên vào kho',
+  KBM_MEMBER_REMOVE: 'Gỡ thành viên khỏi kho',
 }
 
 function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast }) {
@@ -55,20 +78,15 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
     { id: 'HO_ADMIN', label: 'Quản trị Hội sở' },
     { id: 'BRANCH_MANAGER', label: 'Quản lý Chi nhánh' },
     { id: 'BRANCH_RM', label: 'Chuyên viên QHKH' },
-    { id: 'BRANCH_TELESALES', label: 'Telesales / CSKH' },
     { id: 'DATA_ANALYST', label: 'Chuyên viên Phân tích' },
   ]).map((r) => ({ id: r.id, label: ROLE_LABELS[r.id] || r.label }))
   const roles = isBranchManager
-    ? allRoles.filter((r) => r.id === 'BRANCH_RM' || r.id === 'BRANCH_TELESALES')
+    ? allRoles.filter((r) => r.id === 'BRANCH_RM')
     : allRoles
   const allBranches = meta?.branches || [
     { id: 'ALL', label: 'Toàn hàng (ALL)' },
     { id: 'HN01', label: 'Sở Giao dịch Hà Nội (HN01)' },
-    { id: 'HN02', label: 'Chi nhánh Hà Nội 02 (HN02)' },
     { id: 'HCM01', label: 'Sở Giao dịch TP.HCM (HCM01)' },
-    { id: 'HCM02', label: 'Chi nhánh TP.HCM 02 (HCM02)' },
-    { id: 'DN01', label: 'Chi nhánh Đà Nẵng (DN01)' },
-    { id: 'CT01', label: 'Chi nhánh Cần Thơ (CT01)' },
   ]
   const branches = isBranchManager ? allBranches.filter((b) => b.id === actorBranch) : allBranches
 
@@ -139,13 +157,14 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[2px]" onClick={onClose} />
-      <form
-        onSubmit={handleSubmit}
-        className="relative z-10 w-full max-w-xl rounded-2xl border shadow-2xl overflow-hidden"
-        style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }}
-      >
+    <Modal
+      open
+      onClose={onClose}
+      title={null}
+      ariaLabel={isEdit ? `Chỉnh sửa · ${initial.username}` : 'Thêm người dùng mới'}
+      maxWidthClass="max-w-xl"
+    >
+      <form onSubmit={handleSubmit}>
         <div
           className="px-5 py-3.5 flex items-center justify-between gap-3"
           style={{ backgroundColor: T.deepWarmBg, borderBottom: `1px solid ${T.cardBorder}` }}
@@ -156,6 +175,7 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
           <button
             type="button"
             onClick={onClose}
+            aria-label="Đóng hộp thoại"
             className="w-8 h-8 rounded-xl border flex items-center justify-center cursor-pointer"
             style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.textSecondary }}
           >
@@ -167,7 +187,7 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
           {!isEdit && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11.5px] font-bold mb-1" style={{ color: T.textHeading }}>
+                <label className="block text-xs font-bold mb-1" style={{ color: T.textHeading }}>
                   Tên đăng nhập *
                 </label>
                 <input
@@ -176,12 +196,12 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
                   value={targetUsername}
                   onChange={(e) => setTargetUsername(e.target.value)}
                   placeholder="vd: rm_hn02"
-                  className="w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none"
+                  className="w-full px-3 py-2 rounded-xl border text-[13px] outline-none"
                   style={{ backgroundColor: T.inputBg, borderColor: T.cardBorder, color: T.textHeading }}
                 />
               </div>
               <div>
-                <label className="block text-[11.5px] font-bold mb-1" style={{ color: T.textHeading }}>
+                <label className="block text-xs font-bold mb-1" style={{ color: T.textHeading }}>
                   Mật khẩu *
                 </label>
                 <input
@@ -190,7 +210,7 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Tối thiểu 6 ký tự"
-                  className="w-full px-3 py-2 rounded-xl border text-xs outline-none"
+                  className="w-full px-3 py-2 rounded-xl border text-[13px] outline-none"
                   style={{ backgroundColor: T.inputBg, borderColor: T.cardBorder, color: T.textHeading }}
                 />
               </div>
@@ -199,7 +219,7 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11.5px] font-bold mb-1" style={{ color: T.textHeading }}>
+              <label className="block text-xs font-bold mb-1" style={{ color: T.textHeading }}>
                 Họ và tên *
               </label>
               <input
@@ -208,12 +228,12 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder="VD: Nguyễn Văn A"
-                className="w-full px-3 py-2 rounded-xl border text-xs outline-none"
+                className="w-full px-3 py-2 rounded-xl border text-[13px] outline-none"
                 style={{ backgroundColor: T.inputBg, borderColor: T.cardBorder, color: T.textHeading }}
               />
             </div>
             <div>
-              <label className="block text-[11.5px] font-bold mb-1" style={{ color: T.textHeading }}>
+              <label className="block text-xs font-bold mb-1" style={{ color: T.textHeading }}>
                 Chức danh
               </label>
               <input
@@ -221,14 +241,14 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="VD: Chuyên viên QHKH"
-                className="w-full px-3 py-2 rounded-xl border text-xs outline-none"
+                className="w-full px-3 py-2 rounded-xl border text-[13px] outline-none"
                 style={{ backgroundColor: T.inputBg, borderColor: T.cardBorder, color: T.textHeading }}
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-[11.5px] font-bold mb-1" style={{ color: T.textHeading }}>
+            <label className="block text-xs font-bold mb-1" style={{ color: T.textHeading }}>
               Đơn vị / Phòng ban
             </label>
             <input
@@ -236,15 +256,15 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
               value={department}
               onChange={(e) => setDepartment(e.target.value)}
               placeholder="VD: Sở Giao dịch Hà Nội (HN01)"
-              className="w-full px-3 py-2 rounded-xl border text-xs outline-none"
+              className="w-full px-3 py-2 rounded-xl border text-[13px] outline-none"
               style={{ backgroundColor: T.inputBg, borderColor: T.cardBorder, color: T.textHeading }}
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="min-w-0">
-              <label className="block text-[11.5px] font-bold mb-1" style={{ color: T.textHeading }}>
-                Vai trò (RBAC)
+              <label className="block text-xs font-bold mb-1" style={{ color: T.textHeading }}>
+                Vai trò
               </label>
               <VabSelect
                 className="w-full"
@@ -254,8 +274,8 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
               />
             </div>
             <div className="min-w-0">
-              <label className="block text-[11.5px] font-bold mb-1" style={{ color: T.textHeading }}>
-                Phạm vi chi nhánh (RLS)
+              <label className="block text-xs font-bold mb-1" style={{ color: T.textHeading }}>
+                Phạm vi chi nhánh
               </label>
               <VabSelect
                 className="w-full"
@@ -277,7 +297,7 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
               className="w-4 h-4 accent-[#1e4485] rounded cursor-pointer"
             />
             <span className="text-xs font-bold" style={{ color: T.textHeading }}>
-              Cho phép xem dữ liệu cá nhân (PII: CCCD, SĐT)
+              Cho phép xem dữ liệu cá nhân (CCCD, SĐT)
             </span>
           </label>
         </div>
@@ -304,7 +324,7 @@ function UserFormModal({ initial, meta, currentUser, onClose, onSaved, showToast
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   )
 }
 
@@ -331,13 +351,14 @@ function ResetPasswordModal({ user, onClose, showToast }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[2px]" onClick={onClose} />
-      <form
-        onSubmit={handleSubmit}
-        className="relative z-10 w-full max-w-sm rounded-2xl border shadow-2xl overflow-hidden"
-        style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }}
-      >
+    <Modal
+      open
+      onClose={onClose}
+      title={null}
+      ariaLabel={`Đặt lại mật khẩu · ${user.username}`}
+      maxWidthClass="max-w-sm"
+    >
+      <form onSubmit={handleSubmit}>
         <div
           className="px-5 py-3.5 flex items-center justify-between"
           style={{ backgroundColor: T.deepWarmBg, borderBottom: `1px solid ${T.cardBorder}` }}
@@ -345,12 +366,18 @@ function ResetPasswordModal({ user, onClose, showToast }) {
           <h3 className="text-[14px] font-extrabold" style={{ color: T.textHeading }}>
             Đặt lại mật khẩu · {user.username}
           </h3>
-          <button type="button" onClick={onClose} className="cursor-pointer" style={{ color: T.textMuted }}>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng hộp thoại"
+            className="p-1 rounded-lg cursor-pointer"
+            style={{ color: T.textMuted }}
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
         <div className="p-5">
-          <label className="block text-[11.5px] font-bold mb-1.5" style={{ color: T.textHeading }}>
+          <label className="block text-xs font-bold mb-1.5" style={{ color: T.textHeading }}>
             Mật khẩu mới *
           </label>
           <input
@@ -360,7 +387,7 @@ function ResetPasswordModal({ user, onClose, showToast }) {
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
             placeholder="Nhập mật khẩu mới (tối thiểu 6 ký tự)"
-            className="w-full px-3 py-2 rounded-xl border text-xs outline-none"
+            className="w-full px-3 py-2 rounded-xl border text-[13px] outline-none"
             style={{ backgroundColor: T.inputBg, borderColor: T.cardBorder, color: T.textHeading }}
           />
         </div>
@@ -386,18 +413,15 @@ function ResetPasswordModal({ user, onClose, showToast }) {
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   )
 }
 
 export default function AdminPage({
   currentUser,
   dashboard,
-  policies = [],
-  auditLogs = [],
   onReloadWorkspace,
   onOpenCustomer,
-  onOpenPdfPage,
   showToast,
 }) {
   const [activeTab, setActiveTab] = useState('users') // 'users' | 'audit' | 'recon'
@@ -407,11 +431,21 @@ export default function AdminPage({
   const [search, setSearch] = useState('')
   const [roleFilter, setRoleFilter] = useState('ALL')
   const [branchFilter, setBranchFilter] = useState('ALL')
+  const [userPage, setUserPage] = useState(1)
+  const [userPageSize, setUserPageSize] = useState(10)
+
   const [modalUser, setModalUser] = useState(null)
   const [resetUser, setResetUser] = useState(null)
   const [confirmToggleUser, setConfirmToggleUser] = useState(null)
+
+  // Lazy server-side paginated Audit Logs (only fetched when Admin opens Audit tab)
+  const [auditLogs, setAuditLogs] = useState([])
+  const [auditTotal, setAuditTotal] = useState(0)
+  const [auditLoading, setAuditLoading] = useState(false)
+  const [start,setStart]=useState(''),[end,setEnd]=useState('')
   const [auditSearch, setAuditSearch] = useState('')
-  const [policySearch, setPolicySearch] = useState('')
+  const [auditPage, setAuditPage] = useState(1)
+  const [auditPageSize, setAuditPageSize] = useState(20)
 
   const loadUsers = async () => {
     setLoadingUsers(true)
@@ -426,9 +460,35 @@ export default function AdminPage({
     }
   }
 
+  const loadAuditLogs = async (pg = auditPage, sz = auditPageSize, q = auditSearch) => {
+    if (!currentUser?.username) return
+    setAuditLoading(true)
+    try {
+      const res = await api.getAuditLogs(currentUser.username, {
+        page: pg,
+        page_size: sz,
+        search: q.trim(),...(start?{start}:{}),...(end?{end}:{}),
+      })
+      setAuditLogs(res.logs || [])
+      setAuditTotal(res.total ?? (res.logs || []).length)
+    } catch (err) {
+      showToast?.(err.message || 'Không thể tải nhật ký kiểm toán', 'error')
+    } finally {
+      setAuditLoading(false)
+    }
+  }
+
   useEffect(() => {
     loadUsers()
   }, [])
+
+  useEffect(() => {
+    if (activeTab !== 'audit') return
+    const t = setTimeout(() => {
+      loadAuditLogs(auditPage, auditPageSize, auditSearch)
+    }, 180)
+    return () => clearTimeout(t)
+  }, [activeTab, start,end,auditPage, auditPageSize, auditSearch, currentUser?.username])
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -444,25 +504,11 @@ export default function AdminPage({
     })
   }, [users, search, roleFilter, branchFilter])
 
-  const filteredAudit = useMemo(() => {
-    const q = auditSearch.trim().toLowerCase()
-    if (!q) return auditLogs
-    return auditLogs.filter(
-      (l) =>
-        (l.username || '').toLowerCase().includes(q) ||
-        (l.action || '').toLowerCase().includes(q) ||
-        (l.target_cif || '').toLowerCase().includes(q) ||
-        (l.details || '').toLowerCase().includes(q)
-    )
-  }, [auditLogs, auditSearch])
-
-  const filteredPolicies = useMemo(() => {
-    const q = policySearch.trim().toLowerCase()
-    if (!q) return policies
-    return policies.filter(
-      (p) => p.title.toLowerCase().includes(q) || p.content.toLowerCase().includes(q)
-    )
-  }, [policies, policySearch])
+  const safeUserPage = Math.min(userPage, Math.max(1, Math.ceil(filteredUsers.length / userPageSize)))
+  const pagedUsers = useMemo(() => {
+    const start = (safeUserPage - 1) * userPageSize
+    return filteredUsers.slice(start, start + userPageSize)
+  }, [filteredUsers, safeUserPage, userPageSize])
 
   const handleToggleStatus = (u) => {
     setConfirmToggleUser(u)
@@ -486,76 +532,57 @@ export default function AdminPage({
 
   const tabs = [
     { key: 'users', label: `Người dùng (${users.length})`, icon: Users },
-    { key: 'audit', label: `Nhật ký kiểm toán (${auditLogs.length})`, icon: Shield },
-    { key: 'recon', label: 'Đối chiếu & Quy định', icon: FileText },
+    { key: 'audit', label: auditTotal > 0 ? `Nhật ký kiểm toán (${auditTotal})` : 'Nhật ký kiểm toán', icon: Shield },
+    {key:'recon',label:'Đối soát Core – CRM',icon:FileText},
+    {key:'menu',label:'Phân quyền menu',icon:Shield},
   ]
 
   return (
     <div className="space-y-4 fade-up">
-      {/* Clean Horizontal Tabs */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div
-          className="inline-flex items-center gap-1 p-1 rounded-xl border"
-          style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }}
-        >
-          {tabs.map((t) => {
-            const Icon = t.icon
-            const active = activeTab === t.key
-            return (
+      {/* Unified Underline Page Tabs */}
+      <PageTabs
+        tabs={tabs.map((t) => ({ key: t.key, label: t.label, icon: t.icon }))}
+        activeKey={activeTab}
+        onChange={setActiveTab}
+        right={
+          activeTab === 'users' ? (
+            <>
               <button
-                key={t.key}
                 type="button"
-                onClick={() => setActiveTab(t.key)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer"
-                style={{
-                  backgroundColor: active ? T.primary : 'transparent',
-                  color: active ? '#ffffff' : T.textSecondary,
-                }}
+                onClick={loadUsers}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12.5px] font-semibold cursor-pointer"
+                style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.textHeading }}
               >
-                <Icon className="w-3.5 h-3.5" />
-                {t.label}
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? 'animate-spin' : ''}`} />
+                Tải lại
               </button>
-            )
-          })}
-        </div>
-
-        {activeTab === 'users' && (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={loadUsers}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer"
-              style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.textHeading }}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? 'animate-spin' : ''}`} />
-              Tải lại
-            </button>
-            <button
-              type="button"
-              onClick={() => setModalUser({})}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white cursor-pointer hover:opacity-95"
-              style={{ backgroundColor: T.primary }}
-            >
-              <Plus className="w-4 h-4" />
-              Thêm người dùng
-            </button>
-          </div>
-        )}
-      </div>
+              <button
+                type="button"
+                onClick={() => setModalUser({})}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12.5px] font-semibold text-white cursor-pointer hover:opacity-95"
+                style={{ backgroundColor: T.primary }}
+              >
+                <Plus className="w-4 h-4" />
+                Thêm người dùng
+              </button>
+            </>
+          ) : null
+        }
+      />
 
       {/* TAB 1: USERS & RBAC */}
       {activeTab === 'users' && (
         <SectionCard
-          title="Danh sách tài khoản & phân quyền RLS"
+          title="Danh sách tài khoản & phân quyền chi nhánh"
           action={
             <div className="flex items-center gap-2 flex-wrap">
-              <div className="relative w-48">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-2" style={{ color: T.textLight }} />
+              <div className="relative w-56">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5" style={{ color: T.textLight }} />
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Tìm tài khoản, họ tên..."
-                  className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border bg-[#f5f8fd] focus:bg-white focus:outline-none"
+                  className="w-full pl-8 pr-2.5 py-1.5 text-[13px] rounded-lg border bg-[#f5f8fd] focus:bg-white"
                   style={{ borderColor: T.cardBorder }}
                 />
               </div>
@@ -571,8 +598,7 @@ export default function AdminPage({
                         (r) =>
                           currentUser?.role_name === 'HO_ADMIN' ||
                           r.id === 'BRANCH_MANAGER' ||
-                          r.id === 'BRANCH_RM' ||
-                          r.id === 'BRANCH_TELESALES'
+                          r.id === 'BRANCH_RM'
                       )
                       .map((r) => ({ value: r.id, label: ROLE_LABELS[r.id] || r.label })),
                   ]}
@@ -602,22 +628,51 @@ export default function AdminPage({
             <table className="w-full text-xs text-left border-collapse">
               <thead>
                 <tr style={{ borderBottom: `1px solid ${T.cardBorder}` }}>
-                  <th className="py-2.5 px-3 lbl">Tài khoản</th>
-                  <th className="py-2.5 px-3 lbl">Họ tên & Đơn vị</th>
+                  <th className="py-2.5 px-3 lbl">Người dùng</th>
                   <th className="py-2.5 px-3 lbl">Vai trò</th>
-                  <th className="py-2.5 px-3 lbl">Chi nhánh (RLS)</th>
+                  <th className="py-2.5 px-3 lbl">Chi nhánh</th>
                   <th className="py-2.5 px-3 lbl">Quyền PII</th>
                   <th className="py-2.5 px-3 lbl">Trạng thái</th>
                   <th className="py-2.5 px-3 lbl text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredUsers.map((u) => {
+                {loadingUsers && users.length === 0 ? (
+                  Array.from({ length: 5 }).map((_, i) => (
+                    <tr key={i} style={{ borderBottom: `1px solid ${T.divider}` }}>
+                      <td colSpan={6} className="py-3 px-3">
+                        <div className="vab-skeleton h-6 w-full" />
+                      </td>
+                    </tr>
+                  ))
+                ) : filteredUsers.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-4">
+                      <EmptyState
+                        icon={Users}
+                        title="Không tìm thấy tài khoản phù hợp"
+                        description="Thử thay đổi từ khóa tìm kiếm, vai trò hoặc chi nhánh."
+                        actionLabel={
+                          search.trim() || roleFilter !== 'ALL' || branchFilter !== 'ALL'
+                            ? 'Xóa bộ lọc'
+                            : undefined
+                        }
+                        onAction={() => {
+                          setSearch('')
+                          setRoleFilter('ALL')
+                          setBranchFilter('ALL')
+                        }}
+                        compact
+                      />
+                    </td>
+                  </tr>
+                ) : (
+                  pagedUsers.map((u) => {
                   const isSelf = u.username === currentUser?.username
                   const canManageRow =
                     currentUser?.role_name === 'HO_ADMIN' ||
                     (currentUser?.role_name === 'BRANCH_MANAGER' &&
-                      (u.role_name === 'BRANCH_RM' || u.role_name === 'BRANCH_TELESALES') &&
+                      u.role_name === 'BRANCH_RM' &&
                       u.branch_id === currentUser?.branch_id)
                   return (
                     <tr
@@ -628,40 +683,24 @@ export default function AdminPage({
                         backgroundColor: !u.is_active ? '#fff8f8' : undefined,
                       }}
                     >
-                      <td className="py-2.5 px-3 font-mono font-bold whitespace-nowrap" style={{ color: T.primaryDark }}>
-                        {u.username}
-                        {isSelf && (
-                          <span className="ml-1.5 text-[10px] font-sans font-semibold" style={{ color: T.textMuted }}>
-                            (Bạn)
-                          </span>
-                        )}
+                      <td className="py-2.5 px-3" title={[u.title,u.department].filter(Boolean).join(' · ')}>
+                        <div className="text-sm font-semibold" style={{color:T.textHeading}}>{u.display_name||u.username}</div>
+                        <div className="text-xs" style={{color:T.textSecondary}}>{u.username}{isSelf?' (Bạn)':''}</div>
                       </td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-semibold" style={{ color: T.textHeading }}>
-                          {u.display_name}
-                        </div>
-                        <div className="text-[11px]" style={{ color: T.textMuted }}>
-                          {[u.title, u.department].filter(Boolean).join(' · ')}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap font-semibold" style={{ color: T.textHeading }}>
+                      <td className="py-3 px-3 whitespace-nowrap font-semibold text-[13.5px]" style={{ color: T.textHeading }}>
                         {ROLE_LABELS[u.role_name] || u.role_name}
                       </td>
-                      <td className="py-2.5 px-3 font-mono font-bold whitespace-nowrap" style={{ color: T.textBody }}>
-                        {u.branch_id}
+                      <td className="py-3 px-3 tabular-nums font-semibold whitespace-nowrap text-[13px]" style={{ color: T.textBody }}>
+                        {u.branch_id === 'ALL' ? 'Toàn hàng' : u.branch_id}
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap" style={{ color: u.can_view_pii ? T.textHeading : T.textMuted }}>
-                        {u.can_view_pii ? 'Xem PII' : 'Che PII'}
+                      <td className="py-3 px-3 whitespace-nowrap text-[13px]" style={{ color: u.can_view_pii ? T.textHeading : T.textMuted }}>
+                        {u.can_view_pii ? 'Xem đầy đủ' : 'Ẩn thông tin nhạy cảm'}
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td className="py-3 px-3 whitespace-nowrap">
                         {u.is_active ? (
-                          <span className="inline-flex items-center gap-1 font-bold" style={{ color: T.successDark }}>
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Hoạt động
-                          </span>
+                          <span className="vab-status-dot ok">Hoạt động</span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 font-bold" style={{ color: T.errorDark }}>
-                            <Lock className="w-3.5 h-3.5" /> Đã khóa
-                          </span>
+                          <span className="vab-status-dot err">Đã khóa</span>
                         )}
                       </td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
@@ -671,6 +710,7 @@ export default function AdminPage({
                               type="button"
                               onClick={() => setModalUser(u)}
                               title="Sửa thông tin & phân quyền"
+                              aria-label="Sửa thông tin & phân quyền"
                               className="p-1.5 rounded-lg border hover:bg-[#eef4fc] cursor-pointer"
                               style={{ borderColor: T.cardBorder, color: T.textHeading }}
                             >
@@ -680,6 +720,7 @@ export default function AdminPage({
                               type="button"
                               onClick={() => setResetUser(u)}
                               title="Đặt lại mật khẩu"
+                              aria-label="Đặt lại mật khẩu"
                               className="p-1.5 rounded-lg border hover:bg-[#eef4fc] cursor-pointer"
                               style={{ borderColor: T.cardBorder, color: T.textHeading }}
                             >
@@ -690,11 +731,12 @@ export default function AdminPage({
                                 type="button"
                                 onClick={() => handleToggleStatus(u)}
                                 title={u.is_active ? 'Khóa tài khoản' : 'Mở khóa tài khoản'}
+                                aria-label={u.is_active ? 'Khóa tài khoản' : 'Mở khóa tài khoản'}
                                 className="p-1.5 rounded-lg border cursor-pointer"
                                 style={{
-                                  borderColor: u.is_active ? '#f5c2c0' : '#b8e4cf',
+                                  borderColor: T.cardBorder,
                                   color: u.is_active ? T.errorDark : T.successDark,
-                                  backgroundColor: u.is_active ? '#fff5f5' : '#f2fbf6',
+                                  backgroundColor: T.cardBg,
                                 }}
                               >
                                 {u.is_active ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
@@ -702,177 +744,186 @@ export default function AdminPage({
                             )}
                           </div>
                         ) : (
-                          <span className="text-[11px]" style={{ color: T.textMuted }}>—</span>
+                          <span className="text-xs" style={{ color: T.textMuted }}>—</span>
                         )}
                       </td>
                     </tr>
                   )
-                })}
+                })
+                )}
               </tbody>
             </table>
           </div>
+          {filteredUsers.length > 0 && (
+            <PaginationBar
+              page={safeUserPage}
+              pageSize={userPageSize}
+              total={filteredUsers.length}
+              onPageChange={setUserPage}
+              onPageSizeChange={setUserPageSize}
+              itemLabel="tài khoản"
+              className="px-0 pt-3 pb-0 mt-2"
+            />
+          )}
         </SectionCard>
       )}
 
-      {/* TAB 2: AUDIT LOG */}
+      {/* TAB 2: AUDIT LOG (LAZY SERVER-SIDE PAGINATED) */}
       {activeTab === 'audit' && (
         <SectionCard
-          title={`Nhật ký kiểm toán (${filteredAudit.length})`}
+          title={`Nhật ký kiểm toán (${auditTotal.toLocaleString('vi-VN')})`}
           action={
-            <div className="flex items-center gap-2">
-              <div className="relative w-56">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-2" style={{ color: T.textLight }} />
+            <div className="flex items-center gap-2 flex-wrap">
+              <label
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs bg-[#f5f8fd]"
+                style={{ borderColor: T.cardBorder, color: T.textSecondary }}
+              >
+                <span className="font-semibold">Từ</span>
+                <input
+                  type="date"
+                  value={start}
+                  max={end || undefined}
+                  onChange={(e) => {
+                    setStart(e.target.value)
+                    setAuditPage(1)
+                  }}
+                  className="bg-transparent outline-none text-xs"
+                  style={{ color: T.textHeading }}
+                />
+              </label>
+              <label
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs bg-[#f5f8fd]"
+                style={{ borderColor: T.cardBorder, color: T.textSecondary }}
+              >
+                <span className="font-semibold">Đến</span>
+                <input
+                  type="date"
+                  value={end}
+                  min={start || undefined}
+                  onChange={(e) => {
+                    setEnd(e.target.value)
+                    setAuditPage(1)
+                  }}
+                  className="bg-transparent outline-none text-xs"
+                  style={{ color: T.textHeading }}
+                />
+              </label>
+              {(start || end) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStart('')
+                    setEnd('')
+                    setAuditPage(1)
+                  }}
+                  className="text-xs font-semibold px-2 py-1 rounded-lg border cursor-pointer"
+                  style={{ borderColor: T.cardBorder, color: T.textSecondary, backgroundColor: T.cardBg }}
+                >
+                  Xóa ngày
+                </button>
+              )}
+              <div className="relative w-64">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5" style={{ color: T.textLight }} />
                 <input
                   value={auditSearch}
-                  onChange={(e) => setAuditSearch(e.target.value)}
+                  onChange={(e) => {
+                    setAuditSearch(e.target.value)
+                    setAuditPage(1)
+                  }}
                   placeholder="Lọc tài khoản, hành động, CIF..."
-                  className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border bg-[#f5f8fd] focus:bg-white focus:outline-none"
+                  className="w-full pl-8 pr-2.5 py-1.5 text-[13px] rounded-lg border bg-[#f5f8fd] focus:bg-white"
                   style={{ borderColor: T.cardBorder }}
                 />
               </div>
               <button
                 type="button"
-                onClick={onReloadWorkspace}
+                onClick={() => loadAuditLogs(auditPage, auditPageSize, auditSearch)}
                 className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg border cursor-pointer"
                 style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}
               >
-                <RefreshCw className="w-3.5 h-3.5" /> Tải lại
+                <RefreshCw className={`w-3.5 h-3.5 ${auditLoading ? 'animate-spin' : ''}`} /> Tải lại
               </button>
             </div>
           }
           bodyClassName="px-4 pb-4 pt-1"
         >
           <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left border-collapse">
+            <table className="w-full text-[13px] text-left border-collapse">
               <thead>
                 <tr style={{ borderBottom: `1px solid ${T.cardBorder}` }}>
-                  <th className="py-2 px-3 lbl">Thời gian</th>
-                  <th className="py-2 px-3 lbl">Tài khoản</th>
-                  <th className="py-2 px-3 lbl">Hành động</th>
-                  <th className="py-2 px-3 lbl">CIF</th>
-                  <th className="py-2 px-3 lbl">Chi tiết</th>
+                  <th className="py-2.5 px-3 lbl">Thời gian</th>
+                  <th className="py-2.5 px-3 lbl">Tài khoản</th>
+                  <th className="py-2.5 px-3 lbl">Hành động</th>
+                  <th className="py-2.5 px-3 lbl">CIF</th>
+                  <th className="py-2.5 px-3 lbl">Chi tiết</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredAudit.slice(0, 50).map((log) => (
-                  <tr key={log.id} style={{ borderBottom: `1px solid ${T.divider}` }}>
-                    <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap" style={{ color: T.textMuted }}>
-                      {log.created_at}
+                {auditLoading && auditLogs.length === 0 ? (
+                  Array.from({ length: 6 }).map((_, i) => (
+                    <tr key={i} style={{ borderBottom: `1px solid ${T.divider}` }}>
+                      <td colSpan={5} className="py-2.5 px-3">
+                        <div className="vab-skeleton h-5 w-full" />
+                      </td>
+                    </tr>
+                  ))
+                ) : auditLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="p-4">
+                      <EmptyState
+                        icon={Shield}
+                        title="Không có bản ghi nhật ký phù hợp"
+                        description={auditSearch.trim() ? 'Thử thay đổi từ khóa tìm kiếm.' : 'Chưa có lịch sử kiểm toán.'}
+                        actionLabel={auditSearch.trim() ? 'Xóa từ khóa' : undefined}
+                        onAction={
+                          auditSearch.trim()
+                            ? () => {
+                                setAuditSearch('')
+                                setAuditPage(1)
+                              }
+                            : undefined
+                        }
+                        compact
+                      />
                     </td>
-                    <td className="py-2 px-3 font-bold whitespace-nowrap" style={{ color: T.textHeading }}>
-                      {log.username}
-                    </td>
-                    <td className="py-2 px-3 text-[11.5px] font-semibold whitespace-nowrap" style={{ color: T.primaryDark }}>
-                      {AUDIT_ACTION_LABELS[log.action] || log.action}
-                    </td>
-                    <td className="py-2 px-3 font-mono whitespace-nowrap">{log.target_cif || '—'}</td>
-                    <td className="py-2 px-3" style={{ color: T.textBody }}>{log.details}</td>
                   </tr>
-                ))}
+                ) : (
+                  auditLogs.map((log) => (
+                    <tr key={log.id} style={{ borderBottom: `1px solid ${T.divider}` }}>
+                      <td className="py-2.5 px-3 tabular-nums text-[12.5px] whitespace-nowrap" style={{ color: T.textMuted }}>
+                        {fmtDateTime(log.created_at)}
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold whitespace-nowrap" style={{ color: T.textHeading }}>
+                        {log.username}
+                      </td>
+                      <td className="py-2.5 px-3 text-[13px] font-semibold whitespace-nowrap" style={{ color: T.primaryDark }}>
+                        {AUDIT_ACTION_LABELS[log.action] || log.action}
+                      </td>
+                      <td className="py-2.5 px-3 tabular-nums whitespace-nowrap">{log.target_cif || '—'}</td>
+                      <td className="py-2.5 px-3" style={{ color: T.textBody }}>{log.details}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
+          {auditTotal > 0 && (
+            <PaginationBar
+              page={auditPage}
+              pageSize={auditPageSize}
+              total={auditTotal}
+              onPageChange={setAuditPage}
+              onPageSizeChange={setAuditPageSize}
+              pageSizeOptions={[10, 20, 50]}
+              itemLabel="bản ghi"
+              className="px-0 pt-3 pb-0 mt-2"
+            />
+          )}
         </SectionCard>
       )}
 
-      {/* TAB 3: RECONCILIATION & POLICIES */}
-      {activeTab === 'recon' && (
-        <div className="space-y-4">
-          {dashboard && (
-            <SectionCard title={`Đối soát Core – CRM (${dashboard.reconciliation_list.length})`} bodyClassName="px-4 pb-4 pt-1">
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border-collapse">
-                  <thead>
-                    <tr style={{ borderBottom: `1px solid ${T.cardBorder}` }}>
-                      <th className="py-2.5 px-3 lbl">CIF</th>
-                      <th className="py-2.5 px-3 lbl">Họ tên</th>
-                      <th className="py-2.5 px-3 lbl">Loại sai lệch</th>
-                      <th className="py-2.5 px-3 lbl text-right">Số dư Core</th>
-                      <th className="py-2.5 px-3 lbl text-right">Số dư CRM</th>
-                      <th className="py-2.5 px-3 lbl text-right">Chênh lệch</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {dashboard.reconciliation_list.map((r) => (
-                      <tr
-                        key={r.cif}
-                        onClick={() => onOpenCustomer?.(r.cif)}
-                        className="cursor-pointer hover:bg-[#f5f8fd] transition"
-                        style={{ borderBottom: `1px solid ${T.divider}` }}
-                      >
-                        <td className="py-2.5 px-3 font-mono font-bold" style={{ color: T.textHeading }}>{r.cif}</td>
-                        <td className="py-2.5 px-3 font-semibold" style={{ color: T.textBody }}>{r.full_name}</td>
-                        <td className="py-2.5 px-3 font-semibold" style={{ color: T.warning }}>
-                          {RECON_LABELS[r.recon_status] || r.recon_status}
-                        </td>
-                        <td className="py-2.5 px-3 text-right tabular-nums" style={{ color: T.textBody }}>
-                          {r.core_balance != null ? fmtVnd(r.core_balance) : '—'}
-                        </td>
-                        <td className="py-2.5 px-3 text-right tabular-nums" style={{ color: T.textBody }}>
-                          {fmtVnd(r.crm_balance)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right tabular-nums font-bold" style={{ color: T.errorDark }}>
-                          {fmtVnd(r.balance_diff)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </SectionCard>
-          )}
-
-          <SectionCard
-            title={`Kho quy định VietABank PDF (${policies.length} Điều)`}
-            action={
-              <div className="flex items-center gap-2">
-                <div className="relative w-48">
-                  <Search className="w-3.5 h-3.5 absolute left-2.5 top-2" style={{ color: T.textLight }} />
-                  <input
-                    value={policySearch}
-                    onChange={(e) => setPolicySearch(e.target.value)}
-                    placeholder="Tìm điều khoản..."
-                    className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border bg-[#f5f8fd] focus:bg-white focus:outline-none"
-                    style={{ borderColor: T.cardBorder }}
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onOpenPdfPage?.(1)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white cursor-pointer shrink-0"
-                  style={{ backgroundColor: T.primary }}
-                >
-                  <FileText className="w-3.5 h-3.5" /> Xem file PDF
-                </button>
-              </div>
-            }
-            bodyClassName="px-4 pb-4 pt-1 space-y-2"
-          >
-            {filteredPolicies.map((art, i) => (
-              <details key={i} className="rounded-xl border px-3.5 py-2.5 text-xs" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
-                <summary className="cursor-pointer font-bold flex items-center justify-between gap-2" style={{ color: T.textHeading }}>
-                  <span>{art.title}</span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault()
-                      e.stopPropagation()
-                      onOpenPdfPage?.(art.page || 1)
-                    }}
-                    className="text-[11px] font-semibold px-2 py-0.5 rounded-md border shrink-0 cursor-pointer"
-                    style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.primaryDark }}
-                  >
-                    Trang {art.page}
-                  </button>
-                </summary>
-                <p className="mt-2.5 pt-2.5 whitespace-pre-line leading-relaxed" style={{ borderTop: `1px solid ${T.cardBorder}`, color: T.textSecondary }}>
-                  {art.content}
-                </p>
-              </details>
-            ))}
-          </SectionCard>
-        </div>
-      )}
+      {activeTab === 'recon' && <Reconciliation onOpenCustomer={onOpenCustomer} />}
+      {activeTab === 'menu' && <Menus canEdit={currentUser?.role_name === 'HO_ADMIN'} showToast={showToast} />}
 
       {modalUser !== null && (
         <UserFormModal

@@ -12,6 +12,38 @@ from services.db import pg_connect
 def run_operational_migrations() -> None:
     """Create Phase 2/3 operational tables & seed baseline demo rows if empty (non-destructive)."""
     with pg_connect(bypass_rls=True) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS ai_tools(code text primary key, kind text not null default 'Function', enabled boolean not null default true);
+            CREATE TABLE IF NOT EXISTS ai_proposals(id text primary key, actor text not null, cif text not null,
+                agent text not null, version int not null, products jsonb not null, created_at timestamptz default now(), lead_id text);
+            CREATE TABLE IF NOT EXISTS ai_settings(key text primary key, value jsonb not null);
+            CREATE TABLE IF NOT EXISTS gateway_attempts(id bigserial primary key, request_id text, trace_id text,
+                feature text, model text, attempt int, status int, latency_ms int, tokens int, created_at timestamptz default now());
+            CREATE TABLE IF NOT EXISTS lead_events(
+                id bigserial primary key,
+                lead_id text not null,
+                cif text,
+                from_status text,
+                to_status text not null,
+                actor text not null,
+                reason text default '',
+                transaction_ref text default '',
+                revenue_delta double precision default 0,
+                occurred_at text not null
+            );
+            CREATE INDEX IF NOT EXISTS idx_lead_events_lead_id ON lead_events(lead_id);
+        """)
+        # Idempotent schema extensions for leads (1-way lifecycle, transaction_ref, SLA, callback) & smart_notes (3-level classification)
+        for ddl in (
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS transaction_ref TEXT",
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS close_reason TEXT",
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS reversed_reason TEXT",
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS callback_at TEXT",
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS sla_deadline TEXT",
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS sla_paused INTEGER NOT NULL DEFAULT 0",
+        ):
+            conn.execute(ddl)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS smart_notes (
@@ -34,12 +66,16 @@ def run_operational_migrations() -> None:
                 recommended_products_json TEXT,
                 sentiment TEXT,
                 trigger_suppression INTEGER DEFAULT 0,
+                classification TEXT DEFAULT 'GUIDE',
+                override_reason TEXT DEFAULT '',
                 status TEXT DEFAULT 'COMPLETED',
                 created_by TEXT,
                 created_at TEXT
             )
             """
         )
+        conn.execute("ALTER TABLE smart_notes ADD COLUMN IF NOT EXISTS classification TEXT DEFAULT 'GUIDE'")
+        conn.execute("ALTER TABLE smart_notes ADD COLUMN IF NOT EXISTS override_reason TEXT DEFAULT ''")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS rm_work_queue_status (
@@ -120,6 +156,40 @@ def run_operational_migrations() -> None:
             """
         )
         conn.execute("ALTER TABLE ai_telemetry ADD COLUMN IF NOT EXISTS feedback INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE data_grant ADD COLUMN IF NOT EXISTS org_unit_codes TEXT[] DEFAULT '{}'")
+        conn.execute("ALTER TABLE data_grant ADD COLUMN IF NOT EXISTS can_read_confidential BOOLEAN")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_turn_traces (
+                trace_id               TEXT PRIMARY KEY,
+                endpoint               TEXT NOT NULL,
+                username               TEXT NOT NULL,
+                role_name              TEXT NOT NULL DEFAULT '',
+                agent_id               TEXT NOT NULL DEFAULT '',
+                question_masked        TEXT NOT NULL DEFAULT '',
+                rewritten_query        TEXT NOT NULL DEFAULT '',
+                active_model           TEXT NOT NULL DEFAULT '',
+                inference_params_json  TEXT NOT NULL DEFAULT '{}',
+                retrieved_chunks_json  TEXT NOT NULL DEFAULT '[]',
+                prompt_snapshot_masked TEXT NOT NULL DEFAULT '',
+                answer_masked          TEXT NOT NULL DEFAULT '',
+                citations_json         TEXT NOT NULL DEFAULT '[]',
+                citation_valid         INTEGER NOT NULL DEFAULT 1,
+                outcome_status         TEXT NOT NULL DEFAULT 'ANSWERED',
+                error_detail           TEXT NOT NULL DEFAULT '',
+                latency_ms             INTEGER NOT NULL DEFAULT 0,
+                tokens_in              INTEGER NOT NULL DEFAULT 0,
+                tokens_out             INTEGER NOT NULL DEFAULT 0,
+                created_at             TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_ai_turn_traces_created
+            ON ai_turn_traces (created_at DESC)
+            """
+        )
         try:
             conn.execute(
                 """

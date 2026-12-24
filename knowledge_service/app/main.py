@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, pool, text
 from app.api import router
 from app.database.db import close_pool
 from app.features.documents.service import seed_initial_documents
+from app.features.taxonomy.service import seed_default_taxonomy
 from app.settings import PROJECT_ROOT, get_settings
 
 STARTUP_MIGRATION_LOCK = 0x5641424B424D  # 'VABKBM'
@@ -52,9 +53,20 @@ def migrate_database() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     migrate_database()
-    seed_initial_documents()
-    yield
-    close_pool()
+    seed_default_taxonomy()
+    if get_settings().kbm_seed_demo:
+        seed_initial_documents()
+    from threading import Event, Thread
+    from app.features.operations.service import worker
+    stop = Event()
+    thread = Thread(target=worker, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+        close_pool()
 
 
 def create_app() -> FastAPI:
@@ -75,10 +87,14 @@ def create_app() -> FastAPI:
 
     @application.middleware("http")
     async def security_headers_middleware(request: Request, call_next):
+        trace_id = (request.headers.get("x-trace-id") or "").strip()
+        request.state.trace_id = trace_id
         resp = await call_next(request)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if trace_id:
+            resp.headers.setdefault("X-Trace-Id", trace_id)
         return resp
 
     application.include_router(router)

@@ -20,9 +20,10 @@ from app.features.taxonomy.service import seed_default_taxonomy
 from app.settings import MAX_UPLOAD_BYTES, VALID_CHUNK_MODES, get_settings
 
 VALID_DOC_STATUSES = {"DRAFT", "IN_REVIEW", "ACTIVE", "EXPIRED", "SUPERSEDED", "ARCHIVED"}
+VALID_KNOWLEDGE_TIERS = {"OFFICIAL", "REFERENCE", "DEMO", "TEST"}
 VALID_UNIT_ROLES = {"ISSUING_UNIT", "OWNER_UNIT", "RESPONSIBLE_UNIT", "COORDINATING_UNIT"}
-VALID_RULE_SUBJECTS = {"ROLE", "ORG_UNIT", "USER", "ALL"}
-VALID_RULE_ACTIONS = {"VIEW", "DOWNLOAD", "RETRIEVE", "MANAGE"}
+VALID_RULE_SUBJECTS = {"GROUP", "ROLE", "ORG_UNIT", "USER", "ALL"}
+VALID_RULE_ACTIONS = {"ALL", "VIEW", "DOWNLOAD", "RETRIEVE", "MANAGE"}
 VALID_RULE_EFFECTS = {"ALLOW", "DENY"}
 
 
@@ -101,6 +102,28 @@ def _infer_knowledge_type_code(doc_type_code: str, text_hint: str) -> str:
     if doc_type_code == "CHARTER" or "chính sách" in low:
         return "POLICY"
     return "REGULATION"
+
+
+def get_kb_revision() -> int:
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT kb_revision FROM kb_system_state WHERE id = 1")
+            row = cur.fetchone()
+            return int(row["kb_revision"]) if row else 1
+
+
+def bump_kb_revision(cur: Any) -> int:
+    cur.execute(
+        """
+        INSERT INTO kb_system_state (id, kb_revision, updated_at)
+        VALUES (1, 2, NOW())
+        ON CONFLICT (id) DO UPDATE
+        SET kb_revision = kb_system_state.kb_revision + 1, updated_at = NOW()
+        RETURNING kb_revision
+        """
+    )
+    row = cur.fetchone()
+    return int(row["kb_revision"]) if row else 1
 
 
 def get_storage_counts() -> Dict[str, Any]:
@@ -235,8 +258,11 @@ def _hydrate_documents(cur: Any, base_rows: List[Dict[str, Any]]) -> List[Dict[s
 DOC_BASE_SELECT = """
     SELECT
         d.doc_id, d.doc_code, d.title, d.language, d.source_type, d.status,
+        COALESCE(d.knowledge_tier, 'OFFICIAL') AS knowledge_tier,
+        COALESCE(d.source_org, 'VIETABANK') AS source_org,
+        d.supersedes_doc_id,
         d.needs_metadata_review, d.tags, d.current_version_id,
-        d.created_by, d.reviewed_by, d.approved_by, d.reviewed_at,
+        d.created_by, d.assigned_reviewer, d.return_reason, d.reviewed_by, d.approved_by, d.reviewed_at,
         d.created_at, d.updated_at,
         COALESCE(dt.code, '') AS document_type_code,
         COALESCE(dt.name, '') AS document_type_name,
@@ -254,6 +280,8 @@ DOC_BASE_SELECT = """
         COALESCE(v.chunk_mode, 'HYBRID') AS chunk_mode,
         COALESCE(v.page_count, 0) AS page_count,
         COALESCE(v.chunk_count, 0) AS chunk_count,
+        COALESCE(v.embedding_model, '') AS embedding_model,
+        COALESCE(v.embedding_status, 'READY') AS embedding_status,
         v.issued_at,
         v.effective_from,
         v.effective_to
@@ -460,6 +488,9 @@ def ingest_document_v2(
     knowledge_type_code: str = "",
     security_code: str = "PUBLIC",
     source_type: str = "UPLOAD",
+    knowledge_tier: str = "OFFICIAL",
+    source_org: str = "VIETABANK",
+    supersedes_doc_id: Optional[int] = None,
     domain_codes: Optional[List[str]] = None,
     topic_codes: Optional[List[str]] = None,
     units: Optional[List[Dict[str, str]]] = None,
@@ -528,6 +559,12 @@ def ingest_document_v2(
 
     chunk_texts = [f"{c['section_title']}\n{c['content']}" for c in chunks]
     vectors, embed_model = embed_texts(chunk_texts, task_type="RETRIEVAL_DOCUMENT")
+    clean_embed_model = embed_model.split(" (", 1)[0].strip()
+    embed_dim = len(vectors[0]) if vectors else get_settings().kbm_embedding_dim
+    clean_tier = (knowledge_tier or "OFFICIAL").strip().upper()
+    if clean_tier not in VALID_KNOWLEDGE_TIERS:
+        raise HTTPException(status_code=400, detail=f"Tầng tri thức không hợp lệ: {clean_tier}")
+    clean_org = (source_org or "VIETABANK").strip().upper() or "VIETABANK"
 
     eff_units = units or [{"unit_code": "TOAN_HANG", "relationship_type": "OWNER_UNIT"}]
     primary_unit_code = (eff_units[0].get("unit_code") or "TOAN_HANG").strip().upper()
@@ -540,7 +577,7 @@ def ingest_document_v2(
     eff_domains = domain_codes if domain_codes else ["DOM_OPERATIONS"]
     eff_scopes = applicability_codes if applicability_codes else ["SCOPE_BANKWIDE"]
     eff_rules = access_rules if access_rules is not None else [
-        {"subject_type": "ORG_UNIT", "subject_value": primary_unit_code, "action": "VIEW", "effect": "ALLOW"}
+        {"subject_type": "ORG_UNIT", "subject_value": primary_unit_code, "action": "ALL", "effect": "ALLOW"}
     ]
 
     with get_conn() as conn:
@@ -552,10 +589,11 @@ def ingest_document_v2(
             cur.execute(
                 """
                 INSERT INTO kb_documents (
-                    doc_code, title, language, source_type, status, needs_metadata_review, tags,
+                    doc_code, title, language, source_type, knowledge_tier, source_org, supersedes_doc_id,
+                    status, needs_metadata_review, tags,
                     document_type_id, primary_knowledge_type_id, security_classification_id,
                     created_by
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING doc_id
                 """,
                 [
@@ -563,6 +601,9 @@ def ingest_document_v2(
                     (title or "").strip() or file_name,
                     final_lang,
                     (source_type or "UPLOAD").upper(),
+                    clean_tier,
+                    clean_org,
+                    supersedes_doc_id,
                     doc_status,
                     needs_review,
                     tags or [],
@@ -579,8 +620,9 @@ def ingest_document_v2(
                 INSERT INTO kb_document_versions (
                     doc_id, version_no, file_name, file_format, mime_type, file_size,
                     minio_object_key, checksum_sha256, chunk_mode, page_count, chunk_count,
+                    embedding_model, embedding_dim, embedding_status,
                     issued_at, effective_from, effective_to, status, created_by
-                ) VALUES (%s, 1, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ) VALUES (%s, 1, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'READY', %s, %s, %s, %s, %s)
                 RETURNING version_id
                 """,
                 [
@@ -594,6 +636,8 @@ def ingest_document_v2(
                     cmode,
                     page_count,
                     len(chunks),
+                    clean_embed_model,
+                    embed_dim,
                     final_issued,
                     final_eff_from,
                     final_eff_to,
@@ -623,8 +667,8 @@ def ingest_document_v2(
                 cur.execute(
                     """
                     INSERT INTO kb_chunks
-                        (doc_id, version_id, chunk_index, section_title, page_number, content, token_count, embedding)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector)
+                        (doc_id, version_id, chunk_index, section_title, page_number, content, token_count, embedding_model, embedding)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
                     """,
                     [
                         new_doc_id,
@@ -634,9 +678,17 @@ def ingest_document_v2(
                         c["page_number"],
                         c["content"],
                         c["token_count"],
+                        clean_embed_model,
                         vector_to_pg_literal(vec),
                     ],
                 )
+
+            if supersedes_doc_id and doc_status == "ACTIVE":
+                cur.execute(
+                    "UPDATE kb_documents SET status = 'SUPERSEDED', updated_at = NOW() WHERE doc_id = %s",
+                    [supersedes_doc_id],
+                )
+            bump_kb_revision(cur)
 
             cur.execute(
                 """
@@ -693,7 +745,7 @@ def create_document_version_atomic(
     app_id = ctx.get("consumer_app_id", "vietabank_c360")
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT * FROM kb_documents WHERE doc_id = %s", [doc_id])
+            cur.execute("SELECT * FROM kb_documents WHERE doc_id = %s AND external_ref IS NULL", [doc_id])
             old_doc = cur.fetchone()
             if not old_doc:
                 raise HTTPException(status_code=404, detail="Không tìm thấy văn bản cần cập nhật phiên bản.")
@@ -726,6 +778,8 @@ def create_document_version_atomic(
             raise ValueError("Không thể trích xuất nội dung văn bản từ tệp phiên bản mới.")
         chunk_texts = [f"{c['section_title']}\n{c['content']}" for c in chunks]
         vectors, embed_model = embed_texts(chunk_texts, task_type="RETRIEVAL_DOCUMENT")
+        clean_embed_model = embed_model.split(" (", 1)[0].strip()
+        embed_dim = len(vectors[0]) if vectors else get_settings().kbm_embedding_dim
     except Exception as exc:
         raise HTTPException(
             status_code=400,
@@ -745,8 +799,9 @@ def create_document_version_atomic(
                 INSERT INTO kb_document_versions (
                     doc_id, version_no, file_name, file_format, mime_type, file_size,
                     minio_object_key, checksum_sha256, chunk_mode, page_count, chunk_count,
+                    embedding_model, embedding_dim, embedding_status,
                     issued_at, effective_from, effective_to, status, supersedes_version_id, created_by
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'ACTIVE', %s, %s)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'READY', %s, %s, %s, 'ACTIVE', %s, %s)
                 RETURNING version_id
                 """,
                 [
@@ -761,6 +816,8 @@ def create_document_version_atomic(
                     cmode,
                     page_count,
                     len(chunks),
+                    clean_embed_model,
+                    embed_dim,
                     final_issued,
                     final_eff_from,
                     final_eff_to,
@@ -774,8 +831,8 @@ def create_document_version_atomic(
                 cur.execute(
                     """
                     INSERT INTO kb_chunks
-                        (doc_id, version_id, chunk_index, section_title, page_number, content, token_count, embedding)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector)
+                        (doc_id, version_id, chunk_index, section_title, page_number, content, token_count, embedding_model, embedding)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
                     """,
                     [
                         doc_id,
@@ -785,6 +842,7 @@ def create_document_version_atomic(
                         c["page_number"],
                         c["content"],
                         c["token_count"],
+                        clean_embed_model,
                         vector_to_pg_literal(vec),
                     ],
                 )
@@ -800,6 +858,7 @@ def create_document_version_atomic(
                     "UPDATE kb_document_versions SET status = 'SUPERSEDED', chunk_count = 0 WHERE version_id = %s",
                     [old_ver_id],
                 )
+            bump_kb_revision(cur)
 
             cur.execute(
                 """
@@ -841,7 +900,7 @@ def update_document_metadata(ctx: Dict[str, Any], doc_id: int, updates_dict: Dic
     app_id = ctx.get("consumer_app_id", "vietabank_c360")
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT doc_id FROM kb_documents WHERE doc_id = %s", [doc_id])
+            cur.execute("SELECT doc_id FROM kb_documents WHERE doc_id = %s AND external_ref IS NULL FOR UPDATE", [doc_id])
             if not cur.fetchone():
                 raise HTTPException(status_code=404, detail="Không tìm thấy văn bản.")
             before = _fetch_one_hydrated(cur, doc_id)
@@ -851,6 +910,25 @@ def update_document_metadata(ctx: Dict[str, Any], doc_id: int, updates_dict: Dic
             doc_sets: List[str] = ["updated_at = NOW()"]
             doc_params: List[Any] = []
             sec_changed = False
+
+            claim = updates_dict.get("claim_review")
+            reason = updates_dict.get("return_reason")
+            if claim or reason is not None:
+                require_kbm_admin(ctx)
+                if before["status"] != "IN_REVIEW" or before["current_version_id"] != updates_dict.get("review_version_id"):
+                    raise HTTPException(409, "Hồ sơ đã thay đổi. Vui lòng tải lại.")
+                if before.get("assigned_reviewer") not in (None, "", ctx["username"]):
+                    raise HTTPException(409, "Hồ sơ đã được người khác nhận duyệt.")
+                if claim:
+                    if set(updates_dict) - {"claim_review", "review_version_id"}:
+                        raise HTTPException(422, "Không thể thay đổi hồ sơ khi nhận duyệt.")
+                    doc_sets.append("assigned_reviewer = %s")
+                    doc_params.append(ctx["username"])
+                else:
+                    if not reason.strip() or updates_dict.get("status") != "DRAFT":
+                        raise HTTPException(422, "Cần lý do khi trả về bản nháp.")
+                    doc_sets.extend(["assigned_reviewer = NULL", "return_reason = %s"])
+                    doc_params.append(reason.strip())
 
             if updates_dict.get("title") is not None:
                 doc_sets.append("title = %s")
@@ -864,6 +942,18 @@ def update_document_metadata(ctx: Dict[str, Any], doc_id: int, updates_dict: Dic
             if updates_dict.get("tags") is not None:
                 doc_sets.append("tags = %s")
                 doc_params.append([str(t).strip() for t in updates_dict["tags"] if str(t).strip()])
+            if updates_dict.get("knowledge_tier") is not None:
+                ktier = str(updates_dict["knowledge_tier"]).strip().upper()
+                if ktier not in VALID_KNOWLEDGE_TIERS:
+                    raise HTTPException(status_code=400, detail=f"Tầng tri thức không hợp lệ: {ktier}")
+                doc_sets.append("knowledge_tier = %s")
+                doc_params.append(ktier)
+            if updates_dict.get("source_org") is not None:
+                doc_sets.append("source_org = %s")
+                doc_params.append(str(updates_dict["source_org"]).strip().upper() or "VIETABANK")
+            if "supersedes_doc_id" in updates_dict:
+                doc_sets.append("supersedes_doc_id = %s")
+                doc_params.append(updates_dict["supersedes_doc_id"])
             if updates_dict.get("status") is not None:
                 st = str(updates_dict["status"]).strip().upper()
                 if st not in VALID_DOC_STATUSES:
@@ -917,6 +1007,7 @@ def update_document_metadata(ctx: Dict[str, Any], doc_id: int, updates_dict: Dic
             )
 
             after = _fetch_one_hydrated(cur, doc_id)
+            bump_kb_revision(cur)
 
             cur.execute(
                 """
@@ -951,14 +1042,16 @@ def approve_document(ctx: Dict[str, Any], doc_id: int) -> Dict[str, Any]:
     app_id = ctx.get("consumer_app_id", "vietabank_c360")
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT current_version_id FROM kb_documents WHERE doc_id = %s", [doc_id])
+            cur.execute("SELECT current_version_id, assigned_reviewer FROM kb_documents WHERE doc_id = %s AND external_ref IS NULL FOR UPDATE", [doc_id])
             row = cur.fetchone()
+            if row and row.get("assigned_reviewer") not in (None, "", ctx["username"]):
+                raise HTTPException(409, "Hồ sơ đã được người khác nhận duyệt.")
             if not row:
                 raise HTTPException(status_code=404, detail="Không tìm thấy văn bản.")
             cur.execute(
                 """
                 UPDATE kb_documents
-                SET status = 'ACTIVE', needs_metadata_review = FALSE,
+                SET status = 'ACTIVE', needs_metadata_review = FALSE, assigned_reviewer = NULL, return_reason = NULL,
                     reviewed_by = %s, approved_by = %s, reviewed_at = NOW(), updated_at = NOW()
                 WHERE doc_id = %s
                 """,
@@ -976,6 +1069,7 @@ def approve_document(ctx: Dict[str, Any], doc_id: int) -> Dict[str, Any]:
                 """,
                 [app_id, ctx["username"], doc_id],
             )
+            bump_kb_revision(cur)
             return _fetch_one_hydrated(cur, doc_id)
 
 
@@ -1049,7 +1143,7 @@ def get_document_file(ctx: Dict[str, Any], doc_id: int, version_id: Optional[int
         ctx["role"], ctx["user_departments"], ctx["can_read_confidential"], ctx["agent_departments"],
         ctx.get("agent_domains"), ctx.get("agent_scopes"), consumer_app=ctx.get("consumer_app"),
     )
-    acl_sql, acl_params = build_acl_sql_clause(acl, username=ctx["username"])
+    acl_sql, acl_params = build_acl_sql_clause(acl, username=ctx["username"], required_action="DOWNLOAD")
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1083,7 +1177,7 @@ def delete_document(ctx: Dict[str, Any], doc_id: int) -> int:
     app_id = ctx.get("consumer_app_id", "vietabank_c360")
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT doc_id, doc_code, title FROM kb_documents WHERE doc_id = %s", [doc_id])
+            cur.execute("SELECT doc_id, doc_code, title FROM kb_documents WHERE doc_id = %s AND external_ref IS NULL", [doc_id])
             old = cur.fetchone()
             if not old:
                 raise HTTPException(status_code=404, detail="Không tìm thấy văn bản.")
@@ -1094,6 +1188,7 @@ def delete_document(ctx: Dict[str, Any], doc_id: int) -> int:
             obj_keys = [r["minio_object_key"] for r in cur.fetchall() if r.get("minio_object_key")]
 
             cur.execute("DELETE FROM kb_documents WHERE doc_id = %s", [doc_id])
+            bump_kb_revision(cur)
             cur.execute(
                 """
                 INSERT INTO kb_audit_feedback (consumer_app_id, username, action_type, doc_id, detail_json)
@@ -1133,6 +1228,7 @@ def seed_initial_documents() -> None:
             knowledge_type_code="REGULATION",
             security_code="PUBLIC",
             source_type="SEED",
+            knowledge_tier="DEMO",
             domain_codes=["DOM_CUSTOMER", "DOM_PAYMENT", "DOM_DEPOSIT", "DOM_CREDIT"],
             topic_codes=["TOP_CSKH_INCIDENT", "TOP_CARD_TERMS", "TOP_SAVINGS_TERM"],
             units=[{"unit_code": "TOAN_HANG", "relationship_type": "OWNER_UNIT"}],
@@ -1167,6 +1263,7 @@ def seed_initial_documents() -> None:
         knowledge_type_code="PROCEDURE",
         security_code="RESTRICTED",
         source_type="SEED",
+        knowledge_tier="DEMO",
         domain_codes=["DOM_CREDIT", "DOM_PAYMENT"],
         topic_codes=["TOP_PREAPPROVED_CARD"],
         units=[{"unit_code": "NHBL", "relationship_type": "OWNER_UNIT"}],
@@ -1201,6 +1298,7 @@ def seed_initial_documents() -> None:
         knowledge_type_code="POLICY",
         security_code="CONFIDENTIAL",
         source_type="SEED",
+        knowledge_tier="DEMO",
         domain_codes=["DOM_TECHNOLOGY", "DOM_LEGAL_COMPLIANCE"],
         topic_codes=["TOP_INFOSEC"],
         units=[{"unit_code": "KCNTT", "relationship_type": "OWNER_UNIT"}],

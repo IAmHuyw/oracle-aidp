@@ -10,6 +10,7 @@ from fastapi.responses import Response
 
 from app.database.security import require_upload_scope, verify_service_context
 from app.features.documents import service
+from app.features.documents.embedder import EmbeddingProviderError
 from app.features.documents.schema import (
     ChunkListResponseDTO,
     DocumentDTO,
@@ -58,7 +59,7 @@ def list_documents_view(
 
 
 @router.post("", response_model=DocumentMutationResponseDTO)
-async def upload_document_view(
+def upload_document_view(
     file: UploadFile = File(...),
     title: str = Form(default=""),
     doc_code: str = Form(default=""),
@@ -66,6 +67,9 @@ async def upload_document_view(
     knowledge_type_code: str = Form(default=""),
     security_code: str = Form(default="PUBLIC"),
     source_type: str = Form(default="UPLOAD"),
+    knowledge_tier: str = Form(default="OFFICIAL"),
+    source_org: str = Form(default="VIETABANK"),
+    supersedes_doc_id: Optional[int] = Form(default=None),
     domain_codes: str = Form(default=""),
     topic_codes: str = Form(default=""),
     owner_unit_code: str = Form(default="TOAN_HANG"),
@@ -102,7 +106,7 @@ async def upload_document_view(
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"access_rules_json không hợp lệ: {exc}") from exc
 
-    raw = await file.read()
+    raw = file.file.read()
     try:
         doc = service.ingest_document_v2(
             file_name=file.filename or "document.pdf",
@@ -115,6 +119,9 @@ async def upload_document_view(
             knowledge_type_code=knowledge_type_code,
             security_code=security_code,
             source_type=source_type,
+            knowledge_tier=knowledge_tier,
+            source_org=source_org,
+            supersedes_doc_id=supersedes_doc_id,
             domain_codes=_parse_csv(domain_codes),
             topic_codes=_parse_csv(topic_codes),
             units=units,
@@ -131,6 +138,11 @@ async def upload_document_view(
             allow_duplicate=allow_duplicate,
             created_by=ctx["username"],
         )
+    except EmbeddingProviderError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Dịch vụ Embedding đang gián đoạn, chưa lưu tài liệu để tránh lỗi không gian vector: {exc}",
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -146,7 +158,7 @@ def list_versions_view(
 
 
 @router.post("/{doc_id}/versions", response_model=DocumentMutationResponseDTO)
-async def create_version_view(
+def create_version_view(
     doc_id: int,
     file: UploadFile = File(...),
     chunk_mode: str = Form(default="HYBRID"),
@@ -155,7 +167,7 @@ async def create_version_view(
     effective_to: str = Form(default=""),
     ctx: Dict[str, Any] = Depends(verify_service_context),
 ) -> DocumentMutationResponseDTO:
-    raw = await file.read()
+    raw = file.file.read()
     updated_doc, prev_ver_id = service.create_document_version_atomic(
         ctx,
         doc_id=doc_id,

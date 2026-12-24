@@ -166,6 +166,13 @@ def require_kbm_admin(ctx: Dict[str, Any]) -> None:
         raise HTTPException(status_code=403, detail="Chỉ Quản trị viên mới có quyền thực hiện thao tác quản trị này.")
 
 
+def require_external_owner(ctx: Dict[str, Any]) -> None:
+    """Only the app that hosts the Knowledge Hub may index or search Hub documents."""
+    app = ctx.get("consumer_app") or {}
+    if app.get("app_id") != get_settings().kbm_default_app_id or not app.get("can_write"):
+        raise HTTPException(status_code=403, detail="Ứng dụng này không được dùng tài liệu của Knowledge Hub.")
+
+
 def compute_effective_acl(
     role: str,
     user_departments: List[str],
@@ -179,7 +186,7 @@ def compute_effective_acl(
     role_up = (role or "BRANCH_RM").upper()
     all_depts = set(VALID_DEPARTMENTS)
 
-    if role_up in ("HO_ADMIN", "PLATFORM_ADMIN") or "ALL" in [d.upper() for d in user_departments]:
+    if "ALL" in [d.upper() for d in user_departments]:
         u_set = set(all_depts)
     else:
         u_set = {d.upper() for d in user_departments if d.strip()} | {"TOAN_HANG"}
@@ -220,7 +227,7 @@ def compute_effective_acl(
     if eff_scopes:
         narrowed = True
 
-    user_allow_conf = bool(can_read_confidential or role_up in ("HO_ADMIN", "PLATFORM_ADMIN"))
+    user_allow_conf = bool(can_read_confidential)
     user_max_rank = 4 if user_allow_conf else 3
     app_max_code = str((consumer_app or {}).get("max_security_code") or "CONFIDENTIAL").upper()
     app_max_rank = SECURITY_RANK.get(app_max_code, 4)
@@ -240,11 +247,16 @@ def compute_effective_acl(
     }
 
 
-def build_acl_sql_clause(acl: Dict[str, Any], *, username: str = "anonymous") -> Tuple[str, List[Any]]:
+def build_acl_sql_clause(
+    acl: Dict[str, Any],
+    *,
+    username: str = "anonymous",
+    required_action: str = "VIEW",
+) -> Tuple[str, List[Any]]:
     """Build SQL WHERE fragment enforcing:
-    1. Explicit DENY rules always win over ALLOW
+    1. Explicit DENY rules always win over ALLOW (scoped by required_action: VIEW / RETRIEVE / DOWNLOAD)
     2. Security Classification rank bound (min(User, Consumer App))
-    3. Org-unit / Role / User ALLOW boundary (App ∩ User ∩ Agent)
+    3. Org-unit / Role / User ALLOW boundary (App ∩ User ∩ Agent) respecting action
     4. Optional Business Domain & Applicability Scope narrowing (App ∩ Agent)
     """
     depts = acl["effective_departments"] or ["TOAN_HANG"]
@@ -254,24 +266,33 @@ def build_acl_sql_clause(acl: Dict[str, Any], *, username: str = "anonymous") ->
     eff_domains = acl.get("effective_domains") or []
     eff_scopes = acl.get("effective_scopes") or []
 
+    act = (required_action or "VIEW").strip().upper()
+    # A DENY on VIEW also denies RETRIEVE/DOWNLOAD; a DENY on RETRIEVE only blocks RETRIEVE.
+    deny_actions = list({act, "VIEW", "ALL"}) if act in ("RETRIEVE", "DOWNLOAD") else list({act, "ALL"})
+    allow_actions = [act,"ALL"]
+
     clauses: List[str] = []
     params: List[Any] = []
 
-    # 1. Explicit DENY always wins
+    # 0. Hub documents are governed by the Hub, never by KBM roles (HO_ADMIN included)
+    clauses.append("d.external_ref IS NULL")
+
+    # 1. Explicit DENY always wins (scoped by action)
     clauses.append(
         """NOT EXISTS (
             SELECT 1 FROM kb_document_access_rules dr_deny
             WHERE dr_deny.doc_id = d.doc_id
               AND dr_deny.effect = 'DENY'
+              AND dr_deny.action = ANY(%s)
               AND (
-                  (dr_deny.subject_type = 'USER' AND dr_deny.subject_value = %s)
+                  (dr_deny.subject_type = 'USER' AND dr_deny.subject_value = %s) OR (dr_deny.subject_type='GROUP' AND dr_deny.subject_value IN (SELECT group_name FROM kb_group_members WHERE member=%s))
                   OR (dr_deny.subject_type = 'ROLE' AND dr_deny.subject_value = %s)
                   OR (dr_deny.subject_type = 'ORG_UNIT' AND dr_deny.subject_value = ANY(%s))
                   OR (dr_deny.subject_type = 'ALL')
               )
         )"""
     )
-    params.extend([username, role, depts])
+    params.extend([deny_actions, username, username, role, depts])
 
     # 2. Security classification rank bound (App ∩ User)
     if max_rank < 4:
@@ -285,17 +306,19 @@ def build_acl_sql_clause(acl: Dict[str, Any], *, username: str = "anonymous") ->
         )
         params.append(max_rank)
 
-    # 3. Positive access boundary
-    if not (allow_conf and role in ("HO_ADMIN", "PLATFORM_ADMIN") and not acl["narrowed_by_agent"]):
+    # 3. Positive access boundary (scoped by action)
+    if not (allow_conf and role in ("HO_ADMIN", "PLATFORM_ADMIN")
+            and set(depts) == set(VALID_DEPARTMENTS) and not acl["narrowed_by_agent"]):
         clauses.append(
             """(
                 EXISTS (
                     SELECT 1 FROM kb_document_access_rules dr_allow
                     WHERE dr_allow.doc_id = d.doc_id
                       AND dr_allow.effect = 'ALLOW'
+                      AND dr_allow.action = ANY(%s)
                       AND (
                           dr_allow.subject_type = 'ALL'
-                          OR (dr_allow.subject_type = 'USER' AND dr_allow.subject_value = %s)
+                          OR (dr_allow.subject_type = 'USER' AND dr_allow.subject_value = %s) OR (dr_allow.subject_type='GROUP' AND dr_allow.subject_value IN (SELECT group_name FROM kb_group_members WHERE member=%s))
                           OR (dr_allow.subject_type = 'ROLE' AND dr_allow.subject_value = %s)
                           OR (dr_allow.subject_type = 'ORG_UNIT' AND dr_allow.subject_value = ANY(%s))
                       )
@@ -307,12 +330,14 @@ def build_acl_sql_clause(acl: Dict[str, Any], *, username: str = "anonymous") ->
                       AND ou_acl.code = ANY(%s)
                       AND NOT EXISTS (
                           SELECT 1 FROM kb_document_access_rules dr_any
-                          WHERE dr_any.doc_id = d.doc_id AND dr_any.effect = 'ALLOW'
+                          WHERE dr_any.doc_id = d.doc_id
+                            AND dr_any.effect = 'ALLOW'
+
                       )
                 )
             )"""
         )
-        params.extend([username, role, depts, depts])
+        params.extend([allow_actions, username, username, role, depts, depts])
 
     # 4. Business Domain & Applicability narrowing (App ∩ Agent)
     if eff_domains:

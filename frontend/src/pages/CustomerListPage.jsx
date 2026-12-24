@@ -16,7 +16,10 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { fmtDate } from '../lib/format'
 import VabSelect from '../components/VabSelect'
+import { Modal } from '../components/OverlayPrimitives'
+import { EmptyState, ErrorState, PaginationBar, TableSkeleton } from '../components/StatePrimitives'
 import {
   avatarColor,
   fmtBn,
@@ -28,16 +31,21 @@ import {
 } from '../lib/theme'
 
 const KPI_STYLE = {
-  amber: { top: T.primaryDark, bg: T.warningBg, fg: T.primaryDark, icon: Users },
-  green: { top: T.success, bg: T.successBg, fg: T.success, icon: Wallet },
-  blue: { top: T.blue, bg: T.blueBg, fg: T.blue, icon: Star },
-  red: { top: T.error, bg: T.errorBg, fg: T.error, icon: AlertTriangle },
+  amber: { icon: Users },
+  green: { icon: Wallet },
+  blue: { icon: Star },
+  red: { icon: AlertTriangle },
 }
 
 export default function CustomerListView({
   username,
   customerListData,
-  canCreateCustomer = true,
+  error = null,
+  onRetry,
+  page: controlledPage,
+  setPage: setControlledPage,
+  pageSize: controlledPageSize,
+  setPageSize: setControlledPageSize,
   canCreateLead = true,
   canCreateSmartNote = true,
   canAssignRm = true,
@@ -62,27 +70,35 @@ export default function CustomerListView({
   showToast,
 }) {
   const customers = customerListData?.customers || []
+  const totalCustomers = customerListData?.total ?? customers.length
   const summaryKpis = customerListData?.summary_kpis || []
   const filterOptions = customerListData?.filter_options || { branches: [], rms: [] }
   const filteredAumBn = customerListData?.filtered_aum_bn || 0
 
   const [selectedCifs, setSelectedCifs] = useState(new Set())
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(10)
+  const [internalPage, setInternalPage] = useState(1)
+  const [internalPageSize, setInternalPageSize] = useState(10)
+  const page = controlledPage ?? internalPage
+  const setPage = setControlledPage ?? setInternalPage
+  const pageSize = controlledPageSize ?? internalPageSize
+  const setPageSize = setControlledPageSize ?? setInternalPageSize
+  const isServerPaginated = controlledPage !== undefined && customerListData?.total !== undefined
 
   // Modals: Bulk Note / Bulk Assign RM
   const [showBulkNoteModal, setShowBulkNoteModal] = useState(false)
   const [bulkNoteText, setBulkNoteText] = useState('')
   const [showBulkRmModal, setShowBulkRmModal] = useState(false)
   const [bulkRmName, setBulkRmName] = useState('')
+  const [bulkRmManual, setBulkRmManual] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
-  const totalPages = Math.max(1, Math.ceil(customers.length / pageSize))
+  const totalPages = Math.max(1, Math.ceil(totalCustomers / pageSize))
   const safePage = Math.min(page, totalPages)
   const pagedCustomers = useMemo(() => {
+    if (isServerPaginated) return customers
     const start = (safePage - 1) * pageSize
     return customers.slice(start, start + pageSize)
-  }, [customers, safePage, pageSize])
+  }, [customers, safePage, pageSize, isServerPaginated])
 
   const allOnPageSelected =
     pagedCustomers.length > 0 && pagedCustomers.every((c) => selectedCifs.has(String(c.cif)))
@@ -116,6 +132,32 @@ export default function CustomerListView({
     ...(selectedCifs.size > 0 ? { cifs: Array.from(selectedCifs).join(',') } : {}),
   })
 
+  const hasActiveFilters = Boolean(
+    search.trim() ||
+      segmentFilter !== 'ALL' ||
+      branchFilter !== 'ALL' ||
+      rmFilter !== 'ALL' ||
+      careFilter !== 'ALL' ||
+      suppressedOnly
+  )
+
+  const resetAllFilters = () => {
+    setSearch('')
+    setSegmentFilter('ALL')
+    setBranchFilter('ALL')
+    setRmFilter('ALL')
+    setCareFilter('ALL')
+    setSuppressedOnly(false)
+    setPage(1)
+  }
+
+  if (!customerListData) {
+    if (error) {
+      return <ErrorState title="Không tải được Danh sách khách hàng" message={error} onRetry={onRetry} />
+    }
+    return <TableSkeleton rows={6} kpiCount={4} label="Đang tải Danh sách khách hàng" />
+  }
+
   const handleBulkNote = async () => {
     if (!bulkNoteText.trim() || selectedCifs.size === 0) return
     setSubmitting(true)
@@ -148,6 +190,8 @@ export default function CustomerListView({
       })
       showToast?.(`Đã phân công RM ${res.rm_name} cho ${res.updated} khách hàng`)
       setShowBulkRmModal(false)
+      setBulkRmName('')
+      setBulkRmManual(false)
       setSelectedCifs(new Set())
       await onReload?.()
     } catch (err) {
@@ -159,21 +203,22 @@ export default function CustomerListView({
 
   return (
     <div className="space-y-6 fade-up">
-      {/* Row 1: 5 KPI Summary Cards (Template NB) */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+      {/* Row 1: 5 KPI Summary Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
         {summaryKpis.map((k) => {
           const st = KPI_STYLE[k.tone] || KPI_STYLE.amber
+          const fmtVal = typeof k.value === 'string' ? k.value.replace('.', ',') : k.value
+          const fmtDelta = !k.urgent && typeof k.delta === 'string' ? k.delta.replace('.', ',') : undefined
+          const cleanSub = String(k.sub || '').replace(/\bMoM\b/g, 'so với tháng trước')
           return (
             <KpiCard
               key={k.key}
               label={k.label}
-              value={k.value}
-              delta={k.urgent ? `${k.delta} cần xử lý` : k.delta}
-              compare={k.sub}
+              value={fmtVal}
+              delta={fmtDelta}
+              compare={cleanSub}
+              pill={k.urgent ? 'Cần xử lý gấp' : undefined}
               pillTone={k.urgent ? 'error' : 'success'}
-              topColor={st.top}
-              iconBg={st.bg}
-              iconColor={st.fg}
               icon={st.icon}
               urgent={k.urgent}
               onClick={
@@ -194,20 +239,36 @@ export default function CustomerListView({
         })}
       </div>
 
-      {/* Main Card: Advanced Filter Toolbar + Bulk Action Bar + 2-Tier Table + Pagination */}
-      <SectionCard bodyClassName="p-0">
-        {/* Filter Bar */}
-        <div className="p-4 flex flex-wrap items-center gap-2.5" style={{ borderBottom: `1px solid ${T.divider}` }}>
-          <div className="relative w-full sm:w-auto flex-1 min-w-0 sm:min-w-[220px] sm:max-w-xs">
-            <Search className="w-4 h-4 absolute left-3 top-2.5" style={{ color: T.textLight }} />
+      {/* Main Card: Clean Header + Single-Row Filter Toolbar + Table */}
+      <SectionCard
+        title={`Danh sách khách hàng (${totalCustomers.toLocaleString('vi-VN')})`}
+        action={
+          canExport ? (
+            <a
+              href={exportUrl}
+              download
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12.5px] font-semibold bg-white hover:bg-[#f5f8fd] transition"
+              style={{ borderColor: T.cardBorder, color: T.textSecondary }}
+            >
+              <Download className="w-3.5 h-3.5" />
+              Xuất Excel
+            </a>
+          ) : null
+        }
+        bodyClassName="p-0"
+      >
+        {/* Filter Bar — stays on 1 clean row at 1280px & 1440px */}
+        <div className="px-4 py-3 flex flex-wrap items-center gap-2" style={{ borderTop: `1px solid ${T.divider}`, borderBottom: `1px solid ${T.divider}` }}>
+          <div className="relative w-full sm:w-auto flex-1 min-w-[200px] sm:max-w-[260px]">
+            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5" style={{ color: T.textLight }} />
             <input
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value)
                 setPage(1)
               }}
-              placeholder="Tìm theo tên, CIF, SĐT, email…"
-              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border bg-[#f5f8fd] focus:bg-white focus:outline-none"
+              placeholder="Tìm tên, CIF, SĐT..."
+              className="w-full pl-8 pr-3 py-1.5 text-[13px] rounded-lg border bg-[#f5f8fd] focus:bg-white focus:border-[#1e4485]"
               style={{ borderColor: T.cardBorder, color: T.textHeading }}
             />
           </div>
@@ -218,7 +279,8 @@ export default function CustomerListView({
               setSegmentFilter(val)
               setPage(1)
             }}
-            menuMinWidth={180}
+            size="sm"
+            menuMinWidth={165}
             options={[
               { value: 'ALL', label: 'Phân khúc: Tất cả' },
               { value: 'Priority', label: 'Priority' },
@@ -234,7 +296,8 @@ export default function CustomerListView({
               setCareFilter(val)
               setPage(1)
             }}
-            menuMinWidth={200}
+            size="sm"
+            menuMinWidth={190}
             options={[
               { value: 'ALL', label: 'Trạng thái: Tất cả' },
               { value: 'NEED_CARE', label: 'Cần chăm sóc / Sự cố' },
@@ -250,7 +313,8 @@ export default function CustomerListView({
                 setBranchFilter(val)
                 setPage(1)
               }}
-              menuMinWidth={210}
+              size="sm"
+              menuMinWidth={195}
               options={[
                 { value: 'ALL', label: 'Chi nhánh: Tất cả' },
                 ...(filterOptions.branches || []).map((b) => ({
@@ -267,12 +331,13 @@ export default function CustomerListView({
               setRmFilter(val)
               setPage(1)
             }}
+            size="sm"
             searchable
             searchPlaceholder="Tìm RM phụ trách..."
-            menuMinWidth={220}
-            className="max-w-[190px]"
+            menuMinWidth={205}
+            className="max-w-[175px]"
             options={[
-              { value: 'ALL', label: 'RM phụ trách: Tất cả' },
+              { value: 'ALL', label: 'RM: Tất cả' },
               ...(filterOptions.rms || []).map((rm) => ({
                 value: rm,
                 label: rm,
@@ -281,7 +346,7 @@ export default function CustomerListView({
           />
 
           <label
-            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer select-none"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[12.5px] font-medium cursor-pointer select-none whitespace-nowrap"
             style={{
               backgroundColor: suppressedOnly ? T.errorBg : T.cardBg,
               borderColor: suppressedOnly ? '#eab7aa' : T.cardBorder,
@@ -299,21 +364,106 @@ export default function CustomerListView({
             />
             Chặn bán
           </label>
-
-          <div className="ml-auto flex items-center gap-2">
-            {canExport && (
-              <a
-                href={exportUrl}
-                download
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold bg-white hover:bg-[#f5f8fd] transition"
-                style={{ borderColor: T.cardBorder, color: T.textSecondary }}
-              >
-                <Download className="w-3.5 h-3.5" />
-                Xuất Excel
-              </a>
-            )}
-          </div>
         </div>
+
+        {/* Active Filter Chips Bar — prevents hidden/sticky filters when jumping from Dashboard */}
+        {hasActiveFilters && (
+          <div
+            className="px-4 py-2 flex items-center gap-1.5 flex-wrap text-xs"
+            style={{ backgroundColor: T.warmBg, borderBottom: `1px solid ${T.divider}` }}
+          >
+            <span className="font-semibold mr-1" style={{ color: T.textMuted }}>
+              Đang lọc:
+            </span>
+            {search.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('')
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border font-semibold bg-white cursor-pointer hover:opacity-85"
+                style={{ borderColor: T.cardBorder, color: T.textHeading }}
+              >
+                Từ khóa: "{search.trim()}" <X className="w-3 h-3" />
+              </button>
+            )}
+            {segmentFilter !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSegmentFilter('ALL')
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border font-semibold bg-white cursor-pointer hover:opacity-85"
+                style={{ borderColor: T.cardBorder, color: T.textHeading }}
+              >
+                Phân khúc: {segmentFilter} <X className="w-3 h-3" />
+              </button>
+            )}
+            {careFilter !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCareFilter('ALL')
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border font-semibold bg-white cursor-pointer hover:opacity-85"
+                style={{ borderColor: T.cardBorder, color: T.textHeading }}
+              >
+                Chăm sóc: {careFilter === 'NEED_CARE' ? 'Cần chăm sóc' : careFilter === 'FOLLOW_UP' ? 'Hỏi thăm 48h' : 'Ổn định'}{' '}
+                <X className="w-3 h-3" />
+              </button>
+            )}
+            {branchFilter !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBranchFilter('ALL')
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border font-semibold bg-white cursor-pointer hover:opacity-85"
+                style={{ borderColor: T.cardBorder, color: T.textHeading }}
+              >
+                Chi nhánh: {branchFilter} <X className="w-3 h-3" />
+              </button>
+            )}
+            {rmFilter !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRmFilter('ALL')
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border font-semibold bg-white cursor-pointer hover:opacity-85"
+                style={{ borderColor: T.cardBorder, color: T.textHeading }}
+              >
+                RM: {rmFilter} <X className="w-3 h-3" />
+              </button>
+            )}
+            {suppressedOnly && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSuppressedOnly(false)
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border font-bold cursor-pointer hover:opacity-85"
+                style={{ backgroundColor: T.errorBg, borderColor: '#eab7aa', color: T.errorDark }}
+              >
+                Chỉ hiện Chặn bán <X className="w-3 h-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="ml-auto font-bold underline cursor-pointer"
+              style={{ color: T.primary }}
+            >
+              Xóa tất cả
+            </button>
+          </div>
+        )}
 
         {/* Bulk Action Bar (appears when rows selected) */}
         {selectedCifs.size > 0 && (
@@ -322,7 +472,7 @@ export default function CustomerListView({
             style={{ backgroundColor: T.warningBg, borderBottom: `1px solid ${T.divider}` }}
           >
             <span className="inline-flex items-center gap-2 text-xs font-bold" style={{ color: T.primaryDark }}>
-              <span className="w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] text-white" style={{ backgroundColor: T.primary }}>
+              <span className="w-5.5 h-5.5 rounded-full flex items-center justify-center text-xs text-white" style={{ backgroundColor: T.primary }}>
                 {selectedCifs.size}
               </span>
               khách hàng đã chọn
@@ -343,7 +493,8 @@ export default function CustomerListView({
                 <button
                   type="button"
                   onClick={() => {
-                    setBulkRmName(filterOptions.rms?.[0] || 'Nguyễn Văn Nam')
+                    setBulkRmName('')
+                    setBulkRmManual(false)
                     setShowBulkRmModal(true)
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border text-xs font-bold cursor-pointer"
@@ -381,70 +532,82 @@ export default function CustomerListView({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr style={{ borderBottom: `1px solid ${T.cardBorder}`, backgroundColor: T.deepWarmBg }}>
-                <th className="py-2.5 pl-4 pr-2 w-10">
+                <th className="py-2.5 pl-3.5 pr-1.5 w-9">
                   <input
                     type="checkbox"
+                    aria-label="Chọn tất cả khách hàng trên trang này"
                     checked={allOnPageSelected}
                     onChange={toggleAllOnPage}
                     className="accent-[#1e4485] cursor-pointer"
                   />
                 </th>
-                <th className="py-2.5 px-3 lbl whitespace-nowrap">Khách hàng</th>
-                <th className="py-2.5 px-3 lbl whitespace-nowrap">Phân khúc</th>
-                <th className="py-2.5 px-3 lbl text-right whitespace-nowrap">
-                  Tài sản · Tổng {filteredAumBn.toLocaleString('vi-VN')} tỷ
+                <th className="py-2.5 px-2.5 lbl whitespace-nowrap">Khách hàng</th>
+                <th className="py-2.5 px-2 lbl whitespace-nowrap">Phân khúc</th>
+                <th className="py-2.5 px-2.5 lbl text-right whitespace-nowrap">
+                  Tài sản · {filteredAumBn.toLocaleString('vi-VN')} tỷ
                 </th>
-                <th className="py-2.5 px-3 lbl whitespace-nowrap">Chăm sóc</th>
-                <th className="py-2.5 px-3 lbl whitespace-nowrap">Sự kiện / NBO</th>
-                <th className="py-2.5 pr-4 pl-3 lbl text-right whitespace-nowrap">Thao tác</th>
+                <th className="py-2.5 px-2.5 lbl whitespace-nowrap">Chăm sóc</th>
+                <th className="py-2.5 px-2.5 lbl whitespace-nowrap">Sự kiện / NBO</th>
+                <th className="py-2.5 pr-3.5 pl-2 lbl text-right whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody>
-              {pagedCustomers.map((c, idx) => {
+              {pagedCustomers.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-4">
+                    <EmptyState
+                      icon={Users}
+                      title={hasActiveFilters ? 'Không tìm thấy khách hàng phù hợp' : 'Chưa có dữ liệu khách hàng'}
+                      description={
+                        hasActiveFilters
+                          ? 'Thử điều chỉnh từ khóa tìm kiếm hoặc bỏ bớt điều kiện lọc.'
+                          : 'Danh sách khách hàng hiện đang trống.'
+                      }
+                      actionLabel={hasActiveFilters ? 'Xóa bộ lọc' : undefined}
+                      onAction={hasActiveFilters ? resetAllFilters : undefined}
+                      compact
+                    />
+                  </td>
+                </tr>
+              ) : (
+                pagedCustomers.map((c, idx) => {
                 const checked = selectedCifs.has(String(c.cif))
                 const careColor =
                   c.care_tone === 'error'
                     ? T.error
                     : c.care_tone === 'warning'
                     ? T.warning
-                    : c.care_tone === 'blue'
-                    ? T.blue
-                    : T.successDark
+                    : T.textSecondary
                 const evStyle =
                   c.event_tone === 'error'
                     ? { bg: T.errorBg, fg: T.errorDark }
                     : c.event_tone === 'warning'
                     ? { bg: T.warningBg, fg: T.warning }
-                    : c.event_tone === 'success'
-                    ? { bg: T.successBg, fg: T.successDark }
-                    : c.event_tone === 'blue'
-                    ? { bg: T.blueBg, fg: T.blue }
-                    : c.event_tone === 'purple'
-                    ? { bg: T.purpleBg, fg: T.purple }
                     : { bg: T.grayBg, fg: T.grayText }
 
                 return (
                   <tr
                     key={c.cif}
                     style={{
-                      backgroundColor: checked ? T.primaryLight : idx % 2 === 0 ? T.cardBg : T.warmBg,
+                      backgroundColor: checked ? T.primaryLight : T.cardBg,
                       borderBottom: `1px solid ${T.divider}`,
                     }}
                     className="hover:bg-[#f5f8fd] transition"
                   >
-                    <td className="py-3 pl-4 pr-2">
+                    <td className="py-3 pl-3.5 pr-1.5">
                       <input
                         type="checkbox"
+                        aria-label={`Chọn khách hàng ${c.full_name}`}
                         checked={checked}
                         onChange={() => toggleOne(c.cif)}
                         className="accent-[#1e4485] cursor-pointer"
                       />
                     </td>
-                    <td className="py-3 px-3 cursor-pointer" onClick={() => onOpenCustomer(c.cif)}>
+                    <td className="py-3 px-2.5 cursor-pointer max-w-[240px]" onClick={() => onOpenCustomer(c.cif)}>
                       <div className="flex items-center gap-2.5">
                         <div className="relative shrink-0">
                           <div
-                            className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold text-white"
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-[12px] font-bold text-white"
                             style={{ backgroundColor: avatarColor(c.full_name) }}
                           >
                             {getInitials(c.full_name)}
@@ -457,69 +620,78 @@ export default function CustomerListView({
                           )}
                         </div>
                         <div className="min-w-0">
-                          <div className="text-[13px] font-bold truncate" style={{ color: T.textHeading }}>
+                          <div className="text-[13.5px] font-bold truncate" style={{ color: T.textHeading }}>
                             {c.full_name}
                           </div>
-                          <div className="text-[11px] font-mono truncate" style={{ color: T.textMuted }}>
+                          <div className="text-[12px] tabular-nums truncate" style={{ color: T.textMuted }}>
                             CIF {c.cif} · {c.branch_id} · {c.phone}
                           </div>
                         </div>
                       </div>
                     </td>
-                    <td className="py-3 px-3 whitespace-nowrap">
+                    <td className="py-3 px-2 whitespace-nowrap">
                       <SegmentPill segment={c.segment} />
                     </td>
-                    <td className="py-3 px-3 text-right whitespace-nowrap">
-                      <div className="text-[13px] font-extrabold tabular-nums" style={{ color: T.textHeading }}>
+                    <td className="py-3 px-2.5 text-right whitespace-nowrap">
+                      <div className="text-[13.5px] font-bold tabular-nums" style={{ color: T.textHeading }}>
                         {fmtBn(c.total_assets)} tỷ
                       </div>
-                      <div className="text-[10.5px] tabular-nums mt-0.5" style={{ color: T.textMuted }}>
+                      <div className="text-[12px] tabular-nums mt-0.5" style={{ color: T.textMuted }}>
                         CASA {fmtBn(c.casa_balance)} · Vay {fmtBn(c.loan_remaining_balance)}
                       </div>
                     </td>
-                    <td className="py-3 px-3 text-xs whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5 font-bold" style={{ color: careColor }}>
-                        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: careColor }} />
+                    <td className="py-3 px-2.5 text-[13px] whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5 font-semibold" style={{ color: careColor }}>
+                        <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: careColor }} />
                         {c.care_label}
                       </div>
-                      <div className="text-[10.5px] font-mono mt-0.5" style={{ color: T.textMuted }}>
-                        {c.last_interaction_date || 'Chưa liên hệ'}
+                      <div className="text-[12px] tabular-nums mt-0.5" style={{ color: T.textMuted }}>
+                        {c.last_interaction_date ? fmtDate(c.last_interaction_date) : 'Chưa liên hệ'}
                       </div>
                     </td>
-                    <td className="py-3 px-3 whitespace-nowrap">
-                      <span
-                        className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap"
-                        style={{ backgroundColor: evStyle.bg, color: evStyle.fg }}
-                      >
-                        {c.event_label}
-                      </span>
-                    </td>
-                    <td className="py-3 pr-4 pl-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          title="Hỏi AI Agent về khách hàng này"
-                          onClick={() => onAskAiForCustomer?.(c)}
-                          className="h-8 px-3 rounded-lg text-[11.5px] font-bold text-white inline-flex items-center gap-1 cursor-pointer hover:opacity-95 transition whitespace-nowrap shrink-0"
-                          style={{ backgroundColor: T.primary }}
+                    <td className="py-3 px-2.5 whitespace-nowrap">
+                      {c.event_tone === 'error' || c.event_tone === 'warning' ? (
+                        <span
+                          className="inline-flex items-center px-2 py-0.5 rounded-md text-[12px] font-semibold whitespace-nowrap"
+                          style={{ backgroundColor: evStyle.bg, color: evStyle.fg }}
                         >
-                          <Sparkles className="w-3 h-3 shrink-0" /> Hỏi AI
-                        </button>
+                          {c.event_label}
+                        </span>
+                      ) : (
+                        <span className="text-[13px] font-medium whitespace-nowrap" style={{ color: T.textBody }}>
+                          {c.event_label}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-3.5 pl-2 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
                           title="Xem nhanh hồ sơ khách hàng"
+                          aria-label="Xem nhanh hồ sơ khách hàng"
                           onClick={() => onOpenCustomer(c.cif)}
-                          className="w-8 h-8 rounded-lg border bg-white hover:bg-[#e8effa] flex items-center justify-center cursor-pointer transition shrink-0"
+                          className="w-7 h-7 rounded-lg border bg-white hover:bg-[#e8effa] flex items-center justify-center cursor-pointer transition shrink-0"
                           style={{ borderColor: T.cardBorder, color: T.primaryDark }}
                         >
                           <Eye className="w-3.5 h-3.5" />
                         </button>
+                        <button
+                          type="button"
+                          title="Hỏi Trợ lý AI về khách hàng này"
+                          aria-label="Hỏi Trợ lý AI về khách hàng này"
+                          onClick={() => onAskAiForCustomer?.(c)}
+                          className="w-7 h-7 rounded-lg border bg-white hover:bg-[#e8effa] flex items-center justify-center cursor-pointer transition shrink-0"
+                          style={{ borderColor: T.cardBorder, color: T.primaryDark }}
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                        </button>
                         {canCreateSmartNote && (
                           <button
                             type="button"
-                            title="Ghi chú nhanh (Smart Note AI)"
+                            title="Ghi chú nhanh (Smart Note)"
+                            aria-label="Ghi chú nhanh (Smart Note)"
                             onClick={() => onOpenSmartNoteFor?.(c)}
-                            className="w-8 h-8 rounded-lg border bg-white hover:bg-[#e6eefb] flex items-center justify-center cursor-pointer transition shrink-0"
+                            className="w-7 h-7 rounded-lg border bg-white hover:bg-[#e6eefb] flex items-center justify-center cursor-pointer transition shrink-0"
                             style={{ borderColor: T.cardBorder, color: T.blue }}
                           >
                             <FileEdit className="w-3.5 h-3.5" />
@@ -529,120 +701,138 @@ export default function CustomerListView({
                     </td>
                   </tr>
                 )
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>
 
-        {/* Pagination Footer */}
-        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs" style={{ borderTop: `1px solid ${T.divider}`, color: T.textMuted }}>
-          <div>
-            Hiển thị{' '}
-            <strong style={{ color: T.textHeading }}>
-              {customers.length === 0 ? 0 : (safePage - 1) * pageSize + 1} – {Math.min(safePage * pageSize, customers.length)}
-            </strong>{' '}
-            trên <strong style={{ color: T.textHeading }}>{customers.length}</strong> khách hàng
-          </div>
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5">
-              <span>Số dòng:</span>
-              <VabSelect
-                value={String(pageSize)}
-                onChange={(val) => {
-                  setPageSize(Number(val))
-                  setPage(1)
-                }}
-                size="sm"
-                align="right"
-                menuMinWidth={90}
-                options={[
-                  { value: '10', label: '10' },
-                  { value: '20', label: '20' },
-                  { value: '50', label: '50' },
-                ]}
-              />
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="w-7.5 h-7.5 rounded-lg border bg-white flex items-center justify-center disabled:opacity-40 cursor-pointer"
-                style={{ borderColor: T.cardBorder }}
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <span className="px-2.5 font-bold" style={{ color: T.textHeading }}>
-                {safePage} / {totalPages}
-              </span>
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="w-7.5 h-7.5 rounded-lg border bg-white flex items-center justify-center disabled:opacity-40 cursor-pointer"
-                style={{ borderColor: T.cardBorder }}
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
+        {/* Server-side Pagination Footer */}
+        <PaginationBar
+          page={safePage}
+          pageSize={pageSize}
+          total={totalCustomers}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+          itemLabel="khách hàng"
+        />
       </SectionCard>
 
       {/* MODAL: GHI CHÚ HÀNG LOẠT */}
-      {showBulkNoteModal && (
-        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border space-y-3.5 fade-up" style={{ borderColor: T.cardBorder }}>
-            <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-[15px]" style={{ color: T.textHeading }}>
-                Ghi chú hàng loạt ({selectedCifs.size} KH)
-              </h3>
-              <button type="button" onClick={() => setShowBulkNoteModal(false)} className="p-1 cursor-pointer"><X className="w-4 h-4" /></button>
-            </div>
-            <textarea
-              rows={4}
-              value={bulkNoteText}
-              onChange={(e) => setBulkNoteText(e.target.value)}
-              placeholder="Nhập nội dung ghi chú áp dụng cho tất cả khách hàng đã chọn..."
-              className="w-full text-xs border rounded-xl p-3 focus:outline-none focus:border-[#1e4485]"
-              style={{ borderColor: T.cardBorder }}
-            />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowBulkNoteModal(false)} className="px-3.5 py-2 text-xs font-semibold rounded-xl border cursor-pointer" style={{ borderColor: T.cardBorder }}>Hủy</button>
-              <button type="button" disabled={submitting || !bulkNoteText.trim()} onClick={handleBulkNote} className="px-4 py-2 text-xs font-bold rounded-xl text-white cursor-pointer disabled:opacity-40" style={{ backgroundColor: T.primary }}>
-                Lưu ghi chú
-              </button>
-            </div>
-          </div>
+      <Modal
+        open={showBulkNoteModal}
+        onClose={() => setShowBulkNoteModal(false)}
+        title={`Ghi chú hàng loạt (${selectedCifs.size} KH)`}
+        maxWidthClass="max-w-md"
+        contentClassName="px-5 pb-5 space-y-3.5"
+      >
+        <div>
+          <label htmlFor="bulk-note-text" className="lbl block mb-1.5">
+            Nội dung ghi chú
+          </label>
+          <textarea
+            id="bulk-note-text"
+            data-autofocus
+            rows={4}
+            value={bulkNoteText}
+            onChange={(e) => setBulkNoteText(e.target.value)}
+            placeholder="Nhập nội dung ghi chú áp dụng cho tất cả khách hàng đã chọn..."
+            className="w-full text-xs border rounded-xl p-3 focus:border-[#1e4485]"
+            style={{ borderColor: T.cardBorder }}
+          />
         </div>
-      )}
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setShowBulkNoteModal(false)}
+            className="px-3.5 py-2 text-xs font-semibold rounded-xl border cursor-pointer"
+            style={{ borderColor: T.cardBorder, color: T.textSecondary }}
+          >
+            Hủy
+          </button>
+          <button
+            type="button"
+            disabled={submitting || !bulkNoteText.trim()}
+            onClick={handleBulkNote}
+            className="px-4 py-2 text-xs font-bold rounded-xl text-white cursor-pointer disabled:opacity-40"
+            style={{ backgroundColor: T.primary }}
+          >
+            Lưu ghi chú
+          </button>
+        </div>
+      </Modal>
 
       {/* MODAL: PHÂN CÔNG RM */}
-      {showBulkRmModal && (
-        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border space-y-3.5 fade-up" style={{ borderColor: T.cardBorder }}>
-            <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-[15px]" style={{ color: T.textHeading }}>
-                Phân công RM phụ trách ({selectedCifs.size} KH)
-              </h3>
-              <button type="button" onClick={() => setShowBulkRmModal(false)} className="p-1 cursor-pointer"><X className="w-4 h-4" /></button>
-            </div>
+      <Modal
+        open={showBulkRmModal}
+        onClose={() => setShowBulkRmModal(false)}
+        title={`Phân công RM phụ trách (${selectedCifs.size} KH)`}
+        maxWidthClass="max-w-md"
+        contentClassName="px-5 pb-5 space-y-3.5"
+      >
+        <div>
+          <label
+            htmlFor={bulkRmManual ? 'bulk-rm-name' : undefined}
+            className="block mb-1.5 text-[12.5px] font-semibold"
+            style={{ color: T.textHeading }}
+          >
+            RM phụ trách mới
+          </label>
+          {bulkRmManual ? (
             <input
+              id="bulk-rm-name"
+              autoFocus
               value={bulkRmName}
               onChange={(e) => setBulkRmName(e.target.value)}
-              placeholder="Tên RM phụ trách mới..."
-              className="w-full text-xs border rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-[#1e4485]"
+              placeholder="Nhập đúng họ tên RM"
+              className="w-full text-[13px] border rounded-xl px-3.5 py-2.5 focus:border-[#1e4485]"
               style={{ borderColor: T.cardBorder }}
             />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowBulkRmModal(false)} className="px-3.5 py-2 text-xs font-semibold rounded-xl border cursor-pointer" style={{ borderColor: T.cardBorder }}>Hủy</button>
-              <button type="button" disabled={submitting || !bulkRmName.trim()} onClick={handleBulkAssignRm} className="px-4 py-2 text-xs font-bold rounded-xl text-white cursor-pointer disabled:opacity-40" style={{ backgroundColor: T.primary }}>
-                Xác nhận phân công
-              </button>
-            </div>
-          </div>
+          ) : (
+            <VabSelect
+              value={bulkRmName}
+              onChange={setBulkRmName}
+              searchable
+              searchPlaceholder="Tìm RM..."
+              className="w-full"
+              options={[
+                { value: '', label: 'Chọn RM' },
+                ...(filterOptions.rms || []).map((rm) => ({ value: rm, label: rm })),
+              ]}
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setBulkRmManual((v) => !v)
+              setBulkRmName('')
+            }}
+            className="mt-2 text-xs font-semibold hover:underline cursor-pointer"
+            style={{ color: T.primary }}
+          >
+            {bulkRmManual ? 'Chọn từ danh sách' : 'RM chưa có trong danh sách?'}
+          </button>
         </div>
-      )}
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setShowBulkRmModal(false)}
+            className="px-3.5 py-2 text-xs font-semibold rounded-xl border cursor-pointer"
+            style={{ borderColor: T.cardBorder, color: T.textSecondary }}
+          >
+            Hủy
+          </button>
+          <button
+            type="button"
+            disabled={submitting || !bulkRmName.trim()}
+            onClick={handleBulkAssignRm}
+            className="px-4 py-2 text-xs font-bold rounded-xl text-white cursor-pointer disabled:opacity-40"
+            style={{ backgroundColor: T.primary }}
+          >
+            Xác nhận phân công
+          </button>
+        </div>
+      </Modal>
     </div>
   )
 }

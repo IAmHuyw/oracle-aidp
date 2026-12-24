@@ -22,7 +22,11 @@ from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 from pypdf import PdfReader
 
+from services.gateway import GatewayBlocked
+from services.kbm_client import kbm_search
 from services.privacy_gateway import scrub_for_llm
+from services.citation_service import build_citations, source_tag
+from services.prompt_guard import ANTI_INJECTION_SYSTEM_DIRECTIVE, wrap_untrusted_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -201,9 +205,26 @@ class AICopilotService:
         # self._init_oci_genai()
 
     def _init_gemini(self) -> None:
+        env_key = os.getenv("GEMINI_API_KEY", "").strip()
+        resolved = env_key
+        any_connected = False
+        try:
+            from services.gateway import resolve_api_key, full_config
+
+            ui_or_env, _ = resolve_api_key("gem", "GEMINI_API_KEY", fallback_key=env_key)
+            if ui_or_env:
+                resolved = ui_or_env
+            cfg = full_config()
+            any_connected = any(
+                p.get("connected") and p.get("enabled", True)
+                for p in (cfg.get("providers") or [])
+            )
+        except Exception:
+            pass
+        self.gemini_api_key = resolved or ("GATEWAY_MANAGED" if any_connected else "")
         if not self.gemini_api_key:
             self.ai_mode = "LOCAL_RAG_FALLBACK"
-            self.ai_error = "GEMINI_API_KEY chưa được cấu hình trong .env"
+            self.ai_error = "Chưa có API Key trên AI Gateway (.env hoặc UI)"
             return
         self.ai_mode = "GEMINI_LIVE"
         self.ai_error = None
@@ -216,10 +237,8 @@ class AICopilotService:
         max_tokens: int = 1024,
         json_mode: bool = False,
         allow_pii_restore: bool = True,
+        feature: str = "chat",
     ) -> str:
-        import httpx
-
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent"
         gen_cfg: Dict[str, Any] = {
             "temperature": temperature,
             "maxOutputTokens": max_tokens,
@@ -234,15 +253,8 @@ class AICopilotService:
         }
         # LLM Egress Privacy Gateway: 0% raw PII leaves server to external Gemini API
         payload, privacy = scrub_for_llm(raw_payload)
-        resp = httpx.post(
-            url,
-            headers={
-                "x-goog-api-key": self.gemini_api_key,
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=30.0,
-        )
+        from services.gateway import generate
+        resp = generate(self.gemini_model, self.gemini_api_key, payload, feature)
         resp.raise_for_status()
         data = resp.json()
         candidates = data.get("candidates") or []
@@ -267,11 +279,8 @@ class AICopilotService:
         allow_pii_restore: bool = True,
     ) -> Dict[str, Any]:
         """Native Gemini Function Calling turn with Zero-PII Egress Gateway and 429/503 retry backoff."""
-        import httpx
-
         t0 = time.perf_counter()
         active_model = (model_override or self.gemini_model).strip() or self.gemini_model
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent"
         raw_payload: Dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
@@ -287,23 +296,8 @@ class AICopilotService:
         # LLM Egress Privacy Gateway: strip PII fields & tokenize free-text PII before leaving server
         payload, privacy = scrub_for_llm(raw_payload)
 
-        resp = None
-        for attempt in range(3):
-            resp = httpx.post(
-                url,
-                headers={
-                    "x-goog-api-key": self.gemini_api_key,
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=35.0,
-            )
-            if resp.status_code in (429, 503) and attempt < 2:
-                time.sleep(2.0 * (attempt + 1))
-                continue
-            break
-        if resp is None:
-            raise RuntimeError("Gemini HTTP request failed without response")
+        from services.gateway import generate
+        resp = generate(active_model, self.gemini_api_key, payload, "agent")
         resp.raise_for_status()
         data = resp.json()
         dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
@@ -325,7 +319,8 @@ class AICopilotService:
                 fn_calls.append(
                     {
                         "name": str(fc.get("name") or ""),
-                        "args": fc.get("args") if isinstance(fc.get("args"), dict) else {},
+                        # The model writes [KH_1] where it saw a tokenized name; tools need the real one
+                        "args": privacy.detokenize_values(fc["args"], allow_restore=allow_pii_restore) if isinstance(fc.get("args"), dict) else {},
                     }
                 )
             elif "text" in part and part["text"]:
@@ -451,18 +446,16 @@ class AICopilotService:
             for it in interactions[:5]
         ] or ["- Chưa có lịch sử tương tác"]
 
-        policy_blocks = [
-            f"[{c['title']} - Trang {c['page']}]\n{c['content'][:900]}"
-            for c in citations
-        ]
+        policy_blocks = wrap_untrusted_chunks(citations) if citations else "(Không có trích đoạn quy định khớp)"
 
         system_prompt = (
-            "Bạn là Trợ lý AI Customer 360 nội bộ của Ngân hàng Việt Á (VietABank), chạy trên Oracle AI Data Platform (AIDP) & OCI Generative AI.\n"
+            "Bạn là Trợ lý AI Customer 360 nội bộ của Ngân hàng Việt Á (VietABank).\n"
             "QUY TẮC BẮT BUỘC:\n"
-            "1. Chỉ sử dụng đúng dữ liệu hồ sơ khách hàng và trích đoạn Quy định VietABank được cung cấp bên dưới. Không bịa đặt số liệu hay biểu phí.\n"
-            "2. NẾU khách hàng đang bị chặn bán hàng: BẮT BUỘC cảnh báo CHẶN BÁN HÀNG ngay dòng đầu, TUYỆT ĐỐI KHÔNG gợi ý bán sản phẩm, ưu tiên xử lý sự cố/xin lỗi khách hàng, trích dẫn Điều 11 & Điều 12 (48 giờ hạ nhiệt) và Hotline 1900 555 590.\n"
-            "3. Trả lời tiếng Việt chuyên nghiệp, ngắn gọn, rõ ý bằng gạch đầu dòng Markdown (in đậm con số, mã phiếu, tên sản phẩm, và số Điều khoản trích dẫn). Kèm 1 câu mở lời mẫu cho RM nếu phù hợp.\n"
-            "4. TUYỆT ĐỐI KHÔNG dùng tên biến hay mã kỹ thuật tiếng Anh (không viết chữ có dấu gạch dưới như sales_suppressed, post_incident_ready, SERVICE_RECOVERY...). Diễn đạt 100% bằng ngôn ngữ nghiệp vụ ngân hàng tiếng Việt tự nhiên."
+            "1. Chỉ sử dụng đúng dữ liệu hồ sơ khách hàng và trích đoạn tài liệu Kho tri thức (KBM) được cung cấp bên dưới. Không bịa đặt số liệu, biểu phí hay số hiệu văn bản.\n"
+            "2. NẾU khách hàng đang bị chặn bán hàng: BẮT BUỘC cảnh báo CHẶN BÁN HÀNG ngay dòng đầu, TUYỆT ĐỐI KHÔNG gợi ý bán sản phẩm, ưu tiên xử lý sự cố/xin lỗi khách hàng.\n"
+            "3. Trả lời tiếng Việt chuyên nghiệp, ngắn gọn, rõ ý bằng gạch đầu dòng Markdown (in đậm con số, mã phiếu, tên sản phẩm; ngay sau mỗi ý lấy từ tài liệu, ghi `id` của đoạn đó trong ngoặc vuông, ví dụ [S12]).\n"
+            "4. TUYỆT ĐỐI KHÔNG dùng tên biến hay mã kỹ thuật tiếng Anh.\n\n"
+            f"{ANTI_INJECTION_SYSTEM_DIRECTIVE}"
         )
 
         suppressed_txt = "ĐANG BỊ CHẶN BÁN HÀNG (có sự cố chưa xử lý xong)" if p.get("sales_suppressed") == 1 else "Đủ điều kiện tư vấn bình thường"
@@ -482,7 +475,7 @@ class AICopilotService:
             f"Tài khoản / Tiền gửi:\n" + "\n".join(dep_lines) + "\n\n"
             f"Thẻ đang sở hữu:\n" + "\n".join(card_lines) + "\n\n"
             f"Lịch sử tương tác gần nhất:\n" + "\n".join(int_lines) + "\n\n"
-            f"=== TRÍCH ĐOẠN QUY ĐỊNH VIETABANK (PDF) ===\n" + "\n\n".join(policy_blocks) + "\n\n"
+            f"=== TRÍCH ĐOẠN KHO TRI THỨC (KBM) ===\n{policy_blocks}\n\n"
             f"=== CÂU HỎI CỦA RM ===\n{question}"
         )
 
@@ -533,26 +526,30 @@ class AICopilotService:
             return f"{amount / 1e6:,.1f} triệu VND"
         return f"{amount:,.0f} VND"
 
-    def answer(self, question: str, customer_bundle: Dict[str, Any]) -> Dict[str, Any]:
+    def answer(
+        self,
+        question: str,
+        customer_bundle: Dict[str, Any],
+        *,
+        user: Optional[Dict[str, Any]] = None,
+        trace_id: str = "",
+    ) -> Dict[str, Any]:
         p = customer_bundle["profile"]
         deposits = customer_bundle.get("deposits", [])
         cards = customer_bundle.get("cards", [])
         interactions = customer_bundle.get("interactions", [])
         q_lower = question.lower()
 
-        # Enrich retrieval query with customer's real state from Gold
-        rag_query = question
-        if p["sales_suppressed"] == 1:
-            rag_query += " nuốt thẻ dừng bán 48 hạ nhiệt tra soát"
-        elif p.get("post_incident_ready", 0) > 0:
-            rag_query += " 48 hạ nhiệt nuốt thẻ visa platinum"
-        else:
-            if p.get("next_best_offer_code") == "VAB_VISA_PLATINUM":
-                rag_query += " visa platinum biểu phí thủ tục"
-            if p.get("days_to_next_maturity") is not None and 0 <= p["days_to_next_maturity"] <= 15:
-                rag_query += " đáo hạn tiết kiệm tái tục"
-
-        citations = self.rag.retrieve(rag_query, top_k=4)
+        # Query KBM V2 with authenticated user ACL (NEVER local demo PolicyRAG!)
+        kbm_user = user or {"username": "anonymous", "role_name": "BRANCH_RM", "can_view_pii": 0}
+        kbm_res = kbm_search(
+            user=kbm_user,
+            query=question.strip(),
+            top_k=4,
+            agent_id="legacy_copilot_chat",
+            trace_id=trace_id,
+        )
+        kbm_hits = (kbm_res.get("hits") or []) if kbm_res and kbm_res.get("status") == "OK" else []
         can_create_lead = p["sales_suppressed"] == 0
 
         suggested_lead = (
@@ -568,60 +565,60 @@ class AICopilotService:
         )
         citation_payload = [
             {
-                "title": c["title"],
-                "page": c["page"],
-                "excerpt": c["content"][:320] + ("..." if len(c["content"]) > 320 else ""),
-                "source_file": "Quy_Dinh_San_Pham_va_CSKH_VietABank.pdf",
+                "chunk_id": c.get("chunk_id"),
+                "doc_id": c.get("doc_id"),
+                "doc_code": c.get("doc_code", ""),
+                "title": f"{c.get('doc_code', '')} — {c.get('section_title') or c.get('title', '')}",
+                "page": c.get("page", 1),
+                "version": c.get("version", 1),
+                "excerpt": (c.get("snippet") or c.get("full_content", "")[:320]),
+                "full_content": c.get("full_content", ""),
+                "chip": c.get("chip", ""),
+                "preview_url": c.get("preview_url", ""),
             }
-            for c in citations
+            for c in kbm_hits
         ]
 
-        # Try LIVE Gemini AI first (with Gold + PDF RAG grounding)
+        # Try LIVE Gemini AI first (with Gold + KBM RAG grounding)
         t0 = time.perf_counter()
         if self.ai_mode == "GEMINI_LIVE" and self.gemini_api_key:
             try:
-                live_answer = self._call_oci_genai(question, customer_bundle, citations)
+                live_answer = self._call_oci_genai(question, customer_bundle, kbm_hits)
                 if live_answer:
                     self.ai_error = None
+                    live_answer, cited = build_citations(live_answer, kbm_hits, question=question)
                     return {
                         "answer": live_answer,
                         "can_create_lead": can_create_lead,
                         "suggested_lead": suggested_lead,
-                        "citations": citation_payload,
+                        "citations": cited,
                         "engine": f"Google Gemini Live ({self.gemini_model})",
                         "ai_mode": "GEMINI_LIVE",
                         "latency_ms": int((time.perf_counter() - t0) * 1000),
                     }
+            except GatewayBlocked as exc:
+                return {
+                    "answer": f"🔒 {exc} Vui lòng điều chỉnh câu hỏi hoặc liên hệ quản trị viên.",
+                    "can_create_lead": False,
+                    "suggested_lead": None,
+                    "citations": [],
+                    "engine": "AI Gateway từ chối",
+                    "ai_mode": "GATEWAY_BLOCKED",
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                }
             except Exception as exc:
                 logger.warning("Gemini call failed, falling back to Local RAG: %s", exc)
                 self.ai_error = str(exc)
-        # --- Commented out: OCI GenAI live branch ---
-        # if self.oci_client is not None and self.ai_mode == "OCI_GENAI_LIVE":
-        #     try:
-        #         live_answer = self._call_oci_genai(question, customer_bundle, citations)
-        #         if live_answer:
-        #             return {
-        #                 "answer": live_answer,
-        #                 "can_create_lead": can_create_lead,
-        #                 "suggested_lead": suggested_lead,
-        #                 "citations": citation_payload,
-        #                 "engine": f"OCI Generative AI Live ({self.oci_model_id})",
-        #                 "ai_mode": "OCI_GENAI_LIVE",
-        #                 "latency_ms": int((time.perf_counter() - t0) * 1000),
-        #             }
-        #     except Exception as exc:
-        #         logger.warning("OCI GenAI call failed, falling back to Local RAG: %s", exc)
-        #         self.ai_error = str(exc)
 
-        # Build Vietnamese fallback grounded dynamically in Gold + retrieved PDF excerpts (ZERO hardcoded fees)
+        # Build Vietnamese fallback grounded dynamically in Gold + retrieved KBM excerpts (ZERO hardcoded fees)
         lines: List[str] = []
 
         def _quote_policy(max_items: int = 2) -> List[str]:
             quoted: List[str] = []
-            for c in citations[:max_items]:
-                snippet = re.sub(r"\s+", " ", c["content"]).strip()[:280]
+            for c in citation_payload[:max_items]:
+                snippet = re.sub(r"\s+", " ", c.get("excerpt") or "").strip()[:280]
                 quoted.append(
-                    f"- **{c['title']}** *(Trang {c['page']} — `Quy_Dinh_San_Pham_va_CSKH_VietABank.pdf`)*: {snippet}..."
+                    f"- **{c['title']}** *(Trang {c['page']} — `{c.get('doc_code', '')}`)*: {snippet} [{source_tag(c)}]"
                 )
             return quoted
 
@@ -657,11 +654,11 @@ class AICopilotService:
                 f"- **Sản phẩm khuyến nghị (NBO):** **`{p['next_best_offer']}`**"
                 + (f" *(kèm **{p['secondary_offer']}**)*" if p.get("secondary_offer") else "")
             )
-            if citations:
+            if citation_payload:
                 lines.extend(_quote_policy(3))
             else:
                 lines.append(
-                    "- Không tìm thấy điều khoản khớp ngưỡng trong văn bản quy định hiện hành. Vui lòng đối chiếu trực tiếp PDF chính sách."
+                    "- Không tìm thấy điều khoản khớp ngưỡng trong Kho tri thức (KBM) thuộc phạm vi quyền truy cập của bạn."
                 )
         elif any(k in q_lower for k in ["tương tác", "lịch sử", "gần nhất"]):
             lines.append(f"🗂️ **LỊCH SỬ TƯƠNG TÁC GẦN NHẤT CỦA `{p['cif']} — {p['full_name']}`**")
@@ -687,11 +684,12 @@ class AICopilotService:
             lines.append(f"- **Hành động ưu tiên:** {p['rm_action_guidance']}")
             lines.extend(_quote_policy(1))
 
+        answer, cited = build_citations("\n".join(lines), kbm_hits, question=question)
         return {
-            "answer": "\n".join(lines),
+            "answer": answer,
             "can_create_lead": can_create_lead,
             "suggested_lead": suggested_lead,
-            "citations": citation_payload,
+            "citations": cited,
             "engine": "VietABank Gold + Policy PDF RAG Copilot (Local Fallback)",
             "ai_mode": "LOCAL_RAG_FALLBACK",
             "latency_ms": int((time.perf_counter() - t0) * 1000),
@@ -749,6 +747,7 @@ class AICopilotService:
                     temperature=0.1,
                     max_tokens=900,
                     json_mode=True,
+                    feature="smart-note",
                 )
                 # --- Commented out: OCI GenAI Smart Note call ---
                 # import oci

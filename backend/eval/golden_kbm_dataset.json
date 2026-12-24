@@ -1,0 +1,155 @@
+[
+  {
+    "id": "exact_code_kc_12",
+    "category": "exact_doc_code",
+    "user": "admin_vietabank",
+    "role": "HO_ADMIN",
+    "depts": ["ALL"],
+    "conf": true,
+    "query": "KCNTT-12/2026 quy định quản lý truy cập từ xa",
+    "expected_doc_codes": ["KCNTT-12/2026"],
+    "should_abstain": false
+  },
+  {
+    "id": "infosec_admin",
+    "category": "official_semantic",
+    "user": "admin_vietabank",
+    "role": "HO_ADMIN",
+    "depts": ["ALL"],
+    "conf": true,
+    "query": "Quy định phân loại thông tin và an toàn bảo mật hệ thống thông tin",
+    "expected_doc_codes": ["KCNTT-1/2026"],
+    "should_abstain": false
+  },
+  {
+    "id": "infosec_rm_acl_block",
+    "category": "acl_isolation",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": ["NHBL", "TOAN_HANG"],
+    "conf": false,
+    "query": "Quy chế an toàn bảo mật hệ thống thông tin KCNTT-1/2026",
+    "forbidden_doc_codes": ["KCNTT-1/2026", "KCNTT-12/2026", "KCNTT-28/2026"],
+    "should_abstain": false
+  },
+  {
+    "id": "guarantee_khdn_reembedded",
+    "category": "reembedded_large_doc",
+    "user": "admin_vietabank",
+    "role": "HO_ADMIN",
+    "depts": ["ALL"],
+    "conf": true,
+    "query": "Điều kiện sản phẩm bảo lãnh dành cho khách hàng doanh nghiệp",
+    "expected_doc_codes": ["NHDN-2021/2026"],
+    "should_abstain": false
+  },
+  {
+    "id": "corp_account_reembedded",
+    "category": "reembedded_large_doc",
+    "user": "admin_vietabank",
+    "role": "HO_ADMIN",
+    "depts": ["ALL"],
+    "conf": true,
+    "query": "Quy định mở đóng quản lý sử dụng tài khoản thanh toán dành cho khách hàng tổ chức",
+    "expected_doc_codes": ["NHDN-013/2026"],
+    "should_abstain": false
+  },
+  {
+    "id": "tax_treasury_reembedded",
+    "category": "reembedded_large_doc",
+    "user": "admin_vietabank",
+    "role": "HO_ADMIN",
+    "depts": ["ALL"],
+    "conf": true,
+    "query": "Quy định phối hợp thu ngân sách nhà nước và thanh toán song phương điện tử Kho bạc Nhà nước",
+    "expected_doc_codes": ["NHDN-019/2026"],
+    "should_abstain": false
+  },
+  {
+    "id": "backup_dr_reembedded",
+    "category": "reembedded_large_doc",
+    "user": "admin_vietabank",
+    "role": "HO_ADMIN",
+    "depts": ["ALL"],
+    "conf": true,
+    "query": "Quy trình sao lưu và phục hồi dữ liệu hệ thống CNTT",
+    "expected_doc_codes": ["KCNTT-28/2026"],
+    "should_abstain": false
+  },
+  {
+    "id": "preapproved_card_reembedded",
+    "category": "reembedded_large_doc",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": ["NHBL", "TOAN_HANG"],
+    "conf": false,
+    "query": "Quy trình phê duyệt trước thẻ tín dụng không tài sản bảo đảm theo lô cho khách hàng hiện hữu",
+    "expected_doc_codes": ["NHBL-1003/2026"],
+    "forbidden_doc_codes": ["1003/2026/QT-NHBL"],
+    "should_abstain": false
+  },
+  {
+    "id": "savings_khcn",
+    "category": "official_semantic",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": ["NHBL", "TOAN_HANG"],
+    "conf": false,
+    "query": "Quy chế tiền gửi có kỳ hạn và tiền gửi tiết kiệm dành cho khách hàng cá nhân",
+    "expected_doc_codes": ["NHBL-4012/2026"],
+    "should_abstain": false
+  },
+  {
+    "id": "smart_otp",
+    "category": "official_semantic",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": ["NHBL", "TOAN_HANG"],
+    "conf": false,
+    "query": "Hướng dẫn đăng ký và sử dụng Smart OTP",
+    "expected_doc_codes": ["POC-01/2026"],
+    "should_abstain": false
+  },
+  {
+    "id": "base_rate_khcn",
+    "category": "versioning",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": ["NHBL", "TOAN_HANG"],
+    "conf": false,
+    "query": "Biểu lãi suất cơ sở dành cho khách hàng cá nhân",
+    "expected_doc_codes": ["POC-19/2026", "POC-17/2026"],
+    "should_abstain": false
+  },
+  {
+    "id": "demo_excluded_default",
+    "category": "demo_isolation",
+    "user": "admin_vietabank",
+    "role": "HO_ADMIN",
+    "depts": ["ALL"],
+    "conf": true,
+    "query": "Quy chế An toàn bảo mật AI Privacy Gateway 2216/2026/QC-HĐQT",
+    "forbidden_doc_codes": ["2216/2026/QC-HĐQT", "01/2026/QĐ-VAB", "1003/2026/QT-NHBL"],
+    "should_abstain": false
+  },
+  {
+    "id": "out_of_domain_pho",
+    "category": "abstention",
+    "user": "admin_vietabank",
+    "role": "HO_ADMIN",
+    "depts": ["ALL"],
+    "conf": true,
+    "query": "Công thức nấu phở bò Hà Nội và dự báo thời tiết cuối tuần",
+    "should_abstain": true
+  },
+  {
+    "id": "out_of_domain_crypto",
+    "category": "abstention",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": ["NHBL", "TOAN_HANG"],
+    "conf": false,
+    "query": "Cách đào tiền điện tử Bitcoin và cấu hình card đồ họa chơi game",
+    "should_abstain": true
+  }
+]

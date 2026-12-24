@@ -37,6 +37,7 @@ import {
 import { api } from '../lib/api'
 import VabSelect from '../components/VabSelect'
 import KbChatPanel from '../components/KbChatPanel'
+import { Drawer, Modal } from '../components/OverlayPrimitives'
 import { ConfirmModal, ROLE_LABELS, T } from '../lib/theme'
 
 const DOMAIN_SHORT = {
@@ -143,10 +144,10 @@ function friendlyErrorMessage(err) {
 function fileBadgeMeta(fileFormat, fileName) {
   const fmt = String(fileFormat || '').toUpperCase()
   const lower = String(fileName || '').toLowerCase()
-  if (fmt === 'DOCX' || lower.endsWith('.docx')) return { label: 'DOCX', bg: '#EFF6FF', color: '#1D4ED8' }
-  if (fmt === 'XLSX' || lower.endsWith('.xlsx') || lower.endsWith('.xls')) return { label: 'XLSX', bg: '#ECFDF5', color: '#047857' }
-  if (fmt === 'TXT' || lower.endsWith('.txt')) return { label: 'TXT', bg: '#F3F4F6', color: '#4B5563' }
-  return { label: 'PDF', bg: '#FEF2F2', color: '#B91C1C' }
+  if (fmt === 'DOCX' || lower.endsWith('.docx')) return { label: 'DOCX', bg: T.grayBg, color: T.grayText }
+  if (fmt === 'XLSX' || lower.endsWith('.xlsx') || lower.endsWith('.xls')) return { label: 'XLSX', bg: T.grayBg, color: T.grayText }
+  if (fmt === 'TXT' || lower.endsWith('.txt')) return { label: 'TXT', bg: T.grayBg, color: T.grayText }
+  return { label: 'PDF', bg: T.grayBg, color: T.grayText }
 }
 
 function formatDateVN(iso) {
@@ -160,27 +161,27 @@ function SecurityPill({ code }) {
   const label = SEC_SHORT[c] || 'Công khai'
   if (c === 'CONFIDENTIAL') {
     return (
-      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ backgroundColor: T.errorBg, color: T.errorDark }}>
+      <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ backgroundColor: T.errorBg, color: T.errorDark }}>
         <Lock className="w-3 h-3" /> {label}
       </span>
     )
   }
   if (c === 'RESTRICTED') {
     return (
-      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ backgroundColor: T.warningBg, color: T.warningDark }}>
+      <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ backgroundColor: T.warningBg, color: T.warningDark }}>
         <Shield className="w-3 h-3" /> {label}
       </span>
     )
   }
   if (c === 'INTERNAL') {
     return (
-      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ backgroundColor: T.primaryLight, color: T.primary }}>
+      <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ backgroundColor: T.primaryLight, color: T.primary }}>
         {label}
       </span>
     )
   }
   return (
-    <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ backgroundColor: T.successBg, color: T.successDark }}>
+    <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ backgroundColor: T.successBg, color: T.successDark }}>
       <Users className="w-3 h-3" /> {label}
     </span>
   )
@@ -200,7 +201,7 @@ function CompactMultiChips({ items, selectedCodes, onChange, labelFn }) {
             key={it.code}
             type="button"
             onClick={() => toggle(it.code)}
-            className="px-2.5 py-1 rounded-lg text-[11.5px] border transition cursor-pointer"
+            className="px-2.5 py-1 rounded-lg text-xs border transition cursor-pointer"
             style={{
               backgroundColor: active ? T.primaryLight : T.subtleBg,
               borderColor: active ? T.primary : T.cardBorder,
@@ -268,6 +269,7 @@ function RowActionMenu({ doc, canManageKb, onOpenFile, onPreviewInfo, onNewVersi
         className="w-8 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer transition"
         style={{ backgroundColor: open ? T.primaryLight : 'transparent', color: open ? T.primary : T.textMuted }}
         title="Thao tác"
+        aria-label="Thao tác"
       >
         <MoreHorizontal className="w-4 h-4" />
       </button>
@@ -1064,7 +1066,7 @@ export default function KbmPortalPage({
                 KBM Platform
               </span>
               <span
-                className="hidden sm:inline-flex items-center text-[10.5px] font-semibold px-2 py-0.5 rounded-full"
+                className="hidden sm:inline-flex items-center text-xs font-semibold px-2 py-0.5 rounded-full"
                 style={{ backgroundColor: T.primaryLight, color: T.primary }}
               >
                 Knowledge Data Platform
@@ -1117,6 +1119,7 @@ export default function KbmPortalPage({
               className="w-[34px] h-[34px] rounded-xl border flex items-center justify-center cursor-pointer hover:opacity-85 transition"
               style={{ backgroundColor: T.subtleBg, borderColor: T.cardBorder, color: T.textMuted }}
               title={isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+              aria-label={isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
             >
               {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -1131,7 +1134,7 @@ export default function KbmPortalPage({
                 <div className="text-[12px] font-bold" style={{ color: T.textHeading }}>
                   {userDisplayName}
                 </div>
-                <div className="text-[10.5px]" style={{ color: T.textMuted }}>
+                <div className="text-xs" style={{ color: T.textMuted }}>
                   {ROLE_LABELS[userRole] || userRole}
                 </div>
               </div>
@@ -1232,7 +1235,7 @@ export default function KbmPortalPage({
                               )}
                               <span className="truncate">{shortDomain(dom)}</span>
                             </span>
-                            <span className="text-[10.5px] tabular-nums opacity-65">{countDocsInDomain(dom.code)}</span>
+                            <span className="text-xs tabular-nums opacity-65">{countDocsInDomain(dom.code)}</span>
                           </button>
                         </div>
 
@@ -1256,7 +1259,7 @@ export default function KbmPortalPage({
                                     <Folder className="w-3 h-3 shrink-0 opacity-70" />
                                     <span className="truncate">{top.name}</span>
                                   </span>
-                                  <span className="text-[10px] tabular-nums opacity-60">{countDocsInTopic(top.id)}</span>
+                                  <span className="text-xs tabular-nums opacity-60">{countDocsInTopic(top.id)}</span>
                                 </button>
                               )
                             })}
@@ -1282,7 +1285,7 @@ export default function KbmPortalPage({
                   <FileText className="w-4 h-4 shrink-0" />
                   Tất cả tệp
                 </span>
-                <span className="text-[11px] tabular-nums opacity-70">{docs.length}</span>
+                <span className="text-xs tabular-nums opacity-70">{docs.length}</span>
               </button>
 
               {canManageKb && (
@@ -1315,7 +1318,7 @@ export default function KbmPortalPage({
                       <Plug className="w-4 h-4 shrink-0" />
                       Ứng dụng kết nối
                     </span>
-                    <span className="text-[11px] tabular-nums opacity-70">{consumers.length}</span>
+                    <span className="text-xs tabular-nums opacity-70">{consumers.length}</span>
                   </button>
                   <button
                     type="button"
@@ -1335,7 +1338,7 @@ export default function KbmPortalPage({
             </nav>
           </div>
 
-          <div className="hidden xl:flex items-center justify-between px-4 py-2.5 border-t text-[11.5px]" style={{ borderColor: T.cardBorder, color: T.textMuted }}>
+          <div className="hidden xl:flex items-center justify-between px-4 py-2.5 border-t text-xs" style={{ borderColor: T.cardBorder, color: T.textMuted }}>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full" style={{ backgroundColor: connected ? '#16A34A' : '#DC2626' }} />
               {connected ? 'Sẵn sàng' : 'Ngoại tuyến'}
@@ -1450,7 +1453,7 @@ export default function KbmPortalPage({
                       >
                         <div className="grid grid-cols-2 gap-2.5">
                           <div>
-                            <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Đơn vị</label>
+                            <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Đơn vị</label>
                             <VabSelect
                               value={unitFilter}
                               onChange={(v) => { setUnitFilter(v); setPage(1) }}
@@ -1462,7 +1465,7 @@ export default function KbmPortalPage({
                             />
                           </div>
                           <div>
-                            <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Độ mật</label>
+                            <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Độ mật</label>
                             <VabSelect
                               value={secFilter}
                               onChange={(v) => { setSecFilter(v); setPage(1) }}
@@ -1474,7 +1477,7 @@ export default function KbmPortalPage({
                             />
                           </div>
                           <div>
-                            <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Loại văn bản</label>
+                            <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Loại văn bản</label>
                             <VabSelect
                               value={docTypeFilter}
                               onChange={(v) => { setDocTypeFilter(v); setPage(1) }}
@@ -1486,7 +1489,7 @@ export default function KbmPortalPage({
                             />
                           </div>
                           <div>
-                            <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Loại tri thức</label>
+                            <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Loại tri thức</label>
                             <VabSelect
                               value={knowledgeTypeFilter}
                               onChange={(v) => { setKnowledgeTypeFilter(v); setPage(1) }}
@@ -1500,7 +1503,7 @@ export default function KbmPortalPage({
                         </div>
 
                         <div>
-                          <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Phạm vi áp dụng</label>
+                          <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Phạm vi áp dụng</label>
                           <VabSelect
                             value={scopeFilter}
                             onChange={(v) => { setScopeFilter(v); setPage(1) }}
@@ -1553,7 +1556,7 @@ export default function KbmPortalPage({
             {activeFilterChips.length > 0 && (viewMode === 'DRIVE' || viewMode === 'ALL_FILES') && (
               <div className="flex flex-wrap items-center gap-1.5">
                 {activeFilterChips.map((chip) => (
-                  <span key={chip.key} className="inline-flex items-center gap-1 text-[11.5px] font-semibold px-2.5 py-0.5 rounded-full" style={{ backgroundColor: T.primaryLight, color: T.primary }}>
+                  <span key={chip.key} className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full" style={{ backgroundColor: T.primaryLight, color: T.primary }}>
                     {chip.label}
                     <button type="button" onClick={chip.clear} className="cursor-pointer hover:opacity-70"><X className="w-3 h-3" /></button>
                   </span>
@@ -1616,7 +1619,7 @@ export default function KbmPortalPage({
                 </button>
               </form>
 
-              <div className="rounded-xl border overflow-hidden" style={{ borderColor: T.cardBorder }}>
+              <div className="rounded-xl border overflow-x-auto" style={{ borderColor: T.cardBorder }}>
                 <table className="w-full text-left border-collapse text-[12.5px]">
                   <thead>
                     <tr style={{ backgroundColor: T.subtleBg, borderBottom: `1px solid ${T.cardBorder}`, color: T.textMuted }}>
@@ -1629,12 +1632,12 @@ export default function KbmPortalPage({
                     {(taxonomy[taxTab] || []).map((item) => (
                       <tr key={item.id} style={{ borderBottom: `1px solid ${T.divider}` }}>
                         <td className="py-2.5 px-4 font-semibold" style={{ color: T.textHeading }}>{item.name}</td>
-                        <td className="py-2.5 px-4 font-mono text-[11.5px]" style={{ color: T.textMuted }}>{item.code}</td>
+                        <td className="py-2.5 px-4 font-mono text-xs" style={{ color: T.textMuted }}>{item.code}</td>
                         <td className="py-2.5 px-4 text-right">
                           <button
                             type="button"
                             onClick={() => handleToggleTaxonomy(item)}
-                            className="text-[11.5px] font-semibold px-2.5 py-1 rounded-full cursor-pointer"
+                            className="text-xs font-semibold px-2.5 py-1 rounded-full cursor-pointer"
                             style={{
                               backgroundColor: item.status === 'ACTIVE' ? T.successBg : T.subtleBg,
                               color: item.status === 'ACTIVE' ? T.successDark : T.textMuted,
@@ -1658,7 +1661,7 @@ export default function KbmPortalPage({
                 style={{ backgroundColor: T.subtleBg, borderColor: T.cardBorder }}
               >
                 <div className="md:col-span-2">
-                  <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Mã ứng dụng</label>
+                  <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Mã ứng dụng</label>
                   <input
                     value={newAppId}
                     onChange={(e) => setNewAppId(e.target.value)}
@@ -1668,7 +1671,7 @@ export default function KbmPortalPage({
                   />
                 </div>
                 <div className="md:col-span-3">
-                  <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Tên ứng dụng</label>
+                  <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Tên ứng dụng</label>
                   <input
                     value={newAppName}
                     onChange={(e) => setNewAppName(e.target.value)}
@@ -1678,7 +1681,7 @@ export default function KbmPortalPage({
                   />
                 </div>
                 <div className="md:col-span-3">
-                  <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Mô tả ngắn</label>
+                  <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Mô tả ngắn</label>
                   <input
                     value={newAppDesc}
                     onChange={(e) => setNewAppDesc(e.target.value)}
@@ -1688,7 +1691,7 @@ export default function KbmPortalPage({
                   />
                 </div>
                 <div className="md:col-span-2">
-                  <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Độ mật tối đa</label>
+                  <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Độ mật tối đa</label>
                   <VabSelect
                     value={newAppMaxSec}
                     onChange={setNewAppMaxSec}
@@ -1702,7 +1705,7 @@ export default function KbmPortalPage({
                   />
                 </div>
                 <div className="md:col-span-2 flex items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer" style={{ color: T.textSecondary }}>
+                  <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer" style={{ color: T.textSecondary }}>
                     <input
                       type="checkbox"
                       checked={newAppCanWrite}
@@ -1724,7 +1727,7 @@ export default function KbmPortalPage({
               {consumersLoading ? (
                 <div className="py-12 text-center text-[13px]" style={{ color: T.textMuted }}>Đang tải...</div>
               ) : (
-                <div className="rounded-xl border overflow-hidden" style={{ borderColor: T.cardBorder }}>
+                <div className="rounded-xl border overflow-x-auto" style={{ borderColor: T.cardBorder }}>
                   <table className="w-full text-left border-collapse text-[12.5px]">
                     <thead>
                       <tr style={{ backgroundColor: T.subtleBg, borderBottom: `1px solid ${T.cardBorder}`, color: T.textMuted }}>
@@ -1740,7 +1743,7 @@ export default function KbmPortalPage({
                         <tr key={app.app_id} style={{ borderBottom: `1px solid ${T.divider}` }}>
                           <td className="py-3 px-4">
                             <div className="font-semibold" style={{ color: T.textHeading }}>{app.name}</div>
-                            <div className="text-[11.5px] mt-0.5 flex items-center gap-2" style={{ color: T.textMuted }}>
+                            <div className="text-xs mt-0.5 flex items-center gap-2" style={{ color: T.textMuted }}>
                               <span className="font-mono">{app.app_id}</span>
                               {app.description && <span className="truncate max-w-[260px]">· {app.description}</span>}
                             </div>
@@ -1760,7 +1763,7 @@ export default function KbmPortalPage({
                             <button
                               type="button"
                               onClick={() => handleToggleConsumerStatus(app)}
-                              className="text-[11.5px] font-semibold px-2.5 py-1 rounded-full cursor-pointer"
+                              className="text-xs font-semibold px-2.5 py-1 rounded-full cursor-pointer"
                               style={{
                                 backgroundColor: app.status === 'ACTIVE' ? T.successBg : T.errorBg,
                                 color: app.status === 'ACTIVE' ? T.successDark : T.errorDark,
@@ -1781,7 +1784,7 @@ export default function KbmPortalPage({
               {auditLoading ? (
                 <div className="py-12 text-center text-[13px]" style={{ color: T.textMuted }}>Đang tải...</div>
               ) : (
-                <div className="rounded-xl border overflow-hidden" style={{ borderColor: T.cardBorder }}>
+                <div className="rounded-xl border overflow-x-auto" style={{ borderColor: T.cardBorder }}>
                   <table className="w-full text-left border-collapse text-[12.5px]">
                     <thead>
                       <tr style={{ backgroundColor: T.subtleBg, borderBottom: `1px solid ${T.cardBorder}`, color: T.textMuted }}>
@@ -1798,7 +1801,7 @@ export default function KbmPortalPage({
                           <td className="py-2.5 px-4 whitespace-nowrap tabular-nums text-[12px]" style={{ color: T.textMuted }}>
                             {log.created_at ? new Date(log.created_at).toLocaleString('vi-VN') : '—'}
                           </td>
-                          <td className="py-2.5 px-4 font-mono text-[11.5px]" style={{ color: T.textSecondary }}>
+                          <td className="py-2.5 px-4 font-mono text-xs" style={{ color: T.textSecondary }}>
                             {log.consumer_app_id || 'vietabank_c360'}
                           </td>
                           <td className="py-2.5 px-4 font-semibold" style={{ color: T.text }}>{log.username}</td>
@@ -1827,7 +1830,7 @@ export default function KbmPortalPage({
                 ) : (
                   <table className="w-full text-left border-collapse">
                     <thead className="sticky top-0 z-10" style={{ backgroundColor: T.subtleBg, borderBottom: `1px solid ${T.cardBorder}` }}>
-                      <tr className="text-[11px] font-bold uppercase tracking-wider" style={{ color: T.textMuted }}>
+                      <tr className="text-xs font-bold uppercase tracking-wider" style={{ color: T.textMuted }}>
                         <th className="py-2.5 pl-5 pr-3">Tên</th>
                         <th className="py-2.5 px-3 hidden md:table-cell w-[170px]">Đơn vị · Phạm vi</th>
                         <th className="py-2.5 px-3 w-[105px]">Độ mật</th>
@@ -1858,7 +1861,7 @@ export default function KbmPortalPage({
                                     <div className="text-[13px] font-semibold truncate" style={{ color: T.textHeading }}>
                                       {f.name}
                                     </div>
-                                    <div className="text-[11px]" style={{ color: T.textMuted }}>
+                                    <div className="text-xs" style={{ color: T.textMuted }}>
                                       {f.subCount > 0 ? `${f.subCount} thư mục · ` : ''}{f.fileCount} văn bản
                                     </div>
                                   </div>
@@ -1890,14 +1893,14 @@ export default function KbmPortalPage({
                           >
                             <td className="py-2.5 pl-5 pr-3 max-w-[430px]">
                               <div className="flex items-center gap-2.5 min-w-0">
-                                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded shrink-0" style={{ backgroundColor: fb.bg, color: fb.color }}>
+                                <span className="text-xs font-extrabold px-1.5 py-0.5 rounded shrink-0" style={{ backgroundColor: fb.bg, color: fb.color }}>
                                   {fb.label}
                                 </span>
                                 <div className="min-w-0">
                                   <div className="text-[13px] font-semibold truncate" style={{ color: T.textHeading }}>
                                     {doc.title}
                                   </div>
-                                  <div className="text-[11px] truncate" style={{ color: T.textMuted }}>
+                                  <div className="text-xs truncate" style={{ color: T.textMuted }}>
                                     {doc.doc_code}{doc.document_type_name ? ` · ${doc.document_type_name}` : ''} · {doc.page_count || 1} tr.
                                   </div>
                                 </div>
@@ -1905,7 +1908,7 @@ export default function KbmPortalPage({
                             </td>
 
                             <td className="py-2.5 px-3 hidden md:table-cell">
-                              <div className="flex items-center gap-1.5 text-[11.5px] whitespace-nowrap">
+                              <div className="flex items-center gap-1.5 text-xs whitespace-nowrap">
                                 <span className="font-semibold px-1.5 py-0.5 rounded" style={{ backgroundColor: T.subtleBg, color: T.text }}>
                                   {shortUnit(owner) || 'Toàn hàng'}
                                 </span>
@@ -2002,52 +2005,51 @@ export default function KbmPortalPage({
       </div>
 
       {/* CREATE FOLDER MODAL (Google Drive style) */}
-      {showFolderModal && (
-        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4" onClick={() => setShowFolderModal(false)}>
-          <div className="w-full max-w-[400px] rounded-2xl border shadow-2xl p-5 space-y-4" style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-bold" style={{ color: T.textHeading }}>
-                {currentTopic
-                  ? `Tạo thư mục con trong "${currentTopic.name}"`
-                  : currentDomain
-                    ? `Tạo thư mục con trong "${shortDomain(currentDomain)}"`
-                    : 'Tạo thư mục lớn mới'}
-              </h3>
-              <button type="button" onClick={() => setShowFolderModal(false)} className="p-1 rounded-lg cursor-pointer" style={{ color: T.textMuted }}>
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleCreateFolderHere} className="space-y-3 text-[13px]">
-              <input
-                autoFocus
-                value={newFolderName}
-                onChange={(e) => setNewFolderName(e.target.value)}
-                placeholder="Nhập tên thư mục..."
-                className="w-full h-[38px] px-3 rounded-xl border outline-none"
-                style={{ backgroundColor: T.subtleBg, borderColor: T.cardBorder, color: T.text }}
-              />
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setShowFolderModal(false)} className="px-4 py-2 rounded-xl border text-[12.5px] font-semibold cursor-pointer" style={{ borderColor: T.cardBorder, color: T.textSecondary }}>Hủy</button>
-                <button type="submit" disabled={creatingFolder || !newFolderName.trim()} className="px-4 py-2 rounded-xl text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-50" style={{ backgroundColor: T.primary }}>
-                  {creatingFolder ? 'Đang tạo...' : 'Tạo thư mục'}
-                </button>
-              </div>
-            </form>
+      <Modal
+        open={showFolderModal}
+        onClose={() => setShowFolderModal(false)}
+        title={
+          currentTopic
+            ? `Tạo thư mục con trong "${currentTopic.name}"`
+            : currentDomain
+              ? `Tạo thư mục con trong "${shortDomain(currentDomain)}"`
+              : 'Tạo thư mục lớn mới'
+        }
+        maxWidthClass="max-w-[400px]"
+        contentClassName="px-5 pb-5"
+      >
+        <form onSubmit={handleCreateFolderHere} className="space-y-3 text-[13px]">
+          <div>
+            <label htmlFor="kbm-new-folder" className="block text-xs font-semibold mb-1.5" style={{ color: T.textMuted }}>
+              Tên thư mục
+            </label>
+            <input
+              id="kbm-new-folder"
+              data-autofocus
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="Nhập tên thư mục..."
+              className="w-full h-[38px] px-3 rounded-xl border"
+              style={{ backgroundColor: T.subtleBg, borderColor: T.cardBorder, color: T.text }}
+            />
           </div>
-        </div>
-      )}
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowFolderModal(false)} className="px-4 py-2 rounded-xl border text-[12.5px] font-semibold cursor-pointer" style={{ borderColor: T.cardBorder, color: T.textSecondary }}>Hủy</button>
+            <button type="submit" disabled={creatingFolder || !newFolderName.trim()} className="px-4 py-2 rounded-xl text-[12.5px] font-bold text-white cursor-pointer disabled:opacity-50" style={{ backgroundColor: T.primary }}>
+              {creatingFolder ? 'Đang tạo...' : 'Tạo thư mục'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* UPLOAD MODAL (Auto-targets current folder!) */}
-      {showUploadModal && (
-        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4" onClick={() => setShowUploadModal(false)}>
-          <div className="w-full max-w-[520px] max-h-[90vh] overflow-y-auto rounded-2xl border shadow-2xl p-5 space-y-4" style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <h3 className="text-[15.5px] font-bold" style={{ color: T.textHeading }}>Tải tài liệu mới</h3>
-              <button type="button" onClick={() => setShowUploadModal(false)} className="p-1 rounded-lg cursor-pointer" style={{ color: T.textMuted }}>
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
+      <Modal
+        open={showUploadModal}
+        onClose={() => setShowUploadModal(false)}
+        title="Tải tài liệu mới"
+        maxWidthClass="max-w-[520px]"
+        contentClassName="px-5 pb-5"
+      >
             <form onSubmit={handleUpload} className="space-y-3 text-[12.5px]">
               <label className="flex items-center justify-center gap-2 p-4 rounded-xl border-2 border-dashed cursor-pointer" style={{ borderColor: upFile ? T.primary : T.cardBorder, backgroundColor: T.subtleBg }}>
                 <Upload className="w-4 h-4" style={{ color: T.primary }} />
@@ -2101,24 +2103,24 @@ export default function KbmPortalPage({
                 <div className="space-y-3 p-3 rounded-xl border" style={{ backgroundColor: T.subtleBg, borderColor: T.cardBorder }}>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Số hiệu</label>
+                      <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Số hiệu</label>
                       <input value={upCode} onChange={(e) => setUpCode(e.target.value)} placeholder="Tự nhận diện" className="w-full h-[34px] px-2.5 rounded-lg border text-[12px]" style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.text }} />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Ngày hiệu lực</label>
+                      <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Ngày hiệu lực</label>
                       <input type="date" value={upEffFrom} onChange={(e) => setUpEffFrom(e.target.value)} className="w-full h-[34px] px-2.5 rounded-lg border text-[12px]" style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.text }} />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Loại văn bản</label>
+                      <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Loại văn bản</label>
                       <VabSelect value={upDocType} onChange={setUpDocType} options={taxonomy.document_types.map((t) => ({ value: t.code, label: t.name }))} size="sm" />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Loại tri thức</label>
+                      <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Loại tri thức</label>
                       <VabSelect value={upKnowledgeType} onChange={setUpKnowledgeType} options={taxonomy.knowledge_types.map((t) => ({ value: t.code, label: t.name }))} size="sm" />
                     </div>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold mb-1.5" style={{ color: T.textMuted }}>Phạm vi áp dụng</label>
+                    <label className="block text-xs font-semibold mb-1.5" style={{ color: T.textMuted }}>Phạm vi áp dụng</label>
                     <CompactMultiChips items={taxonomy.applicability_scopes} selectedCodes={upScopes} onChange={setUpScopes} labelFn={shortScope} />
                   </div>
                 </div>
@@ -2131,18 +2133,17 @@ export default function KbmPortalPage({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* NEW VERSION MODAL */}
-      {versionModal && (
-        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4" onClick={() => setVersionModal(null)}>
-          <div className="w-full max-w-[440px] rounded-2xl border shadow-2xl p-5 space-y-4" style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-bold" style={{ color: T.textHeading }}>Cập nhật bản mới · {versionModal.doc_code}</h3>
-              <button type="button" onClick={() => setVersionModal(null)} className="p-1 rounded-lg cursor-pointer" style={{ color: T.textMuted }}><X className="w-4 h-4" /></button>
-            </div>
+      <Modal
+        open={Boolean(versionModal)}
+        onClose={() => setVersionModal(null)}
+        title={versionModal ? `Cập nhật bản mới · ${versionModal.doc_code}` : 'Cập nhật bản mới'}
+        maxWidthClass="max-w-[440px]"
+        contentClassName="px-5 pb-5"
+      >
+        {versionModal && (
             <form onSubmit={handleCreateVersion} className="space-y-3 text-[12.5px]">
               <label className="flex items-center justify-center gap-2 p-4 rounded-xl border-2 border-dashed cursor-pointer" style={{ borderColor: verFile ? T.primary : T.cardBorder, backgroundColor: T.subtleBg }}>
                 <Upload className="w-4 h-4" style={{ color: T.primary }} />
@@ -2150,7 +2151,7 @@ export default function KbmPortalPage({
                 <input type="file" accept=".pdf,.docx,.xlsx,.xls,.txt" className="hidden" onChange={(e) => setVerFile(e.target.files?.[0] || null)} />
               </label>
               <div>
-                <label className="block text-[11.5px] font-semibold mb-1" style={{ color: T.textMuted }}>Ngày hiệu lực (tùy chọn)</label>
+                <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Ngày hiệu lực (tùy chọn)</label>
                 <input type="date" value={verEffFrom} onChange={(e) => setVerEffFrom(e.target.value)} className="w-full h-[34px] px-2.5 rounded-xl border" style={{ backgroundColor: T.subtleBg, borderColor: T.cardBorder, color: T.text }} />
               </div>
               <div className="flex justify-end gap-2">
@@ -2160,20 +2161,24 @@ export default function KbmPortalPage({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* 3-TAB DETAIL DRAWER */}
-      {detailDoc && (
-        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex justify-end" onClick={() => setDetailDoc(null)}>
-          <div className="w-full max-w-[460px] h-full flex flex-col border-l shadow-2xl" style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }} onClick={(e) => e.stopPropagation()}>
+      <Drawer
+        open={Boolean(detailDoc)}
+        onClose={() => setDetailDoc(null)}
+        ariaLabel={detailDoc ? `Chi tiết tài liệu ${detailDoc.doc_code}` : 'Chi tiết tài liệu'}
+        widthClass="w-full max-w-[460px]"
+      >
+        {detailDoc && (
+          <>
             <div className="p-4 border-b flex items-start justify-between gap-3" style={{ borderColor: T.cardBorder }}>
               <div className="min-w-0">
-                <div className="text-[11px] font-mono font-bold" style={{ color: T.primary }}>{detailDoc.doc_code}</div>
+                <div className="text-xs font-mono font-bold" style={{ color: T.primary }}>{detailDoc.doc_code}</div>
                 <h3 className="text-[14.5px] font-bold mt-0.5 line-clamp-2" style={{ color: T.textHeading }}>{detailDoc.title}</h3>
               </div>
-              <button type="button" onClick={() => setDetailDoc(null)} className="p-1 rounded-lg cursor-pointer" style={{ color: T.textMuted }}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => setDetailDoc(null)} aria-label="Đóng chi tiết tài liệu" className="p-1 rounded-lg cursor-pointer" style={{ color: T.textMuted }}><X className="w-4 h-4" /></button>
             </div>
 
             <div className="px-4 pt-3 flex gap-4 border-b" style={{ borderColor: T.cardBorder }}>
@@ -2202,37 +2207,37 @@ export default function KbmPortalPage({
                 <>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Loại văn bản</label>
+                      <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Loại văn bản</label>
                       <VabSelect value={editDocType} onChange={setEditDocType} options={taxonomy.document_types.map((t) => ({ value: t.code, label: t.name }))} size="sm" disabled={!canManageKb} />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Loại tri thức</label>
+                      <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Loại tri thức</label>
                       <VabSelect value={editKnowledgeType} onChange={setEditKnowledgeType} options={taxonomy.knowledge_types.map((t) => ({ value: t.code, label: t.name }))} size="sm" disabled={!canManageKb} />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Độ mật</label>
+                      <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Độ mật</label>
                       <VabSelect value={editSec} onChange={setEditSec} options={taxonomy.security_classifications.map((s) => ({ value: s.code, label: SEC_SHORT[s.code] || s.name }))} size="sm" disabled={!canManageKb} />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1" style={{ color: T.textMuted }}>Trạng thái</label>
+                      <label className="block text-xs font-semibold mb-1" style={{ color: T.textMuted }}>Trạng thái</label>
                       <VabSelect value={editStatus} onChange={setEditStatus} options={Object.entries(STATUS_META).map(([k, v]) => ({ value: k, label: v.label }))} size="sm" disabled={!canManageKb} />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold mb-1.5" style={{ color: T.textMuted }}>Thư mục lớn (Lĩnh vực)</label>
+                    <label className="block text-xs font-semibold mb-1.5" style={{ color: T.textMuted }}>Thư mục lớn (Lĩnh vực)</label>
                     <CompactMultiChips items={activeDomains} selectedCodes={editDomains} onChange={canManageKb ? setEditDomains : () => {}} labelFn={shortDomain} />
                   </div>
 
                   {availableEditTopics.length > 0 && (
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1.5" style={{ color: T.textMuted }}>Thư mục con (Chủ đề)</label>
+                      <label className="block text-xs font-semibold mb-1.5" style={{ color: T.textMuted }}>Thư mục con (Chủ đề)</label>
                       <CompactMultiChips items={availableEditTopics} selectedCodes={editTopics} onChange={canManageKb ? setEditTopics : () => {}} />
                     </div>
                   )}
 
                   <div>
-                    <label className="block text-[11px] font-semibold mb-1.5" style={{ color: T.textMuted }}>Phạm vi áp dụng</label>
+                    <label className="block text-xs font-semibold mb-1.5" style={{ color: T.textMuted }}>Phạm vi áp dụng</label>
                     <CompactMultiChips items={taxonomy.applicability_scopes} selectedCodes={editScopes} onChange={canManageKb ? setEditScopes : () => {}} labelFn={shortScope} />
                   </div>
 
@@ -2255,11 +2260,11 @@ export default function KbmPortalPage({
                     <div key={v.version_id} className="p-3 rounded-xl border flex items-center justify-between gap-2" style={{ backgroundColor: T.subtleBg, borderColor: T.cardBorder }}>
                       <div className="min-w-0">
                         <div className="font-bold truncate" style={{ color: T.textHeading }}>v{v.version_no} · {v.file_name}</div>
-                        <div className="text-[11px] mt-0.5" style={{ color: T.textMuted }}>
+                        <div className="text-xs mt-0.5" style={{ color: T.textMuted }}>
                           {v.page_count} tr. · HL: {formatDateVN(v.effective_from)} · {STATUS_META[v.status]?.label || v.status}
                         </div>
                       </div>
-                      <button type="button" onClick={() => openOriginalFile(detailDoc, v.version_id)} className="px-2.5 py-1 rounded-lg border text-[11.5px] font-semibold cursor-pointer shrink-0" style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.primary }}>
+                      <button type="button" onClick={() => openOriginalFile(detailDoc, v.version_id)} className="px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer shrink-0" style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.primary }}>
                         Mở
                       </button>
                     </div>
@@ -2276,7 +2281,7 @@ export default function KbmPortalPage({
                           {r.subject_type === 'ORG_UNIT' ? `Đơn vị ${UNIT_SHORT[r.subject_value] || r.subject_value}` : `${r.subject_type}: ${r.subject_value}`}
                         </span>
                         <span
-                          className="text-[11px] font-bold px-2 py-0.5 rounded-full"
+                          className="text-xs font-bold px-2 py-0.5 rounded-full"
                           style={{
                             backgroundColor: r.effect === 'DENY' ? T.errorBg : T.successBg,
                             color: r.effect === 'DENY' ? T.errorDark : T.successDark,
@@ -2290,9 +2295,9 @@ export default function KbmPortalPage({
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Drawer>
 
       <ConfirmModal
         open={Boolean(deleteTarget)}

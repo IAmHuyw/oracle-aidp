@@ -11,6 +11,7 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import { T } from '../lib/theme'
+import { locateParts, scrollToPlace } from '../lib/quoteLocator'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
@@ -83,6 +84,82 @@ function tokenOverlap(needleTokens, lineTokens) {
     }
   }
   return hits / needleTokens.length
+}
+
+/** Text pieces of a page in reading order, with their boxes as percentages of the page. */
+async function extractPageItems(pdfPage, pageNumber) {
+  const viewport = pdfPage.getViewport({ scale: 1.0 })
+  const { items } = await pdfPage.getTextContent()
+  return items
+    .filter((item) => item.str?.trim())
+    .map((item) => {
+      const tx = pdfjsLib.Util.transform(viewport.transform, item.transform)
+      const height = Math.hypot(tx[2], tx[3]) || Math.abs(item.height) || 11
+      return {
+        text: item.str,
+        page: pageNumber,
+        left: (tx[4] / viewport.width) * 100,
+        top: ((tx[5] - height * 0.92) / viewport.height) * 100,
+        width: (item.width / viewport.width) * 100,
+        height: ((height * 1.2) / viewport.height) * 100,
+      }
+    })
+}
+
+/** Boxes to paint per page for the located pieces; pieces on the same line become one box. */
+function quoteBoxes(items, ranges) {
+  const byPage = {}
+  for (const { segment, from, to } of ranges) {
+    const it = items[segment]
+    const box = {
+      left: it.left + (it.width * from) / it.text.length,
+      top: it.top,
+      width: (it.width * (to - from)) / it.text.length,
+      height: it.height,
+      kind: 'quote',
+    }
+    const boxes = (byPage[it.page] ??= [])
+    const line = boxes.find((b) => Math.abs(b.top + b.height / 2 - box.top - box.height / 2) < box.height * 0.4)
+    if (!line) {
+      boxes.push(box)
+      continue
+    }
+    const right = Math.max(line.left + line.width, box.left + box.width)
+    const bottom = Math.max(line.top + line.height, box.top + box.height)
+    line.left = Math.min(line.left, box.left)
+    line.top = Math.min(line.top, box.top)
+    line.width = right - line.left
+    line.height = bottom - line.top
+  }
+  for (const boxes of Object.values(byPage)) boxes.sort((a, b) => a.top - b.top)
+  return byPage
+}
+
+/**
+ * Finds a citation's quote, on the pages around the cited one first and then in the whole document.
+ * status: 'exact' | 'approx' | 'no-text' (scan without a text layer) | 'missing'
+ */
+async function findQuote(getItems, numPages, { page, quote }) {
+  const load = async (from, to) => {
+    const pages = []
+    for (let p = Math.max(1, from); p <= Math.min(numPages, to); p++) pages.push(p)
+    return (await Promise.all(pages.map((p) => getItems(p).catch(() => [])))).flat()
+  }
+  const options = { prefer: (item) => item.page === page }
+  const near = await load(page - 1, page + 2)
+  let items = near
+  let found = locateParts(quote, near, options)
+  if (!found) {
+    items = await load(1, numPages)
+    found = locateParts(quote, items, options)
+  }
+  if (!found) {
+    items = near
+    found = locateParts(quote, near, { ...options, noisy: true })
+  }
+  if (!found) return { status: near.some((item) => item.page === page) ? 'missing' : 'no-text' }
+  const boxes = quoteBoxes(items, found.ranges)
+  return { status: found.score >= 0.8 ? 'exact' : 'approx', page: items[found.main.segment].page, boxes }
 }
 
 /**
@@ -306,7 +383,7 @@ function PdfPageCard({
   pdfDoc,
   pageNumber,
   scale,
-  defaultAspect,
+  aspect,
   baseWidth,
   highlights,
   forceRender,
@@ -318,10 +395,8 @@ function PdfPageCard({
   const canvasRef = useRef(null)
   const renderTaskRef = useRef(null)
   const [inView, setInView] = useState(Boolean(forceRender))
-  const [pageDims, setPageDims] = useState(() => ({
-    width: Math.round(baseWidth * scale),
-    height: Math.round(baseWidth * defaultAspect * scale),
-  }))
+  const width = Math.round(baseWidth * scale)
+  const height = Math.round(baseWidth * aspect * scale)
 
   useEffect(() => {
     const node = wrapRef.current
@@ -345,13 +420,6 @@ function PdfPageCard({
   }, [forceRender])
 
   useEffect(() => {
-    setPageDims((prev) => ({
-      width: Math.round(baseWidth * scale),
-      height: Math.round(baseWidth * (prev.width ? prev.height / prev.width : defaultAspect) * scale),
-    }))
-  }, [baseWidth, scale, defaultAspect])
-
-  useEffect(() => {
     if (!pdfDoc || !inView) return
     let cancelled = false
 
@@ -364,11 +432,6 @@ function PdfPageCard({
         const fitScale = (baseWidth / (baseVp.width || 612)) * scale
         const viewport = page.getViewport({ scale: fitScale })
         const dpr = Math.min(window.devicePixelRatio || 1, 2)
-
-        setPageDims({
-          width: Math.round(viewport.width),
-          height: Math.round(viewport.height),
-        })
 
         const canvas = canvasRef.current
         if (!canvas || cancelled) return
@@ -417,7 +480,7 @@ function PdfPageCard({
       ref={wrapRef}
       data-pdf-page={pageNumber}
       className="relative bg-white shadow-[0_8px_28px_rgba(0,0,0,0.38)] rounded-[4px] overflow-hidden shrink-0"
-      style={{ width: pageDims.width, height: pageDims.height }}
+      style={{ width, height }}
     >
       <canvas ref={canvasRef} className="block w-full h-full" />
 
@@ -435,7 +498,11 @@ function PdfPageCard({
                 width: `${box.width}%`,
                 height: `${box.height}%`,
                 backgroundColor:
-                  box.kind === 'heading' ? 'rgba(254, 240, 138, 0.78)' : 'rgba(254, 240, 138, 0.65)',
+                  box.kind === 'quote'
+                    ? 'rgba(253, 224, 71, 0.75)'
+                    : box.kind === 'heading'
+                      ? 'rgba(254, 240, 138, 0.78)'
+                      : 'rgba(254, 240, 138, 0.65)',
                 mixBlendMode: 'multiply',
                 boxShadow:
                   box.kind === 'heading'
@@ -448,7 +515,7 @@ function PdfPageCard({
       )}
 
       {/* Subtle page number badge at bottom-right */}
-      <div className="absolute bottom-2 right-2.5 px-2 py-0.5 rounded bg-black/55 text-white text-[10px] font-bold tabular-nums pointer-events-none">
+      <div className="absolute bottom-2 right-2.5 px-2 py-0.5 rounded bg-black/55 text-white text-xs font-bold tabular-nums pointer-events-none">
         {pageNumber}
       </div>
     </div>
@@ -460,7 +527,9 @@ export default function PdfHighlightViewer({
   fallbackIframeUrl,
   title,
   targetPage = 1,
-  highlightSpec = null, // { key, page, title, excerpt, content }
+  highlightSpec = null, // { key, page, title, excerpt, content } for a section, { key, page, quote: quoteParts() } for a citation
+  onQuoteLocated, // ({ status, page })
+  onLoadError,
   onPageChange,
   onNumPagesLoaded,
 }) {
@@ -471,14 +540,16 @@ export default function PdfHighlightViewer({
   const [loading, setLoading] = useState(true)
   const [useIframeFallback, setUseIframeFallback] = useState(false)
   const [baseWidth, setBaseWidth] = useState(760)
-  const [defaultAspect, setDefaultAspect] = useState(1.414)
+  const [pageAspects, setPageAspects] = useState([]) // height / width of every page, known before layout
   const [highlightsByPage, setHighlightsByPage] = useState({})
   const [matchedInfo, setMatchedInfo] = useState(null) // { page, count }
 
+  const initialPageRef = useRef(targetPage)
   const scrollRef = useRef(null)
   const pageElsRef = useRef(new Map())
   const highlightElsRef = useRef(new Map())
   const pageLinesCacheRef = useRef(new Map())
+  const pageItemsCacheRef = useRef(new Map())
   const isProgrammaticScrollRef = useRef(false)
   const scrollTimerRef = useRef(null)
 
@@ -511,6 +582,7 @@ export default function PdfHighlightViewer({
     setHighlightsByPage({})
     setMatchedInfo(null)
     pageLinesCacheRef.current.clear()
+    pageItemsCacheRef.current.clear()
 
     fetch(downloadUrl, { credentials: 'include' })
       .then(async (res) => {
@@ -531,17 +603,26 @@ export default function PdfHighlightViewer({
           loadingTask.destroy?.()
           return
         }
-        const firstPage = await loadedDoc.getPage(1)
-        const vp = firstPage.getViewport({ scale: 1.0 })
+        const aspects = await Promise.all(
+          Array.from({ length: loadedDoc.numPages }, async (_, i) => {
+            const vp = await loadedDoc
+              .getPage(i + 1)
+              .then((page) => page.getViewport({ scale: 1.0 }))
+              .catch(() => null)
+            return vp?.width ? vp.height / vp.width : 1.414
+          })
+        )
         if (!cancelled) {
-          setDefaultAspect((vp.height || 842) / (vp.width || 595))
+          setPageAspects(aspects)
           setPdfDoc(loadedDoc)
           setNumPages(loadedDoc.numPages)
           onNumPagesLoaded?.(loadedDoc.numPages)
         }
       })
-      .catch(() => {
-        if (!cancelled) setUseIframeFallback(true)
+      .catch((err) => {
+        if (cancelled) return
+        if (onLoadError) onLoadError(err?.name === 'InvalidPDFException')
+        else setUseIframeFallback(true)
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -586,17 +667,59 @@ export default function PdfHighlightViewer({
     return lines
   }, [])
 
+  const getItems = useCallback((doc, pno) => {
+    const cache = pageItemsCacheRef.current
+    if (!cache.has(pno)) cache.set(pno, doc.getPage(pno).then((page) => extractPageItems(page, pno)))
+    return cache.get(pno)
+  }, [])
+
+  const showHighlights = useCallback(
+    (boxesByPage, foundPage) => {
+      setHighlightsByPage(boxesByPage)
+      setMatchedInfo({ page: foundPage })
+      setCurrentPage(foundPage)
+      onPageChange?.(foundPage)
+      // Two frames: the page must be laid out and its boxes painted before scrolling to them
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const hlEl = highlightElsRef.current.get(foundPage)
+          if (!hlEl) {
+            scrollToPage(foundPage)
+            return
+          }
+          isProgrammaticScrollRef.current = true
+          scrollToPlace(scrollRef.current, hlEl)
+          if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
+          scrollTimerRef.current = setTimeout(() => {
+            isProgrammaticScrollRef.current = false
+          }, 850)
+        })
+      })
+    },
+    [onPageChange, scrollToPage]
+  )
+
   // Jump to target page & compute yellow highlight overlay boxes when outline/citation changes
   useEffect(() => {
     if (!pdfDoc || numPages === 0) return
     let cancelled = false
 
-    const desiredPage = Math.max(1, Math.min(numPages, Number(highlightSpec?.page || targetPage) || 1))
+    const desiredPage = Math.max(1, Math.min(numPages, Number(highlightSpec?.page || initialPageRef.current) || 1))
     setCurrentPage(desiredPage)
 
     const runLocate = async () => {
       // Scroll to page immediately while extracting text coordinates
       requestAnimationFrame(() => scrollToPage(desiredPage))
+
+      if (highlightSpec?.quote?.length) {
+        setHighlightsByPage({})
+        setMatchedInfo(null)
+        const found = await findQuote((p) => getItems(pdfDoc, p), numPages, { ...highlightSpec, page: desiredPage })
+        if (cancelled) return
+        if (found.boxes) showHighlights(found.boxes, found.page)
+        onQuoteLocated?.({ status: found.status, page: found.page || desiredPage })
+        return
+      }
 
       if (!highlightSpec || (!highlightSpec.title && !highlightSpec.excerpt && !highlightSpec.content)) {
         setHighlightsByPage({})
@@ -635,27 +758,7 @@ export default function PdfHighlightViewer({
       if (cancelled) return
 
       if (foundPage && foundBoxes.length > 0) {
-        setHighlightsByPage({ [foundPage]: foundBoxes })
-        setMatchedInfo({ page: foundPage, count: foundBoxes.length })
-        setCurrentPage(foundPage)
-        onPageChange?.(foundPage)
-
-        // Smooth-scroll directly to the yellow highlight box
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            const hlEl = highlightElsRef.current.get(foundPage)
-            if (hlEl) {
-              isProgrammaticScrollRef.current = true
-              hlEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
-              if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
-              scrollTimerRef.current = setTimeout(() => {
-                isProgrammaticScrollRef.current = false
-              }, 850)
-            } else {
-              scrollToPage(foundPage)
-            }
-          })
-        })
+        showHighlights({ [foundPage]: foundBoxes }, foundPage)
       } else {
         setHighlightsByPage({})
         setMatchedInfo(null)
@@ -666,7 +769,7 @@ export default function PdfHighlightViewer({
     return () => {
       cancelled = true
     }
-  }, [pdfDoc, numPages, targetPage, highlightSpec, getCachedLines, scrollToPage, onPageChange])
+  }, [pdfDoc, numPages, highlightSpec, getCachedLines, getItems, scrollToPage, showHighlights, onQuoteLocated])
 
   // Track visible page during natural user scrolling
   useEffect(() => {
@@ -713,7 +816,7 @@ export default function PdfHighlightViewer({
     return (
       <div className="flex-1 min-h-0 flex flex-col">
         <div
-          className="px-4 py-1.5 text-[11.5px] flex items-center gap-1.5 shrink-0"
+          className="px-4 py-1.5 text-xs flex items-center gap-1.5 shrink-0"
           style={{ backgroundColor: T.cardBg, borderBottom: `1px solid ${T.divider}`, color: T.textMuted }}
         >
           <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -756,6 +859,7 @@ export default function PdfHighlightViewer({
               className="p-1.5 rounded-lg border disabled:opacity-35 cursor-pointer transition hover:opacity-80"
               style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}
               title="Trang trước"
+              aria-label="Trang trước"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
@@ -772,6 +876,7 @@ export default function PdfHighlightViewer({
               className="p-1.5 rounded-lg border disabled:opacity-35 cursor-pointer transition hover:opacity-80"
               style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}
               title="Trang tiếp"
+              aria-label="Trang tiếp"
             >
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
@@ -779,7 +884,7 @@ export default function PdfHighlightViewer({
 
           {matchedInfo && (
             <span
-              className="hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md truncate"
+              className="hidden sm:inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-md truncate"
               style={{ backgroundColor: 'rgba(250, 204, 21, 0.22)', color: '#a16207' }}
             >
               <Highlighter className="w-3 h-3 shrink-0" />
@@ -795,6 +900,7 @@ export default function PdfHighlightViewer({
             className="p-1.5 rounded-lg border cursor-pointer hover:opacity-80"
             style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}
             title="Thu nhỏ"
+            aria-label="Thu nhỏ"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
@@ -813,6 +919,7 @@ export default function PdfHighlightViewer({
             className="p-1.5 rounded-lg border cursor-pointer hover:opacity-80"
             style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}
             title="Phóng to"
+            aria-label="Phóng to"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
@@ -839,7 +946,7 @@ export default function PdfHighlightViewer({
               pdfDoc={pdfDoc}
               pageNumber={pno}
               scale={zoom / 100}
-              defaultAspect={defaultAspect}
+              aspect={pageAspects[pno - 1] || 1.414}
               baseWidth={baseWidth}
               highlights={highlightsByPage[pno]}
               forceRender={Math.abs(pno - currentPage) <= 1}

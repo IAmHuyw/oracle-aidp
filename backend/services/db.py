@@ -32,6 +32,7 @@ load_dotenv(os.path.join(BACKEND_DIR, ".env"))
 DEFAULT_DATABASE_URL = "postgresql://vietabank:vietabank_dev_2026@127.0.0.1:5432/vietabank_c360"
 RLS_APP_ROLE = "vab_app_user"
 RLS_TABLES = (
+    "core_customer", "crm_customer",
     "customer_master",
     "leads",
     "smart_notes",

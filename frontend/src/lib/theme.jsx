@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react'
+import { Modal } from '../components/OverlayPrimitives'
+import { fmtBn as fmtBnUnified, fmtVnd as fmtVndUnified } from './format'
 
 /* ================= THEME CONTEXT (Light / Dark persistence) ================= */
 const THEME_STORAGE_KEY = 'vab_theme_mode'
@@ -80,9 +82,18 @@ export const T = {
   tealBg: 'var(--vab-teal-bg)',
   gold: 'var(--vab-gold)',
   goldBg: 'var(--vab-gold-bg)',
+  /* Aliases & additional semantic surface tokens used across pages */
+  subtleBg: 'var(--vab-warm-bg)',
+  inputBg: 'var(--vab-input-bg)',
+  text: 'var(--vab-text-body)',
+  warningDark: 'var(--vab-warning)',
+  amberBorder: 'var(--vab-amber-border)',
+  grayBg: 'var(--vab-gray-bg)',
+  grayText: 'var(--vab-gray-text)',
 }
 
-export const PALETTE = ['#1e4485', '#ec2227', '#0f9d68', '#0284c7', '#6d48c7', '#d97706']
+export const PALETTE = Array.from({ length: 6 }, (_, i) => 'var(--vab-series-' + (i + 1) + ')')
+export const seriesColor = (index) => PALETTE[index % PALETTE.length]
 
 export const NBA_LABELS = {
   SERVICE_RECOVERY: 'Xử lý sự cố (Dừng bán)',
@@ -106,53 +117,48 @@ export const RECON_LABELS = {
 }
 
 export const LEAD_STATUS_LABELS = {
-  CONFIRMED_BY_RM: 'RM đã xác nhận',
+  GENERATED: 'Đề xuất mới',
+  RM_ACCEPTED: 'RM tiếp nhận',
   NEW: 'Mới tạo',
+  CONFIRMED_BY_RM: 'RM đã xác nhận',
   CONTACTED: 'Đã liên hệ',
+  INTERESTED: 'KH quan tâm',
+  SUBMITTED: 'Đã nộp hồ sơ',
   CONVERTED: 'Đã chốt',
   CLOSED: 'Đã đóng',
+  REVERSED: 'Đã đảo kết quả',
 }
 
 export function ConfirmModal({ open, title, message, confirmLabel = 'Xác nhận', danger = false, onCancel, onConfirm }) {
-  if (!open) return null
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[2px]" onClick={onCancel} />
-      <div
-        className="relative z-10 w-full max-w-sm rounded-2xl border shadow-2xl overflow-hidden"
-        style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }}
-      >
-        <div className="px-5 py-4 space-y-1.5">
-          <h3 className="text-[14.5px] font-extrabold" style={{ color: T.textHeading }}>
-            {title}
-          </h3>
-          <p className="text-xs leading-relaxed" style={{ color: T.textSecondary }}>
-            {message}
-          </p>
-        </div>
-        <div
-          className="px-5 py-3 flex items-center justify-end gap-2"
-          style={{ backgroundColor: T.deepWarmBg, borderTop: `1px solid ${T.cardBorder}` }}
-        >
-          <button
-            type="button"
-            onClick={onCancel}
-            className="px-3.5 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
-            style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.textSecondary }}
-          >
-            Hủy
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer hover:opacity-95"
-            style={{ backgroundColor: danger ? T.error : T.primary }}
-          >
-            {confirmLabel}
-          </button>
-        </div>
+    <Modal open={open} onClose={onCancel} title={title} maxWidthClass="max-w-sm" showCloseButton={false}>
+      <div className="px-5 pb-4">
+        <p className="text-xs leading-relaxed" style={{ color: T.textSecondary }}>
+          {message}
+        </p>
       </div>
-    </div>
+      <div
+        className="px-5 py-3 flex items-center justify-end gap-2"
+        style={{ backgroundColor: T.deepWarmBg, borderTop: `1px solid ${T.cardBorder}` }}
+      >
+        <button
+          type="button"
+          onClick={onCancel}
+          className="px-3.5 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
+          style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.textSecondary }}
+        >
+          Hủy
+        </button>
+        <button
+          type="button"
+          onClick={onConfirm}
+          className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer hover:opacity-95"
+          style={{ backgroundColor: danger ? T.error : T.primary }}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    </Modal>
   )
 }
 
@@ -160,7 +166,6 @@ export const ROLE_LABELS = {
   HO_ADMIN: 'Quản trị Hội sở',
   BRANCH_MANAGER: 'Quản lý Chi nhánh',
   BRANCH_RM: 'Chuyên viên QHKH',
-  BRANCH_TELESALES: 'Telesales / CSKH',
   DATA_ANALYST: 'Chuyên viên Phân tích',
 }
 
@@ -201,14 +206,9 @@ export const shortNboLabel = (name = '') => {
   return name
 }
 
-export const fmtVnd = (n) => {
-  const num = Number(n || 0)
-  if (Math.abs(num) >= 1e9) return `${(num / 1e9).toFixed(2)} tỷ`
-  if (Math.abs(num) >= 1e6) return `${(num / 1e6).toFixed(1)} tr`
-  return `${num.toLocaleString('vi-VN')} đ`
-}
+export const fmtVnd = fmtVndUnified
 
-export const fmtBn = (n) => `${(Number(n || 0) / 1e9).toFixed(2)}`
+export const fmtBn = fmtBnUnified
 
 export const getInitials = (name = '') => {
   const cleaned = name
@@ -220,34 +220,63 @@ export const getInitials = (name = '') => {
 }
 
 export const avatarColor = (seed = '') => {
-  const colors = ['#1e4485', '#ec2227', '#0f9d68', '#0284c7', '#6d48c7', '#153366']
+  const colors = ['#254774', '#435c7b', '#365b82', '#52657b']
   let sum = 0
   for (let i = 0; i < seed.length; i++) sum += seed.charCodeAt(i)
   return colors[sum % colors.length]
 }
 
 /* ================= REUSABLE PRIMITIVES ================= */
+export function PageTabs({ tabs = [], activeKey, onChange, right = null, className = '' }) {
+  return (
+    <div className={`flex flex-wrap items-center justify-between gap-3 border-b ${className}`} style={{ borderColor: T.cardBorder }}>
+      <div className="vab-page-tabs border-b-0">
+        {tabs.map((t) => {
+          const Icon = t.icon
+          const active = activeKey === t.key
+          return (
+            <button
+              key={t.key}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onChange?.(t.key)}
+              className={`vab-page-tab ${active ? 'is-active' : ''}`}
+            >
+              {Icon && <Icon className="w-4 h-4 shrink-0" />}
+              <span>{t.label}</span>
+              {t.count !== undefined && t.count !== null && (
+                <span className="vab-page-tab-cnt">{t.count}</span>
+              )}
+            </button>
+          )
+        })}
+      </div>
+      {right && <div className="flex items-center gap-2 flex-wrap pb-2">{right}</div>}
+    </div>
+  )
+}
+
 export function SectionCard({ title, subtitle, action, accent = true, children, className = '', bodyClassName = 'px-5 pb-5 pt-2' }) {
   return (
     <div
-      className={`bg-white rounded-2xl border overflow-hidden ${className}`}
+      className={`bg-white rounded-xl border overflow-hidden ${className}`}
       style={{ borderColor: T.cardBorder }}
     >
       {(title || action) && (
-        <div className="px-4 pt-3.5 pb-2.5 flex items-center justify-between gap-3">
+        <div className="px-5 pt-4 pb-2.5 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
               {accent && (
                 <span className="w-1 h-4 rounded-xs shrink-0" style={{ backgroundColor: T.primary }} />
               )}
               {title && (
-                <h3 className="text-[14.5px] font-extrabold tracking-tight truncate" style={{ color: T.textHeading }}>
+                <h3 className="text-[15px] font-bold tracking-tight truncate" style={{ color: T.textHeading }}>
                   {title}
                 </h3>
               )}
             </div>
             {subtitle && (
-              <p className="text-xs mt-0.5 truncate" style={{ color: T.textMuted, paddingLeft: accent ? 12 : 0 }}>
+              <p className="text-[12.5px] mt-0.5 truncate" style={{ color: T.textMuted, paddingLeft: accent ? 12 : 0 }}>
                 {subtitle}
               </p>
             )}
@@ -260,8 +289,7 @@ export function SectionCard({ title, subtitle, action, accent = true, children, 
   )
 }
 
-export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = 'success', topColor, iconBg, iconColor, icon: Icon, urgent = false, compact = false, onClick }) {
-  const { isDark } = useTheme()
+export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = 'success', icon: Icon, urgent = false, compact = false, onClick }) {
   const rawDelta = String(delta || '').trim()
   const cleanDelta = rawDelta.replace(/^[↗↘]\s*/, '')
   const isNeg = cleanDelta.startsWith('-') || pillTone === 'error'
@@ -275,61 +303,61 @@ export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = '
     blue: { bg: T.blueBg, fg: T.blue },
   }
   const tone = tones[pillTone] || tones.success
-  const resolvedIconBg = isDark ? 'rgba(148, 163, 184, 0.14)' : iconBg
-  const resolvedIconColor = isDark && (iconColor === '#1e4485' || iconColor === '#0e2248') ? '#60a5fa' : iconColor
   return (
     <div
       onClick={onClick}
-      className={`bg-white rounded-xl border transition min-w-0 flex flex-col justify-between ${compact ? 'px-3 py-2.5' : 'px-3.5 py-3'} ${onClick ? 'cursor-pointer hover:shadow-sm' : ''}`}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick() } } : undefined}
+      className={`bg-white rounded-xl border transition min-w-0 flex flex-col justify-between ${compact ? 'px-3.5 py-3' : 'px-4 py-3.5'} ${onClick ? 'cursor-pointer hover:border-[#1e4485]/40' : ''}`}
       style={{
         borderColor: T.cardBorder,
-        borderTopWidth: 3,
-        borderTopColor: topColor,
-        boxShadow: urgent ? '0 4px 12px rgba(208,86,63,0.08)' : undefined,
       }}
     >
-      <div className="flex items-center justify-between gap-2 mb-1.5">
-        <span className={`lbl leading-snug truncate ${compact ? 'text-[10.5px]' : 'text-[11px]'}`}>{label}</span>
+      <div className="flex items-center justify-between gap-2 mb-2 min-h-[20px]">
+        <span className="text-[12.5px] font-semibold leading-snug truncate" title={label} style={{ color: T.textSecondary }}>
+          {label}
+        </span>
         {Icon && (
           <span
-            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-            style={{ backgroundColor: resolvedIconBg, color: resolvedIconColor }}
+            className="w-6 h-6 rounded-md flex items-center justify-center shrink-0"
+            style={{ color: urgent || isAlertPill ? tone.fg : T.textMuted }}
           >
             <Icon className="w-3.5 h-3.5" />
           </span>
         )}
       </div>
       <div className="flex items-baseline gap-1 flex-wrap">
-        <span className={`${compact ? 'text-[22px]' : 'text-[26px]'} font-extrabold tabular-nums tracking-tight leading-none`} style={{ color: T.textHeading }}>
+        <span className={`${compact ? 'text-[22px]' : 'text-[24px]'} font-bold tabular-nums tracking-tight leading-none`} style={{ color: T.textHeading }}>
           {value}
         </span>
         {unit && (
-          <span className="text-xs font-semibold" style={{ color: T.textMuted }}>
+          <span className="text-[12.5px] font-medium" style={{ color: T.textMuted }}>
             {unit}
           </span>
         )}
       </div>
       {(cleanDelta || compare || pill) && (
-        <div className="mt-2 flex items-center gap-1.5 min-w-0">
+        <div className="mt-2 flex items-center gap-1.5 min-w-0 flex-nowrap">
           {cleanDelta && (
             <span
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-bold shrink-0 whitespace-nowrap"
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[12px] font-semibold shrink-0 whitespace-nowrap tabular-nums"
               style={{
-                backgroundColor: isAlertPill ? tone.bg : isNeg ? T.errorBg : T.successBg,
+                backgroundColor: isAlertPill ? tone.bg : undefined,
                 color: isAlertPill ? tone.fg : isNeg ? T.errorDark : T.successDark,
               }}
             >
-              {showArrow ? `${cleanDelta.startsWith('-') ? '↘' : '↗'} ${cleanDelta}` : cleanDelta}
+              {showArrow ? `${cleanDelta.startsWith('-') ? '↓' : '↑'} ${cleanDelta}` : cleanDelta}
             </span>
           )}
           {compare && (
-            <span className="text-[11px] truncate min-w-0" title={compare} style={{ color: T.textMuted }}>
+            <span className="text-[12px] truncate min-w-0" title={compare} style={{ color: T.textMuted }}>
               {compare}
             </span>
           )}
           {!cleanDelta && pill && (
             <span
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold shrink-0 whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[12px] font-semibold shrink-0 whitespace-nowrap"
               style={{ backgroundColor: tone.bg, color: tone.fg }}
             >
               {pill}
@@ -342,29 +370,25 @@ export function KpiCard({ label, value, unit, delta, compare, pill, pillTone = '
 }
 
 export function SegmentPill({ segment }) {
-  const styles = {
-    Priority: { bg: T.warningBg, fg: T.warning, dot: T.warning, border: 'rgba(169,116,14,0.2)' },
-    Affluent: { bg: T.successBg, fg: T.successDark, dot: T.success, border: 'rgba(31,157,107,0.2)' },
-    SME: { bg: T.purpleBg, fg: T.purple, dot: T.purple, border: 'rgba(124,77,196,0.2)' },
-    Mass: { bg: T.blueBg, fg: T.blue, dot: T.blue, border: 'rgba(59,111,196,0.2)' },
-  }
-  const s = styles[segment] || styles.Mass
   return (
-    <span
-      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap"
-      style={{ backgroundColor: s.bg, color: s.fg, border: `1px solid ${s.border}` }}
-    >
-      <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: s.dot }} />
+    <span className="inline-flex px-2 py-0.5 rounded-md text-[12px] font-semibold whitespace-nowrap"
+      style={{ backgroundColor: T.grayBg, color: T.grayText }}>
       {segment}
     </span>
   )
 }
 
-export function SvgDonut({ data, centerLabel = 'TỔNG SỐ', centerValue = null, centerUnit = '', size = 148, strokeWidth = 22 }) {
+export function SvgDonut({ data, centerLabel = 'Tổng', centerValue = null, centerUnit = '', size = 148, strokeWidth = 18 }) {
   const total = data.reduce((acc, d) => acc + Number(d.value || 0), 0)
   const radius = (size - strokeWidth) / 2
   const circumference = 2 * Math.PI * radius
   let cumulative = 0
+  const displayVal = centerValue !== null ? String(centerValue) : total.toLocaleString('vi-VN')
+  const innerDiameter = Math.max(48, size - strokeWidth * 2 - 12)
+  const valFontSize =
+    displayVal.length >= 8 ? Math.min(14, Math.floor(innerDiameter / 5.4))
+    : displayVal.length >= 6 ? Math.min(16, Math.floor(innerDiameter / 4.8))
+    : Math.min(20, Math.floor(innerDiameter / 4))
 
   return (
     <div className="relative flex items-center justify-center shrink-0" style={{ width: size, height: size }}>
@@ -392,15 +416,23 @@ export function SvgDonut({ data, centerLabel = 'TỔNG SỐ', centerValue = null
             )
           })}
       </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
-        <span className="text-[9.5px] font-bold uppercase tracking-wider" style={{ color: T.textMuted }}>
-          {centerLabel}
-        </span>
-        <span className="text-[20px] font-extrabold tabular-nums leading-tight mt-0.5" style={{ color: T.textHeading }}>
-          {centerValue !== null ? centerValue : total.toLocaleString('vi-VN')}
+      <div
+        className="absolute flex flex-col items-center justify-center text-center pointer-events-none px-1"
+        style={{ maxWidth: innerDiameter }}
+      >
+        {centerLabel && (
+          <span className="text-[11.5px] font-medium leading-tight truncate max-w-full" style={{ color: T.textMuted }}>
+            {centerLabel}
+          </span>
+        )}
+        <span
+          className="font-bold tabular-nums leading-tight mt-0.5 whitespace-nowrap"
+          style={{ color: T.textHeading, fontSize: `${valFontSize}px` }}
+        >
+          {displayVal}
         </span>
         {centerUnit && (
-          <span className="text-[9.5px] font-semibold" style={{ color: T.textMuted }}>
+          <span className="text-[11.5px] font-medium leading-tight" style={{ color: T.textMuted }}>
             {centerUnit}
           </span>
         )}
@@ -415,7 +447,7 @@ export function AiMatchRing({ score, color, trackColor, label = 'AI MATCH' }) {
   const dash = (Math.max(0, Math.min(100, score)) / 100) * c
   return (
     <div className="text-center shrink-0">
-      <div className="text-[9.5px] font-extrabold tracking-widest uppercase mb-1" style={{ color }}>
+      <div className="text-xs font-extrabold tracking-widest uppercase mb-1" style={{ color }}>
         {label}
       </div>
       <div className="relative w-[66px] h-[66px] flex items-center justify-center mx-auto">
@@ -438,14 +470,5 @@ export function AiMatchRing({ score, color, trackColor, label = 'AI MATCH' }) {
         </div>
       </div>
     </div>
-  )
-}
-
-export function Sparkline({ color = T.primary, up = true, width = 76, height = 20 }) {
-  const pts = up ? '0,16 14,13 28,11 42,12 56,7 76,3' : '0,3 14,6 28,5 42,10 56,11 76,16'
-  return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="block opacity-85">
-      <polyline points={pts} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
   )
 }

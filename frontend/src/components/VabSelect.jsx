@@ -189,7 +189,7 @@ export default function VabSelect({
           <span className="truncate">{selected ? selected.displayLabel || selected.label : placeholder}</span>
           {selected?.badge && (
             <span
-              className="hidden sm:inline-flex text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0"
+              className="hidden sm:inline-flex text-xs font-bold px-1.5 py-0.5 rounded-md shrink-0"
               style={{ backgroundColor: T.primaryLight, color: isDark ? '#93c5fd' : T.primary }}
             >
               {selected.badge}
@@ -290,7 +290,7 @@ export default function VabSelect({
                           {opt.label}
                         </div>
                         {opt.sublabel && (
-                          <div className="text-[10.5px] truncate mt-0.5" style={{ color: T.textMuted }}>
+                          <div className="text-xs truncate mt-0.5" style={{ color: T.textMuted }}>
                             {opt.sublabel}
                           </div>
                         )}
@@ -298,7 +298,7 @@ export default function VabSelect({
                       <div className="flex items-center gap-1.5 shrink-0">
                         {opt.badge && (
                           <span
-                            className="text-[10px] font-bold px-1.5 py-0.5 rounded-md"
+                            className="text-xs font-bold px-1.5 py-0.5 rounded-md"
                             style={{
                               backgroundColor: isSel
                                 ? isDark

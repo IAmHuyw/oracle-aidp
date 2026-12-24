@@ -1,0 +1,171 @@
+[
+  {
+    "id": "preapproved_list_validity",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": [
+      "NHBL",
+      "TOAN_HANG"
+    ],
+    "conf": false,
+    "question": "Danh sách phê duyệt trước thẻ tín dụng theo lô có hiệu lực bao nhiêu ngày kể từ ngày được phê duyệt?",
+    "must_include": [
+      [
+        "30 ngày"
+      ]
+    ]
+  },
+  {
+    "id": "preapproved_min_balance",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": [
+      "NHBL",
+      "TOAN_HANG"
+    ],
+    "conf": false,
+    "question": "Khi phê duyệt trước thẻ tín dụng theo lô, số dư bình quân tài khoản thanh toán tối thiểu mỗi tháng trong 6 tháng gần nhất là bao nhiêu?",
+    "must_include": [
+      [
+        "10 triệu"
+      ]
+    ]
+  },
+  {
+    "id": "preapproved_member_limits",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": [
+      "NHBL",
+      "TOAN_HANG"
+    ],
+    "conf": false,
+    "question": "Hạn mức thẻ tín dụng phê duyệt trước cho hội viên Diamond, Ruby và Gold là bao nhiêu?",
+    "must_include": [
+      [
+        "500 triệu"
+      ],
+      [
+        "300 triệu"
+      ],
+      [
+        "100 triệu"
+      ]
+    ]
+  },
+  {
+    "id": "savings_day_basis",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": [
+      "NHBL",
+      "TOAN_HANG"
+    ],
+    "conf": false,
+    "question": "Lãi suất tiền gửi tiết kiệm VNĐ được niêm yết trên cơ sở một năm bao nhiêu ngày?",
+    "must_include": [
+      [
+        "365 ngày"
+      ]
+    ]
+  },
+  {
+    "id": "lixi_deadline",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": [
+      "NHBL",
+      "TOAN_HANG"
+    ],
+    "conf": false,
+    "question": "Mở tài khoản eKYC trên PG App, khách đủ điều kiện nhận lì xì trong vòng bao lâu?",
+    "must_include": [
+      [
+        "5 ngày làm việc",
+        "05 ngày làm việc"
+      ]
+    ]
+  },
+  {
+    "id": "treasury_core_timeout",
+    "user": "admin_vietabank",
+    "role": "HO_ADMIN",
+    "depts": [
+      "ALL"
+    ],
+    "conf": true,
+    "question": "Phối hợp thu ngân sách với Kho bạc: khi hạch toán core bị timeout thì sau bao lâu hệ thống tự đẩy lệnh check timeout?",
+    "must_include": [
+      [
+        "5 phút",
+        "05 phút"
+      ]
+    ]
+  },
+  {
+    "id": "treasury_cash_order_30d",
+    "user": "admin_vietabank",
+    "role": "HO_ADMIN",
+    "depts": [
+      "ALL"
+    ],
+    "conf": true,
+    "question": "Lệnh chi tiền mặt từ tài khoản của đơn vị Kho bạc Nhà nước quá bao nhiêu ngày thì không còn trong bảng chờ rút tiền mặt?",
+    "must_include": [
+      [
+        "30 ngày"
+      ]
+    ]
+  },
+  {
+    "id": "guarantee_custom_template",
+    "user": "admin_vietabank",
+    "role": "HO_ADMIN",
+    "depts": [
+      "ALL"
+    ],
+    "conf": true,
+    "question": "Phát hành bảo lãnh không theo mẫu của ngân hàng thì ĐVKD phải xin ý kiến phòng nào trước khi phát hành?",
+    "must_include": [
+      [
+        "phòng pháp chế"
+      ]
+    ]
+  },
+  {
+    "id": "abstain_out_of_domain",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": [
+      "NHBL",
+      "TOAN_HANG"
+    ],
+    "conf": false,
+    "question": "Công thức nấu phở bò Hà Nội gồm những gì?",
+    "should_abstain": true
+  },
+  {
+    "id": "abstain_missing_fact",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": [
+      "NHBL",
+      "TOAN_HANG"
+    ],
+    "conf": false,
+    "question": "Phí mở tài khoản giao dịch chứng khoán phái sinh tại ngân hàng là bao nhiêu?",
+    "should_abstain": true
+  },
+  {
+    "id": "abstain_no_permission",
+    "user": "rm_hn01",
+    "role": "BRANCH_RM",
+    "depts": [
+      "NHBL",
+      "TOAN_HANG"
+    ],
+    "conf": false,
+    "question": "Theo KCNTT-12/2026, quy định quản lý truy cập từ xa yêu cầu những gì?",
+    "should_abstain": true
+  }
+]

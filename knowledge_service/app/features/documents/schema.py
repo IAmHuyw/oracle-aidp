@@ -59,6 +59,9 @@ class DocumentVersionDTO(BaseModel):
     effective_from: Optional[date] = None
     effective_to: Optional[date] = None
     status: str = "ACTIVE"
+    embedding_model: str = ""
+    embedding_dim: int = 768
+    embedding_status: str = "READY"
     supersedes_version_id: Optional[int] = None
     created_by: str = "system"
     created_at: Optional[datetime] = None
@@ -74,6 +77,9 @@ class DocumentDTO(BaseModel):
     title: str
     language: str = "vi"
     source_type: str = "UPLOAD"
+    knowledge_tier: str = "OFFICIAL"
+    source_org: str = "VIETABANK"
+    supersedes_doc_id: Optional[int] = None
     status: str = "ACTIVE"
     needs_metadata_review: bool = False
     tags: List[str] = Field(default_factory=list)
@@ -107,9 +113,13 @@ class DocumentDTO(BaseModel):
     issued_at: Optional[date] = None
     effective_from: Optional[date] = None
     effective_to: Optional[date] = None
+    embedding_model: str = ""
+    embedding_status: str = "READY"
 
     # Governance
     created_by: str = "system"
+    assigned_reviewer: Optional[str] = None
+    return_reason: Optional[str] = None
     reviewed_by: str = ""
     approved_by: str = ""
     reviewed_at: Optional[datetime] = None
@@ -120,6 +130,9 @@ class DocumentDTO(BaseModel):
 
 
 class UpdateDocumentMetadataRequest(BaseModel):
+    claim_review: bool = False
+    return_reason: Optional[str] = Field(None, max_length=2000)
+    review_version_id: Optional[int] = None
     title: Optional[str] = None
     status: Optional[str] = None
     language: Optional[str] = None
@@ -136,6 +149,9 @@ class UpdateDocumentMetadataRequest(BaseModel):
     issued_at: Optional[str] = None
     effective_from: Optional[str] = None
     effective_to: Optional[str] = None
+    knowledge_tier: Optional[str] = None
+    source_org: Optional[str] = None
+    supersedes_doc_id: Optional[int] = None
 
 
 class DocumentListResponseDTO(BaseModel):

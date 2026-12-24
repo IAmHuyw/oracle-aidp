@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
+from contextlib import asynccontextmanager
 from urllib.parse import parse_qsl, urlencode
 
 from dotenv import load_dotenv
@@ -18,10 +20,12 @@ from fastapi.responses import JSONResponse
 
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
+from routers.operations import router as operations_router
 from routers.agent import create_agent_router
 from routers.auth import AUTH_COOKIE_NAME, create_auth_router
 from routers.customers import create_customers_router
-from routers.kb import router as kb_router
+from routers.kb import configure_kb_qa_service, router as kb_router
+from routers.kbm_hub import configure_kbm_hub_service, get_kbm_svc, router as kbm_hub_router
 from routers.system import create_system_router
 from routers.workspace import create_workspace_router
 from routers.users import create_users_router
@@ -33,7 +37,15 @@ from services.rate_limiter import rate_limiter
 
 IS_PRODUCTION = os.getenv("APP_ENV", "development").strip().lower() == "production"
 
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    get_kbm_svc().start_background()
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="VietABank Customer 360 — PostgreSQL & AI Agent API",
     version="3.6.0",
     docs_url=None if IS_PRODUCTION else "/docs",
@@ -46,14 +58,6 @@ _cors_raw = os.getenv(
     "http://127.0.0.1:5173,http://localhost:5173",
 )
 _cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_cors_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 data_svc = DataService()
 rag_svc = PolicyRAG()
@@ -75,6 +79,8 @@ PUBLIC_PATHS = {
 
 AI_RATE_LIMITED_PATHS = {
     "/api/agent/chat",
+    "/api/kb/chat",
+    "/api/kbm/ask",
     "/api/chat",
     "/api/smart-notes/analyze",
 }
@@ -85,7 +91,7 @@ def _apply_security_headers(response, allow_embed: bool = False) -> None:
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     if allow_embed:
         response.headers["Content-Security-Policy"] = (
-            "frame-ancestors 'self' http://127.0.0.1:5173 http://localhost:5173"
+            "frame-ancestors 'self' " + " ".join(origin for origin in _cors_origins if origin != "*")
         )
     else:
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -105,10 +111,16 @@ async def enforce_auth_and_security_middleware(request: Request, call_next):
     """
     path = request.url.path
     client_ip = (request.client.host if request.client else "unknown") or "unknown"
+    trace_id = uuid.uuid4().hex
+    from services.gateway import trace, feature_name
+    trace.set(trace_id)
+    feature_name.set({"/api/kb/chat":"knowledge", "/api/kbm/ask":"knowledge", "/api/smart-notes/analyze":"smart-note", "/api/agent/chat":"agent"}.get(path))
+    request.state.trace_id = trace_id
 
     if request.method == "OPTIONS":
         resp = await call_next(request)
         _apply_security_headers(resp)
+        resp.headers.setdefault("X-Trace-Id", trace_id)
         return resp
 
     # Rate limiting for login endpoint
@@ -175,6 +187,7 @@ async def enforce_auth_and_security_middleware(request: Request, call_next):
         request.method in ("POST", "PUT", "PATCH")
         and not path.startswith("/api/admin/users")
         and not path.startswith("/api/kb/")
+        and not path.startswith("/api/kbm/")
         and "application/json" in (request.headers.get("content-type") or "").lower()
     ):
         raw_body = await request.body()
@@ -202,8 +215,19 @@ async def enforce_auth_and_security_middleware(request: Request, call_next):
 
     is_kb_file = path.startswith("/api/kb/documents/") and path.endswith("/file")
     _apply_security_headers(resp, allow_embed=is_kb_file)
+    resp.headers.setdefault("X-Trace-Id", trace_id)
     return resp
 
+
+# Register CORSMiddleware LAST so it wraps enforce_auth_and_security_middleware (outermost),
+# ensuring 401/429/500 responses always include Access-Control-Allow-Origin instead of triggering "Failed to fetch".
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 app.include_router(create_auth_router(auth_svc))
 app.include_router(create_system_router(data_svc, rag_svc, ai_svc))
@@ -211,7 +235,11 @@ app.include_router(create_customers_router(data_svc))
 app.include_router(create_workspace_router(data_svc, ai_svc))
 app.include_router(create_agent_router(data_svc, rag_svc, ai_svc))
 app.include_router(create_users_router(auth_svc.user_admin))
+configure_kb_qa_service(ai_svc, data_svc)
 app.include_router(kb_router)
+configure_kbm_hub_service(ai_svc)
+app.include_router(kbm_hub_router)
+app.include_router(operations_router)
 
 if __name__ == "__main__":
     import uvicorn

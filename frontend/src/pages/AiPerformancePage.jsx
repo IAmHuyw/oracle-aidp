@@ -5,15 +5,19 @@ import {
   Calendar,
   CalendarClock,
   CheckCircle2,
+  ChevronRight,
   DollarSign,
+  Download,
   Filter,
   Heart,
   Info,
+  Search,
   Sparkles,
   Target,
   ThumbsDown,
   TrendingUp,
   Users,
+  X,
   Zap,
 } from 'lucide-react'
 import {
@@ -26,8 +30,12 @@ import {
   YAxis,
 } from 'recharts'
 import { api } from '../lib/api'
+import { fmtDate, friendlyError } from '../lib/format'
 import VabSelect from '../components/VabSelect'
-import { avatarColor, fmtVnd, getInitials, SectionCard, SvgDonut, T, useTheme } from '../lib/theme'
+import { Drawer } from '../components/OverlayPrimitives'
+import LeadDetailDrawer from '../components/LeadDetailDrawer'
+import { DashboardSkeleton, ErrorState } from '../components/StatePrimitives'
+import { avatarColor, fmtVnd, getInitials, LEAD_STATUS_LABELS, SectionCard, SvgDonut, T, seriesColor } from '../lib/theme'
 
 const KPI_ICONS = {
   recs: Zap,
@@ -38,36 +46,102 @@ const KPI_ICONS = {
   acc: Target,
 }
 
-export default function AiPerformanceView({ username, canFilterBranch = true, showToast }) {
-  const { isDark } = useTheme()
-  const [dateRange, setDateRange] = useState('7d')
+const DRILL_PAGE_SIZE = 20
+
+export default function AiPerformanceView({ username, canFilterBranch = true, onOpenCustomer, onDataChanged, showToast }) {
+  const [dateRange, setDateRange] = useState('30d')
   const [branchId, setBranchId] = useState('ALL')
+  const [productCode, setProductCode] = useState('ALL')
+  const [segment, setSegment] = useState('ALL')
   const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+
+  // Drill-down drawer state
+  const [drillCtx, setDrillCtx] = useState(null) // { title, stage, productCode, rmName }
+  const [drillData, setDrillData] = useState(null)
+  const [drillSearch, setDrillSearch] = useState('')
+  const [drillLoading, setDrillLoading] = useState(false)
+  const [drillPage, setDrillPage] = useState(1)
+  const [activeLeadId, setActiveLeadId] = useState(null)
 
   const load = async () => {
+    setError(null)
     try {
       const res = await api.getAiPerformance({
         username,
         date_range: dateRange,
         branch_id: branchId,
+        product_code: productCode,
+        segment,
       })
       setData(res)
     } catch (err) {
-      showToast?.(err.message, 'error')
+      const msg = friendlyError(err)
+      setError(msg)
+      showToast?.(msg, 'error')
     }
   }
 
   useEffect(() => {
     load()
-  }, [username, dateRange, branchId])
+  }, [username, dateRange, branchId, productCode, segment])
+
+  const openDrilldown = async ({ title, stage = 'ALL', prod = productCode, rm = 'ALL' }) => {
+    const ctx = { title, stage, productCode: prod, rmName: rm }
+    setDrillCtx(ctx)
+    setDrillData(null)
+    setDrillSearch('')
+    setDrillPage(1)
+    setDrillLoading(true)
+    try {
+      const res = await api.getAiPerformanceProposals({
+        date_range: dateRange,
+        branch_id: branchId,
+        product_code: prod,
+        segment,
+        stage,
+        rm_name: rm,
+      })
+      setDrillData(res)
+    } catch (err) {
+      showToast?.(err.message || 'Không tải được chi tiết đề xuất', 'error')
+    } finally {
+      setDrillLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!drillCtx) return
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.getAiPerformanceProposals({
+          date_range: dateRange,
+          branch_id: branchId,
+          product_code: drillCtx.productCode,
+          segment,
+          stage: drillCtx.stage,
+          rm_name: drillCtx.rmName,
+          search: drillSearch,
+        })
+        setDrillData(res)
+      } catch {
+        // ignore transient errors
+      }
+    }, 180)
+    return () => clearTimeout(timer)
+  }, [drillSearch])
 
   if (!data) {
-    return (
-      <div className="py-16 text-center text-xs" style={{ color: T.textMuted }}>
-        Đang tải Hiệu quả AI...
-      </div>
-    )
+    if (error) {
+      return <ErrorState title="Không tải được báo cáo Hiệu quả AI" message={error} onRetry={load} />
+    }
+    return <DashboardSkeleton />
   }
+
+  const drillItems = drillData?.items || []
+  const drillPages = Math.max(1, Math.ceil(drillItems.length / DRILL_PAGE_SIZE))
+  const drillPageSafe = Math.min(drillPage, drillPages)
+  const drillRows = drillItems.slice((drillPageSafe - 1) * DRILL_PAGE_SIZE, drillPageSafe * DRILL_PAGE_SIZE)
 
   const funnel = data.funnel || []
   const maxFunnelVal = Math.max(funnel[0]?.value || 1, 1)
@@ -83,17 +157,54 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
     <div className="space-y-6 fade-up">
       {/* Header Filters */}
       <div className="flex items-center justify-end gap-2 flex-wrap">
+        {data.period_label && (
+          <span className="text-xs font-semibold tabular-nums mr-1" style={{ color: T.textMuted }}>
+            {data.period_label}
+          </span>
+        )}
         <VabSelect
           value={dateRange}
           onChange={setDateRange}
           icon={Calendar}
           size="pill"
           align="right"
-          menuMinWidth={240}
+          menuMinWidth={185}
           options={[
-            { value: '7d', label: '03/12/2026 · 09/12/2026 (7 ngày)' },
-            { value: '30d', label: 'Tháng 12/2026 (30 ngày)' },
-            { value: '90d', label: 'Quý IV / 2026 (90 ngày)' },
+            { value: '7d', label: '7 ngày gần nhất' },
+            { value: '30d', label: '30 ngày gần nhất' },
+            { value: '90d', label: '90 ngày gần nhất' },
+            { value: 'all', label: 'Toàn kỳ (6 tháng)' },
+          ]}
+        />
+        <VabSelect
+          value={productCode}
+          onChange={setProductCode}
+          align="right"
+          menuMinWidth={210}
+          options={[
+            { value: 'ALL', label: 'Tất cả sản phẩm' },
+            ...(data.filter_options?.products || []).map((p) => ({
+              value: p.code,
+              label: p.name,
+            })),
+          ]}
+        />
+        <VabSelect
+          value={segment}
+          onChange={setSegment}
+          align="right"
+          menuMinWidth={155}
+          options={[
+            { value: 'ALL', label: 'Tất cả phân khúc' },
+            ...[...(data.filter_options?.segments || [])]
+              .sort((a, b) => {
+                const order = { Priority: 0, Affluent: 1, SME: 2, Mass: 3 }
+                return (order[a] ?? 99) - (order[b] ?? 99) || String(a).localeCompare(String(b))
+              })
+              .map((s) => ({
+                value: s,
+                label: s,
+              })),
           ]}
         />
         {canFilterBranch && (
@@ -112,10 +223,19 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
             ]}
           />
         )}
+        <a
+          href={api.exportAiPerformanceUrl({ date_range: dateRange, branch_id: branchId })}
+          download
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition hover:opacity-90"
+          style={{ backgroundColor: T.primaryLight, borderColor: T.cardBorder, color: T.primaryDark }}
+        >
+          <Download className="w-3.5 h-3.5" />
+          Xuất báo cáo
+        </a>
       </div>
 
       {/* Row 1: 6 AI KPI Cards on 1 single row */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         {(data.kpis || []).slice(0, 6).map((k) => {
           const Icon = KPI_ICONS[k.key] || Zap
           const up = !String(k.delta || '').startsWith('-')
@@ -123,17 +243,16 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
             <div
               key={k.key}
               className="px-3.5 py-3 rounded-xl border bg-white flex flex-col justify-between min-w-0"
-              style={{ borderColor: T.cardBorder, borderTopWidth: 3, borderTopColor: k.color }}
+              style={{ borderColor: T.cardBorder }}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wide leading-snug truncate" style={{ color: T.textMuted }}>
+                <span className="text-xs font-semibold leading-snug" style={{ color: T.textMuted }}>
                   {k.label}
                 </span>
                 <span
                   className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
                   style={{
-                    backgroundColor: isDark ? 'rgba(148,163,184,0.14)' : k.bg,
-                    color: isDark && k.color === '#1e4485' ? '#60a5fa' : k.color,
+                    color: T.textSecondary,
                   }}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -150,21 +269,22 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
                 )}
               </div>
               {k.base && (
-                <div className="text-[11px] mt-1.5 truncate" style={{ color: T.textLight }}>
+                <div className="text-xs mt-1.5 truncate" style={{ color: T.textLight }}>
                   {k.base}
                 </div>
               )}
               <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
-                <span
-                  className="px-2 py-0.5 rounded-md text-[10.5px] font-bold"
-                  style={{
-                    backgroundColor: up ? T.successBg : T.errorBg,
-                    color: up ? T.successDark : T.errorDark,
-                  }}
-                >
-                  {up ? '↗' : '↘'} {k.delta}
-                </span>
-                <span className="text-[10.5px] truncate" style={{ color: T.textMuted }}>
+                {k.delta && (
+                  <span
+                    className="px-2 py-0.5 rounded-md text-xs font-bold"
+                    style={{
+                      color: up ? T.successDark : T.errorDark,
+                    }}
+                  >
+                    {up ? '↗' : '↘'} {k.delta}
+                  </span>
+                )}
+                <span className="text-xs truncate" style={{ color: T.textMuted }}>
                   {k.compare}
                 </span>
               </div>
@@ -181,7 +301,7 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
           title="Phễu chuyển đổi đề xuất"
           action={
             <span
-              className="text-[11px] font-bold px-2.5 py-0.5 rounded-full tabular-nums"
+              className="text-xs font-bold px-2.5 py-0.5 rounded-full tabular-nums"
               style={{ backgroundColor: T.successBg, color: T.successDark }}
             >
               Chốt {funnel[funnel.length - 1]?.percent || 0}%
@@ -194,15 +314,21 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
               const widthPct = Math.max(8, Math.round((st.value / maxFunnelVal) * 100))
               const isLast = idx === funnel.length - 1
               return (
-                <div key={st.stage} className="space-y-1.5">
+                <button
+                  key={st.stage}
+                  type="button"
+                  onClick={() => openDrilldown({ title: `Phễu · ${st.stage}`, stage: st.stage_key || 'ALL' })}
+                  className="w-full text-left space-y-1.5 rounded-lg p-1 -mx-1 hover:bg-[#f5f8fd] transition cursor-pointer"
+                  title="Bấm để xem danh sách đề xuất ở bước này"
+                >
                   <div className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: st.color }} />
+                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: seriesColor(0) }} />
                       <span className="font-semibold truncate" style={{ color: T.textHeading }}>
                         {idx + 1}. {st.stage}
                       </span>
                     </div>
-                    <div className="flex items-center gap-3 tabular-nums shrink-0">
+                    <div className="flex items-center gap-2.5 tabular-nums shrink-0">
                       <span className="font-bold" style={{ color: T.textHeading }}>
                         {st.value.toLocaleString('vi-VN')}
                       </span>
@@ -212,18 +338,19 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
                       >
                         {st.percent}%
                       </span>
+                      <ChevronRight className="w-3.5 h-3.5" style={{ color: T.textLight }} />
                     </div>
                   </div>
                   <div
                     className="h-3.5 rounded-full overflow-hidden"
-                    style={{ backgroundColor: isDark ? 'rgba(30, 49, 82, 0.65)' : '#e9f0fa' }}
+                    style={{ backgroundColor: T.deepWarmBg }}
                   >
                     <div
                       className="h-full rounded-full transition-all duration-300"
-                      style={{ width: `${widthPct}%`, backgroundColor: st.color }}
+                      style={{ width: `${widthPct}%`, backgroundColor: seriesColor(0) }}
                     />
                   </div>
-                </div>
+                </button>
               )
             })}
           </div>
@@ -232,7 +359,7 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
               Tỷ lệ chuyển đổi tổng thể:{' '}
               <strong style={{ color: T.successDark }}>{funnel[funnel.length - 1]?.percent || 0}%</strong>
             </span>
-            <span className="text-[11px]">MLflow + Offer History</span>
+            <span className="text-xs">MLflow + Offer History</span>
           </div>
         </SectionCard>
 
@@ -251,7 +378,7 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
                     <stop offset="100%" stopColor={T.primary} stopOpacity={0.02} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2eaf4" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke={T.divider} vertical={false} />
                 <XAxis dataKey="label" tick={{ fontSize: 11.5, fill: T.textMuted }} axisLine={{ stroke: T.cardBorder }} tickLine={false} />
                 <YAxis unit="%" tick={{ fontSize: 11.5, fill: T.textMuted }} axisLine={false} tickLine={false} />
                 <Tooltip
@@ -280,12 +407,12 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
           title="Doanh thu AI theo sản phẩm"
           bodyClassName="px-5 pb-5 pt-2"
         >
-          <div className="flex flex-col sm:flex-row items-center gap-6 py-2">
+          <div className="flex flex-wrap justify-center items-center gap-6 py-2">
             <SvgDonut
-              data={(data.revenue_by_product || []).map((r) => ({
+              data={(data.revenue_by_product || []).map((r, i) => ({
                 name: r.name,
                 value: r.revenue,
-                color: r.color,
+                color: seriesColor(i),
               }))}
               centerLabel="DOANH THU AI"
               centerValue={data.total_revenue_bn}
@@ -293,18 +420,18 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
               size={168}
               strokeWidth={24}
             />
-            <div className="flex-1 w-full min-w-0 space-y-2 text-xs">
-              {(data.revenue_by_product || []).map((r) => (
+            <div className="flex-1 basis-[230px] min-w-0 space-y-2 text-xs">
+              {(data.revenue_by_product || []).map((r, i) => (
                 <div key={r.code} className="flex items-center justify-between gap-3 py-1.5 border-b last:border-b-0" style={{ borderColor: T.divider }}>
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: r.color }} />
+                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: seriesColor(i) }} />
                     <span className="truncate font-semibold" style={{ color: T.textBody }} title={r.name}>
                       {r.name}
                     </span>
                   </div>
                   <div className="flex items-center gap-3 shrink-0 tabular-nums">
                     <span className="font-bold" style={{ color: T.textHeading }}>{fmtVnd(r.revenue)}</span>
-                    <span className="font-extrabold w-11 text-right" style={{ color: r.color }}>{r.percent}%</span>
+                    <span className="font-extrabold w-11 text-right" style={{ color: T.textBody }}>{r.percent}%</span>
                   </div>
                 </div>
               ))}
@@ -333,7 +460,7 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
                   <div className="text-[12.5px] font-bold leading-snug" style={{ color: T.textHeading }}>
                     {ins.title}
                   </div>
-                  <p className="text-[11.5px] mt-0.5 leading-relaxed" style={{ color: T.textMuted }}>
+                  <p className="text-xs mt-0.5 leading-relaxed" style={{ color: T.textMuted }}>
                     {ins.desc}
                   </p>
                 </div>
@@ -364,12 +491,17 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
               </thead>
               <tbody>
                 {(data.top_recommendations || []).map((p) => (
-                  <tr key={p.code} style={{ borderBottom: `1px solid ${T.divider}` }}>
+                  <tr
+                    key={p.code}
+                    onClick={() => openDrilldown({ title: `Sản phẩm · ${p.name}`, prod: p.code })}
+                    className="hover:bg-[#f5f8fd] transition cursor-pointer"
+                    style={{ borderBottom: `1px solid ${T.divider}` }}
+                  >
                     <td className="py-3 px-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span
                           className="w-7 h-7 rounded-lg flex items-center justify-center text-sm shrink-0"
-                          style={{ backgroundColor: isDark ? 'rgba(148,163,184,0.14)' : p.bg }}
+                          style={{ backgroundColor: T.deepWarmBg }}
                         >
                           {p.icon}
                         </span>
@@ -416,14 +548,19 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
               </thead>
               <tbody>
                 {(data.top_rms || []).map((rm) => (
-                  <tr key={rm.rm_name} style={{ borderBottom: `1px solid ${T.divider}` }}>
+                  <tr
+                    key={rm.rm_name}
+                    onClick={() => openDrilldown({ title: `RM · ${rm.rm_name}`, rm: rm.rm_name })}
+                    className="hover:bg-[#f5f8fd] transition cursor-pointer"
+                    style={{ borderBottom: `1px solid ${T.divider}` }}
+                  >
                     <td className="py-3 px-2.5 font-bold" style={{ color: T.textMuted }}>
                       {String(rm.no).padStart(2, '0')}
                     </td>
                     <td className="py-3 px-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span
-                          className="w-7 h-7 rounded-full flex items-center justify-center text-[10.5px] font-bold text-white shrink-0"
+                          className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0"
                           style={{ backgroundColor: avatarColor(rm.rm_name) }}
                         >
                           {getInitials(rm.rm_name)}
@@ -466,7 +603,7 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
           className="lg:col-span-6"
           title="Phân bổ lý do RM từ chối khuyến nghị"
           action={
-            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full" style={{ backgroundColor: T.errorBg, color: T.errorDark }}>
+            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full" style={{ backgroundColor: T.errorBg, color: T.errorDark }}>
               {data.rejected_count || 0} từ chối · {data.followup_count || 0} hẹn gọi
             </span>
           }
@@ -502,7 +639,7 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
           className="lg:col-span-6"
           title="Xử lý Cảnh báo Real-time & Phản hồi RM gần đây"
           action={
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full" style={{ backgroundColor: T.successBg, color: T.successDark }}>
+            <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full" style={{ backgroundColor: T.successBg, color: T.successDark }}>
               <Bell className="w-3 h-3" />
               Đã xử lý {data.alert_stats?.handled ?? 0}/{data.alert_stats?.total ?? 0} ({data.alert_stats?.handling_rate ?? 100}%)
             </span>
@@ -528,7 +665,7 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
                         {fb.full_name}
                       </span>
                       <span
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold"
                         style={{
                           backgroundColor: isRej ? T.errorBg : T.blueBg,
                           color: isRej ? T.errorDark : T.blue,
@@ -538,12 +675,12 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
                         {isRej ? 'Từ chối' : `Hẹn ${fb.followup_date || 'follow-up'}`}
                       </span>
                     </div>
-                    <div className="text-[11px] truncate" style={{ color: T.textSecondary }}>
+                    <div className="text-xs truncate" style={{ color: T.textSecondary }}>
                       {isRej ? fb.reject_reason : fb.product_name}
                       {fb.note ? ` · ${fb.note}` : ''}
                     </div>
                   </div>
-                  <div className="text-[10.5px] font-mono shrink-0 text-right" style={{ color: T.textLight }}>
+                  <div className="text-xs font-mono shrink-0 text-right" style={{ color: T.textLight }}>
                     {fb.rm_name}
                   </div>
                 </div>
@@ -552,6 +689,189 @@ export default function AiPerformanceView({ username, canFilterBranch = true, sh
           )}
         </SectionCard>
       </div>
+
+      {/* Drill-down Drawer: exact list of proposals/leads behind any funnel stage, product, or RM */}
+      <Drawer
+        open={Boolean(drillCtx)}
+        onClose={() => setDrillCtx(null)}
+        ariaLabel={drillCtx?.title || 'Chi tiết đề xuất AI'}
+        widthClass="w-full sm:w-[680px] lg:w-[780px]"
+      >
+        {drillCtx && (
+          <>
+            <div
+              className="px-4 py-3 flex items-center justify-between gap-2 shrink-0"
+              style={{ backgroundColor: T.deepWarmBg, borderBottom: `1px solid ${T.cardBorder}` }}
+            >
+              <div className="min-w-0">
+                <div className="text-sm font-extrabold truncate" style={{ color: T.textHeading }}>
+                  {drillCtx.title}
+                </div>
+                <div className="text-xs tabular-nums" style={{ color: T.textMuted }}>
+                  {drillData?.period_label || data.period_label} · {drillData?.total ?? 0} bản ghi · Doanh thu{' '}
+                  <strong style={{ color: T.successDark }}>{fmtVnd(drillData?.total_revenue_vnd || 0)}</strong>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrillCtx(null)}
+                aria-label="Đóng"
+                className="w-8 h-8 rounded-lg border bg-white flex items-center justify-center cursor-pointer"
+                style={{ borderColor: T.cardBorder, color: T.textSecondary }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 py-3 border-b" style={{ borderColor: T.divider }}>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-2.5" style={{ color: T.textLight }} />
+                <input
+                  value={drillSearch}
+                  onChange={(e) => {
+                    setDrillSearch(e.target.value)
+                    setDrillPage(1)
+                  }}
+                  placeholder="Tìm khách hàng, RM hoặc mã Lead"
+                  className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg border bg-white focus:outline-none"
+                  style={{ borderColor: T.cardBorder }}
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4">
+              {drillLoading && !drillData ? (
+                <div className="py-10 text-center text-xs" style={{ color: T.textMuted }}>
+                  Đang tải danh sách chi tiết...
+                </div>
+              ) : (drillData?.items || []).length === 0 ? (
+                <div className="py-10 text-center text-xs" style={{ color: T.textMuted }}>
+                  Không có bản ghi phù hợp.
+                </div>
+              ) : (
+                <>
+                <div className="overflow-x-auto">
+                <table className="w-full text-[13px] text-left border-collapse">
+                  <thead>
+                    <tr style={{ borderBottom: `1px solid ${T.cardBorder}` }}>
+                      <th className="py-2 px-2 lbl">Mã / Ngày</th>
+                      <th className="py-2 px-2 lbl">Khách hàng</th>
+                      <th className="py-2 px-2 lbl">Sản phẩm</th>
+                      <th className="py-2 px-2 lbl">Bước</th>
+                      <th className="py-2 px-2 lbl text-right">Doanh thu</th>
+                      <th className="py-2 px-2 text-right" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {drillRows.map((it) => (
+                      <tr key={it.proposal_id} className="hover:bg-[#f5f8fd]" style={{ borderBottom: `1px solid ${T.divider}` }}>
+                        <td className="py-2 px-2 whitespace-nowrap">
+                          <div className="font-bold tabular-nums" style={{ color: T.primaryDark }}>{it.lead_id || it.proposal_id}</div>
+                          <div className="text-xs tabular-nums" style={{ color: T.textMuted }}>{fmtDate(it.date)}</div>
+                        </td>
+                        <td className="py-2 px-2 max-w-[190px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDrillCtx(null)
+                              onOpenCustomer?.(it.cif)
+                            }}
+                            title="Xem hồ sơ khách hàng"
+                            className="font-semibold hover:underline cursor-pointer text-left"
+                            style={{ color: T.textHeading }}
+                          >
+                            {it.full_name}
+                          </button>
+                          <div className="text-xs tabular-nums truncate" style={{ color: T.textMuted }}>
+                            CIF {it.cif} · {it.rm_name}
+                          </div>
+                        </td>
+                        <td className="py-2 px-2 min-w-[130px]" title={it.product_name} style={{ color: T.textBody }}>
+                          {it.product_name}
+                        </td>
+                        <td className="py-2 px-2 whitespace-nowrap">
+                          <span
+                            className="px-2 py-0.5 rounded-full text-xs font-bold"
+                            style={{
+                              backgroundColor: it.stage === 'CONVERTED' ? T.successBg : it.status === 'REVERSED' ? T.errorBg : T.grayBg,
+                              color: it.stage === 'CONVERTED' ? T.successDark : it.status === 'REVERSED' ? T.errorDark : T.grayText,
+                            }}
+                          >
+                            {LEAD_STATUS_LABELS[it.status === 'REVERSED' ? 'REVERSED' : it.stage] || it.stage}
+                          </span>
+                        </td>
+                        <td className="py-2 px-2 text-right font-bold tabular-nums whitespace-nowrap" style={{ color: it.revenue_vnd > 0 ? T.successDark : T.textMuted }}>
+                          {it.revenue_vnd > 0 ? fmtVnd(it.revenue_vnd) : '—'}
+                        </td>
+                        <td className="py-2 px-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            {it.lead_id && (
+                              <button
+                                type="button"
+                                onClick={() => setActiveLeadId(it.lead_id)}
+                                className="px-2 py-1 rounded border bg-white text-xs font-bold cursor-pointer"
+                                style={{ borderColor: T.cardBorder, color: T.primaryDark }}
+                              >
+                                Lead
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                </div>
+                {drillPages > 1 && (
+                  <div className="flex items-center justify-between gap-2 pt-3 text-xs tabular-nums" style={{ color: T.textMuted }}>
+                    <span>
+                      {(drillPageSafe - 1) * DRILL_PAGE_SIZE + 1}–{Math.min(drillPageSafe * DRILL_PAGE_SIZE, drillItems.length)} trên{' '}
+                      {drillItems.length}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={drillPageSafe === 1}
+                        onClick={() => setDrillPage(drillPageSafe - 1)}
+                        className="px-3 py-1.5 rounded-lg border bg-white font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        style={{ borderColor: T.cardBorder, color: T.primaryDark }}
+                      >
+                        Trước
+                      </button>
+                      <span>
+                        {drillPageSafe}/{drillPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={drillPageSafe === drillPages}
+                        onClick={() => setDrillPage(drillPageSafe + 1)}
+                        className="px-3 py-1.5 rounded-lg border bg-white font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        style={{ borderColor: T.cardBorder, color: T.primaryDark }}
+                      >
+                        Sau
+                      </button>
+                    </div>
+                  </div>
+                )}
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </Drawer>
+
+      <LeadDetailDrawer
+        leadId={activeLeadId}
+        username={username}
+        onClose={() => setActiveLeadId(null)}
+        onUpdated={() => {
+          load()
+          if (drillCtx) openDrilldown({ title: drillCtx.title, stage: drillCtx.stage, prod: drillCtx.productCode, rm: drillCtx.rmName })
+          onDataChanged?.()
+        }}
+        onOpenCustomer={onOpenCustomer}
+        showToast={showToast}
+      />
     </div>
   )
 }

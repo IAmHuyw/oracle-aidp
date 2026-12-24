@@ -158,6 +158,14 @@ class PrivacySession:
                     out = out.replace(tok, "*** (đã che PII)")
         return out
 
+    def detokenize_values(self, obj: Any, allow_restore: bool = True) -> Any:
+        """Detokenize every string inside nested tool-call arguments."""
+        if isinstance(obj, dict):
+            return {k: self.detokenize_values(v, allow_restore) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [self.detokenize_values(v, allow_restore) for v in obj]
+        return self.detokenize(obj, allow_restore) if isinstance(obj, str) else obj
+
 
 def scrub_for_llm(payload: Any) -> Tuple[Any, PrivacySession]:
     """Convenience helper returning (scrubbed_payload, session) for one LLM call."""

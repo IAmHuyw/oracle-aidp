@@ -7,13 +7,14 @@ def test_rag_search_returns_citations_and_trace(client, rm_headers):
     r = client.post(
         "/kb/v2/search",
         headers=rm_headers,
-        json={"query": "Điều 11 tạm dừng chào bán sự cố nuốt thẻ", "top_k": 4},
+        json={"query": "Quy chế tiền gửi có kỳ hạn và tiền gửi tiết kiệm NHBL-4012/2026", "top_k": 4},
     )
     assert r.status_code == 200
     body = r.json()
     assert body["matched_count"] >= 1
     assert len(body["rag_trace"]) >= 5
     assert all(c["security_code"] != "CONFIDENTIAL" for c in body["citations"])
+    assert all(c["knowledge_tier"] == "OFFICIAL" for c in body["citations"])
 
 
 def test_agent_scope_only_narrows_user_permissions(client, admin_headers):

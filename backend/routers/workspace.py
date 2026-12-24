@@ -7,13 +7,15 @@ and strict Pydantic Response DTOs (`schemas/responses.py`).
 from __future__ import annotations
 
 from typing import Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 
 from deps.auth_deps import get_current_user, require_capability
 from schemas.requests import (
     AlertStatusUpdateRequest,
     ChatRequest,
     CreateLeadRequest,
+    LeadCallbackRequest,
     LeadStatusUpdateRequest,
     RecommendationFeedbackRequest,
     SimulateAlertRequest,
@@ -36,13 +38,18 @@ def create_workspace_router(data_svc: Any, ai_svc: Any) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["RM Workspace & Analytics"])
 
     @router.post("/chat")
-    def chat_ai(req: ChatRequest, user: CurrentUserDTO = Depends(get_current_user)):
+    def chat_ai(req: ChatRequest, request: Request, user: CurrentUserDTO = Depends(get_current_user)):
         detail, err = data_svc.get_customer_detail(req.cif, user.username)
         if err == "NOT_FOUND":
             raise HTTPException(status_code=404, detail=f"Không tìm thấy khách hàng CIF {req.cif}")
         if err and err.startswith("FORBIDDEN"):
             raise HTTPException(status_code=403, detail=err)
-        resp = ai_svc.answer(req.question, detail)
+        resp = ai_svc.answer(
+            req.question,
+            detail,
+            user=user.model_dump(),
+            trace_id=getattr(request.state, "trace_id", ""),
+        )
         data_svc.log_ai_event(
             "COPILOT_CHAT",
             req.cif,
@@ -112,6 +119,27 @@ def create_workspace_router(data_svc: Any, ai_svc: Any) -> APIRouter:
             search=search,
         )
 
+    @router.get("/rm-portfolio/export")
+    def export_rm_portfolio(
+        product: str = Query("ALL"),
+        priority: str = Query("ALL"),
+        search: str = Query(""),
+        section: str = Query("portfolio"),
+        user: CurrentUserDTO = Depends(get_current_user),
+    ):
+        csv_bytes = data_svc.export_rm_portfolio_csv(
+            username=user.username,
+            product_filter=product,
+            priority_filter=priority,
+            search=search,
+            section=section,
+        )
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="vietabank_rm_{section}.csv"'},
+        )
+
     @router.patch("/rm-portfolio/work-queue")
     def update_work_queue(
         req: WorkQueueUpdateRequest,
@@ -123,14 +151,57 @@ def create_workspace_router(data_svc: Any, ai_svc: Any) -> APIRouter:
 
     @router.get("/ai-performance")
     def get_ai_performance(
-        date_range: str = Query("7d"),
+        date_range: str = Query("30d"),
         branch_id: str = Query("ALL"),
+        product_code: str = Query("ALL"),
+        segment: str = Query("ALL"),
         user: CurrentUserDTO = Depends(get_current_user),
     ):
         return data_svc.get_ai_performance(
             username=user.username,
             date_range=date_range,
             branch_filter=branch_id,
+            product_code=product_code,
+            segment=segment,
+        )
+
+    @router.get("/ai-performance/proposals")
+    def get_ai_performance_proposals(
+        date_range: str = Query("30d"),
+        branch_id: str = Query("ALL"),
+        product_code: str = Query("ALL"),
+        segment: str = Query("ALL"),
+        stage: str = Query("ALL"),
+        rm_name: str = Query("ALL"),
+        search: str = Query(""),
+        user: CurrentUserDTO = Depends(get_current_user),
+    ):
+        return data_svc.get_ai_performance_proposals(
+            username=user.username,
+            date_range=date_range,
+            branch_filter=branch_id,
+            product_code=product_code,
+            segment=segment,
+            stage=stage,
+            rm_name=rm_name,
+            search=search,
+        )
+
+    @router.get("/ai-performance/export")
+    def export_ai_performance(
+        date_range: str = Query("7d"),
+        branch_id: str = Query("ALL"),
+        user: CurrentUserDTO = Depends(get_current_user),
+    ):
+        csv_bytes = data_svc.export_ai_performance_csv(
+            username=user.username,
+            date_range=date_range,
+            branch_id=branch_id,
+        )
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="vietabank_ai_performance_{branch_id}_{date_range}.csv"'},
         )
 
     @router.post("/recommendations/feedback", response_model=RecommendationFeedbackResponseDTO)
@@ -183,6 +254,27 @@ def create_workspace_router(data_svc: Any, ai_svc: Any) -> APIRouter:
     def list_leads(user: CurrentUserDTO = Depends(get_current_user)):
         return {"leads": data_svc.list_leads(user.username)}
 
+    @router.get("/leads/export")
+    def export_leads(
+        status: str = Query("ALL"),
+        branch_id: str = Query("ALL"),
+        rm_name: str = Query("ALL"),
+        search: str = Query(""),
+        user: CurrentUserDTO = Depends(get_current_user),
+    ):
+        csv_bytes = data_svc.export_leads_csv(
+            username=user.username,
+            status_filter=status,
+            branch_id=branch_id,
+            rm_name=rm_name,
+            search=search,
+        )
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="vietabank_leads.csv"'},
+        )
+
     @router.post("/leads", response_model=LeadSingleResponseDTO)
     def create_lead(
         req: CreateLeadRequest,
@@ -193,6 +285,7 @@ def create_workspace_router(data_svc: Any, ai_svc: Any) -> APIRouter:
         lead, err = data_svc.create_lead(
             cif=req.cif,
             username=user.username,
+            request_id=req.request_id,
             product_code=req.product_code,
             product_name=req.product_name,
             notes=req.notes,
@@ -210,30 +303,68 @@ def create_workspace_router(data_svc: Any, ai_svc: Any) -> APIRouter:
             raise HTTPException(status_code=code, detail=detail)
         return {"lead": lead, "warning": lead.get("contact_warning")}
 
+    @router.get("/leads/{lead_id}/events")
+    def get_lead_events(
+        lead_id: str,
+        user: CurrentUserDTO = Depends(get_current_user),
+    ):
+        res, err = data_svc.get_lead_events(lead_id, user.username)
+        if err:
+            code = 403 if err.startswith("FORBIDDEN") else 404 if err.startswith("NOT_FOUND") else 400
+            raise HTTPException(status_code=code, detail=err)
+        return res
+
+    @router.put("/leads/{lead_id}/callback")
+    def set_lead_callback(
+        lead_id: str,
+        req: LeadCallbackRequest,
+        user: CurrentUserDTO = Depends(
+            require_capability("create_lead", "Vai trò của bạn không có quyền đặt lịch gọi lại cho Lead.")
+        ),
+    ):
+        lead, err = data_svc.set_lead_callback(lead_id, req.callback_at, req.note, username=user.username)
+        if err:
+            code = (
+                403 if err.startswith("FORBIDDEN")
+                else 404 if err.startswith("NOT_FOUND")
+                else 409 if err.startswith("CONFLICT:")
+                else 400
+            )
+            raise HTTPException(status_code=code, detail=err.replace("CONFLICT:", "", 1).strip())
+        return {"lead": lead}
+
     @router.patch("/leads/{lead_id}/status", response_model=LeadSingleResponseDTO)
     def update_lead_status(
         lead_id: str,
         req: LeadStatusUpdateRequest,
-        user: CurrentUserDTO = Depends(
-            require_capability("create_lead", "Vai trò của bạn không có quyền cập nhật trạng thái Lead.")
-        ),
+        user: CurrentUserDTO = Depends(get_current_user),
     ):
-        lead, err = data_svc.update_lead_status(lead_id, req.status, username=user.username)
+        lead, err = data_svc.update_lead_status(
+            lead_id,
+            req.status,
+            username=user.username,
+            reason=req.reason,
+            transaction_ref=req.transaction_ref,
+            expected_version=req.expected_version,
+        )
         if err:
-            code = 403 if err.startswith("FORBIDDEN") else 404 if err.startswith("NOT_FOUND") else 400
-            raise HTTPException(status_code=code, detail=err)
+            code = (
+                403 if err.startswith("FORBIDDEN")
+                else 404 if err.startswith("NOT_FOUND")
+                else 409 if err.startswith("CONFLICT:")
+                else 400
+            )
+            raise HTTPException(status_code=code, detail=err.replace("CONFLICT:", "", 1).strip())
         return {"lead": lead}
 
     @router.delete("/leads/{lead_id}")
     def delete_lead(
         lead_id: str,
-        user: CurrentUserDTO = Depends(
-            require_capability("delete_lead", "Chỉ Quản trị Hội sở hoặc Quản lý Chi nhánh mới có quyền xóa Lead.")
-        ),
+        user: CurrentUserDTO = Depends(get_current_user),
     ):
-        ok = data_svc.delete_lead(lead_id, username=user.username)
-        if not ok:
-            raise HTTPException(status_code=404, detail="Không tìm thấy Lead")
-        return {"deleted": True}
+        raise HTTPException(
+            status_code=409,
+            detail="Không được xóa Lead nghiệp vụ để đảm bảo kiểm toán KPI. Vui lòng dùng Đóng Lead (CLOSED) hoặc Đảo kết quả (REVERSED).",
+        )
 
     return router

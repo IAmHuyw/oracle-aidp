@@ -1,3 +1,6 @@
+import { PanelLeft, SquarePen, ArrowUp, Pin, Copy, Check } from 'lucide-react'
+import { Modal } from '../components/OverlayPrimitives'
+import '../components/assistant.css'
 import React, { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -14,6 +17,7 @@ import {
   Search,
   Send,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Table2,
   ThumbsDown,
@@ -21,7 +25,9 @@ import {
   UserCheck,
   X,
 } from 'lucide-react'
+import { SourceList, answerWithSources, renderCited } from '../components/Citations'
 import { api } from '../lib/api'
+import { plainAgentText } from '../lib/format'
 import VabSelect from '../components/VabSelect'
 import CustomerQuickDrawer from '../components/CustomerQuickDrawer'
 import { ROLE_LABELS, T } from '../lib/theme'
@@ -61,44 +67,15 @@ function sanitizeBusinessText(raw) {
 }
 
 function InlineFormatted({ text, citations = [], onOpenCitation, onSelectCustomer }) {
-  const cleanedText = sanitizeBusinessText(text)
-  const regex = /(\[Điều\s+\d+\s*·\s*Tr\.\d+\]|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|\bCIF\s+2\d{5}\b|\b2\d{5}\b)/g
-  const parts = cleanedText.split(regex)
+  const renderText = (part) => <InlineText text={part} onSelectCustomer={onSelectCustomer} />
+  return renderCited(sanitizeBusinessText(text), citations, onOpenCitation, renderText)
+}
+
+function InlineText({ text, onSelectCustomer }) {
+  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|\bCIF\s+2\d{5}\b|\b2\d{5}\b)/g
+  const parts = text.split(regex)
 
   return parts.map((part, i) => {
-    const citeMatch = part.match(/^\[(Điều\s+\d+)\s*·\s*Tr\.(\d+)\]$/)
-    if (citeMatch) {
-      const code = citeMatch[1]
-      const page = Number(citeMatch[2])
-      const foundIdx = citations.findIndex((c) => c.code === code || Number(c.page) === page)
-      const found = foundIdx >= 0 ? citations[foundIdx] : null
-      const numLabel = foundIdx >= 0 ? foundIdx + 1 : code.replace(/\D+/g, '') || '1'
-      return (
-        <button
-          key={i}
-          type="button"
-          title={`${found?.title || code} · Tr.${page} (Bấm xem PDF)`}
-          onClick={(e) => {
-            e.stopPropagation()
-            onOpenCitation?.(
-              found || {
-                code,
-                page,
-                title: `${code} — Quy định VietABank`,
-              }
-            )
-          }}
-          className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 mx-0.5 rounded-full text-[9.5px] font-bold align-super border transition hover:scale-110 cursor-pointer"
-          style={{
-            backgroundColor: '#eef4fc',
-            borderColor: '#b8cce8',
-            color: T.primary,
-          }}
-        >
-          {numLabel}
-        </button>
-      )
-    }
     if (part.startsWith('**') && part.endsWith('**')) {
       return (
         <strong key={i} className="font-bold" style={{ color: T.textHeading }}>
@@ -119,7 +96,7 @@ function InlineFormatted({ text, citations = [], onOpenCitation, onSelectCustome
               onSelectCustomer(cifInCode[1])
             }}
             title={`Bấm xem nhanh hồ sơ khách hàng CIF ${cifInCode[1]}`}
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-mono font-bold border transition hover:shadow-xs cursor-pointer"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-xs font-mono font-bold border transition hover:shadow-xs cursor-pointer"
             style={{
               backgroundColor: T.primaryLight,
               borderColor: '#b8cce8',
@@ -140,7 +117,7 @@ function InlineFormatted({ text, citations = [], onOpenCitation, onSelectCustome
       return (
         <span
           key={i}
-          className="px-1.5 py-0.5 rounded text-[11.5px] font-semibold"
+          className="px-1.5 py-0.5 rounded text-xs font-semibold"
           style={{ backgroundColor: T.deepWarmBg, color: T.textHeading }}
         >
           {inner}
@@ -165,7 +142,7 @@ function InlineFormatted({ text, citations = [], onOpenCitation, onSelectCustome
             onSelectCustomer(bareCif[1])
           }}
           title={`Bấm xem nhanh hồ sơ khách hàng CIF ${bareCif[1]}`}
-          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-mono font-bold border transition hover:shadow-xs cursor-pointer"
+          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-xs font-mono font-bold border transition hover:shadow-xs cursor-pointer"
           style={{
             backgroundColor: T.primaryLight,
             borderColor: '#b8cce8',
@@ -209,6 +186,7 @@ function RichUiCards({ cards = [], onSelectCustomer }) {
                   type="button"
                   onClick={() => onSelectCustomer?.(card.cif)}
                   title="Bấm xem hồ sơ 360"
+                  aria-label="Bấm xem hồ sơ 360"
                   className="text-[13px] font-extrabold hover:underline cursor-pointer"
                   style={{ color: T.textHeading }}
                 >
@@ -217,12 +195,12 @@ function RichUiCards({ cards = [], onSelectCustomer }) {
                 <button
                   type="button"
                   onClick={() => onSelectCustomer?.(card.cif)}
-                  className="px-1.5 py-0.5 rounded-md text-[10.5px] font-mono font-bold border cursor-pointer hover:opacity-85"
+                  className="px-1.5 py-0.5 rounded-md text-xs font-mono font-bold border cursor-pointer hover:opacity-85"
                   style={{ backgroundColor: T.primaryLight, borderColor: '#b8cce8', color: T.primaryDark }}
                 >
                   {card.cif}
                 </button>
-                <span className="text-[11px]" style={{ color: T.textMuted }}>
+                <span className="text-xs" style={{ color: T.textMuted }}>
                   {[
                     card.segment,
                     card.branch_id,
@@ -240,7 +218,7 @@ function RichUiCards({ cards = [], onSelectCustomer }) {
               <div className="flex items-center gap-2 flex-wrap">
                 {assetsStr && (
                   <span
-                    className="text-[11px] font-bold px-2 py-0.5 rounded-md"
+                    className="text-xs font-bold px-2 py-0.5 rounded-md"
                     style={{ backgroundColor: T.warmBg, color: T.textHeading }}
                   >
                     {assetsStr}
@@ -248,14 +226,14 @@ function RichUiCards({ cards = [], onSelectCustomer }) {
                 )}
                 {card.sales_suppressed ? (
                   <span
-                    className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-full"
+                    className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded-full"
                     style={{ backgroundColor: T.errorBg, color: T.errorDark }}
                   >
                     <AlertTriangle className="w-3 h-3" /> Đang chặn bán
                   </span>
                 ) : (
                   <span
-                    className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-full"
+                    className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded-full"
                     style={{ backgroundColor: T.successBg, color: T.successDark }}
                   >
                     <CheckCircle2 className="w-3 h-3" /> Sẵn sàng tư vấn
@@ -263,7 +241,7 @@ function RichUiCards({ cards = [], onSelectCustomer }) {
                 )}
                 {!card.sales_suppressed && card.next_best_offer && (
                   <span
-                    className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md border"
+                    className="text-xs font-semibold px-2 py-0.5 rounded-md border"
                     style={{ backgroundColor: T.primaryLight, borderColor: '#c7daf7', color: T.primaryDark }}
                   >
                     Gợi ý: {card.next_best_offer}
@@ -289,7 +267,7 @@ function RichUiCards({ cards = [], onSelectCustomer }) {
                   </span>
                 </div>
                 <span
-                  className="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-md bg-white border shrink-0"
+                  className="text-xs font-mono font-bold px-2 py-0.5 rounded-md bg-white border shrink-0"
                   style={{ borderColor: '#f5cfa8', color: T.errorDark }}
                 >
                   {card.incident_id}
@@ -302,7 +280,7 @@ function RichUiCards({ cards = [], onSelectCustomer }) {
                   return (
                     <div
                       key={si}
-                      className="rounded-lg px-2.5 py-1.5 border flex items-center gap-1.5 text-[11px] font-semibold"
+                      className="rounded-lg px-2.5 py-1.5 border flex items-center gap-1.5 text-xs font-semibold"
                       style={{
                         backgroundColor: isActive ? '#ffffff' : 'rgba(255,255,255,0.55)',
                         borderColor: isActive ? T.warning : '#ecd8c4',
@@ -310,7 +288,7 @@ function RichUiCards({ cards = [], onSelectCustomer }) {
                       }}
                     >
                       <span
-                        className="w-4 h-4 rounded-full text-[10px] font-extrabold flex items-center justify-center shrink-0"
+                        className="w-4 h-4 rounded-full text-xs font-extrabold flex items-center justify-center shrink-0"
                         style={{
                           backgroundColor: isActive ? T.warning : '#e7e0d8',
                           color: isActive ? '#ffffff' : T.textSecondary,
@@ -382,7 +360,7 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
         <div key={`tbl-${idx}`} className="my-2 rounded-xl border overflow-hidden" style={{ borderColor: T.cardBorder }}>
           {hasCustomerRows && onSelectCustomer && (
             <div
-              className="px-3 py-1.5 text-[10.5px] font-semibold flex items-center justify-between gap-2 flex-wrap"
+              className="px-3 py-1.5 text-xs font-semibold flex items-center justify-between gap-2 flex-wrap"
               style={{ backgroundColor: T.primaryLight, color: T.primaryDark, borderBottom: `1px solid ${T.divider}` }}
             >
               <span>Bấm vào dòng khách hàng để mở nhanh hồ sơ bên phải</span>
@@ -394,7 +372,7 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
             </div>
           )}
           <div className="overflow-x-auto">
-            <table className="w-full text-[11.5px] border-collapse">
+            <table className="w-full text-xs border-collapse">
               <thead>
                 <tr style={{ backgroundColor: T.deepWarmBg, borderBottom: `1px solid ${T.cardBorder}` }}>
                   {header.map((h, hi) => (
@@ -632,7 +610,7 @@ function InlineLeadActionCard({ card, username, onLeadCreated, onGoToLeads, show
           <AlertTriangle className="w-4 h-4 shrink-0" />
           Chặn tạo Lead — {card.rule}
         </div>
-        <div className="text-[11.5px] leading-relaxed" style={{ color: T.errorDark }}>
+        <div className="text-xs leading-relaxed" style={{ color: T.errorDark }}>
           {card.custom_message ? (
             card.custom_message
           ) : (
@@ -657,6 +635,7 @@ function InlineLeadActionCard({ card, username, onLeadCreated, onGoToLeads, show
     setStatus('SAVING')
     try {
       const res = await api.createLead({
+        request_id: card.request_id,
         cif: String(card.cif),
         username,
         product_code: selectedProd.code,
@@ -689,7 +668,7 @@ function InlineLeadActionCard({ card, username, onLeadCreated, onGoToLeads, show
         <button
           type="button"
           onClick={onGoToLeads}
-          className="inline-flex items-center gap-1 text-[11.5px] font-extrabold underline cursor-pointer"
+          className="inline-flex items-center gap-1 text-xs font-extrabold underline cursor-pointer"
           style={{ color: T.successDark }}
         >
           Xem Lead <ArrowRight className="w-3.5 h-3.5" />
@@ -720,7 +699,7 @@ function InlineLeadActionCard({ card, username, onLeadCreated, onGoToLeads, show
           Xác nhận tạo Lead
         </div>
         <span
-          className="text-[10px] font-bold px-2 py-0.5 rounded-full"
+          className="text-xs font-bold px-2 py-0.5 rounded-full"
           style={{ backgroundColor: T.primaryLight, color: T.primary }}
         >
           Chờ RM duyệt
@@ -730,17 +709,17 @@ function InlineLeadActionCard({ card, username, onLeadCreated, onGoToLeads, show
       <div className="text-xs flex items-center gap-2 flex-wrap" style={{ color: T.textBody }}>
         <span>Khách hàng:</span>
         <strong style={{ color: T.textHeading }}>{card.full_name}</strong>
-        <span className="font-mono text-[11px] px-1.5 py-0.5 rounded" style={{ backgroundColor: T.warmBg }}>
+        <span className="font-mono text-xs px-1.5 py-0.5 rounded" style={{ backgroundColor: T.warmBg }}>
           CIF {card.cif}
         </span>
-        <span className="text-[11px]" style={{ color: T.textMuted }}>
+        <span className="text-xs" style={{ color: T.textMuted }}>
           · {card.segment} · {card.branch_id}
         </span>
       </div>
 
       {card.contact_warning && (
         <div
-          className="rounded-lg px-2.5 py-2 border text-[11px] leading-snug flex items-start gap-2"
+          className="rounded-lg px-2.5 py-2 border text-xs leading-snug flex items-start gap-2"
           style={{ backgroundColor: T.warningBg, borderColor: '#f5d08a', color: T.textHeading }}
         >
           <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: T.warning }} />
@@ -750,7 +729,7 @@ function InlineLeadActionCard({ card, username, onLeadCreated, onGoToLeads, show
 
       <div className="space-y-2">
         <div>
-          <label className="block text-[11px] font-bold mb-1" style={{ color: T.textSecondary }}>
+          <label className="block text-xs font-bold mb-1" style={{ color: T.textSecondary }}>
             * Sản phẩm quan tâm
           </label>
           <VabSelect
@@ -760,13 +739,13 @@ function InlineLeadActionCard({ card, username, onLeadCreated, onGoToLeads, show
             menuMinWidth={260}
             options={products.map((p) => ({ value: p.code, label: p.name }))}
           />
-          <div className="text-[10.5px] mt-1" style={{ color: T.textMuted }}>
+          <div className="text-xs mt-1" style={{ color: T.textMuted }}>
             AI gợi ý từ ngữ cảnh: <strong>{card.suggested_product_name}</strong>
           </div>
         </div>
 
         <div>
-          <label className="block text-[11px] font-bold mb-1" style={{ color: T.textSecondary }}>
+          <label className="block text-xs font-bold mb-1" style={{ color: T.textSecondary }}>
             Ghi chú tư vấn
           </label>
           <textarea
@@ -814,10 +793,12 @@ export default function AiAgentWorkspace({
   onGoToLeads,
   showToast,
 }) {
+  const [topic,chooseTopic]=useState(null)
   const [catalog, setCatalog] = useState(null)
   const [selectedAgentId, setSelectedAgentId] = useState('general_rm')
   const [enabledTools, setEnabledTools] = useState(null) // null = use persona defaults
   const [showTools, setShowTools] = useState(false)
+  const [showAdvanced, setShowAdvanced] = useState(false)
   const [messages, setMessages] = useState([])
   const [activeCif, setActiveCif] = useState(null)
   const [drawerCif, setDrawerCif] = useState(null)
@@ -906,6 +887,7 @@ export default function AiAgentWorkspace({
       const assistantMsg = {
         id: `a-${Date.now()}`,
         role: 'assistant',
+        answeredAt: Date.now(),
         ...res,
       }
       setMessages((prev) => {
@@ -997,609 +979,904 @@ export default function AiAgentWorkspace({
   const groupIcon = (iconName) => {
     if (iconName === 'table') return <Table2 className="w-3.5 h-3.5" style={{ color: T.primaryDark }} />
     if (iconName === 'user') return <UserCheck className="w-3.5 h-3.5" style={{ color: T.blue }} />
-    if (iconName === 'book') return <BookOpen className="w-3.5 h-3.5" style={{ color: T.purple }} />
+    if (iconName === 'book') return <BookOpen className="w-3.5 h-3.5" style={{ color: T.textSecondary }} />
     return <Shield className="w-3.5 h-3.5" style={{ color: T.error }} />
   }
 
-  return (
-    <div className="h-[calc(100vh-76px)] lg:h-[calc(100vh-92px)] flex flex-col gap-2.5 sm:gap-3 fade-up">
-      {/* ================= TOP AGENT PERSONA & GOVERNANCE STRIP ================= */}
-      <div
-        className="bg-white rounded-2xl border px-3 sm:px-4 py-2.5 sm:py-3 shrink-0 space-y-2"
-        style={{ borderColor: T.cardBorder }}
-      >
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          {/* 3 Agent Personas (horizontally scrollable on mobile) */}
-          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto max-w-full pb-0.5">
-            {agents.map((ag) => {
-              const active = ag.id === selectedAgentId
-              return (
-                <button
-                  key={ag.id}
-                  type="button"
-                  onClick={() => setSelectedAgentId(ag.id)}
-                  className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11.5px] sm:text-xs font-bold border transition cursor-pointer shrink-0"
-                  style={{
-                    backgroundColor: active ? T.sidebarBg : T.warmBg,
-                    color: active ? '#ffffff' : T.textSecondary,
-                    borderColor: active ? T.sidebarBg : T.cardBorder,
-                  }}
-                >
-                  <Bot className="w-3.5 h-3.5" style={{ color: active ? '#ffffff' : T.primary }} />
-                  <span>{ag.short_name}</span>
-                  <span
-                    className="text-[10px] px-1.5 py-0.5 rounded-md font-bold"
-                    style={{
-                      backgroundColor: active ? T.accent : T.cardBg,
-                      color: active ? '#ffffff' : T.textMuted,
-                    }}
-                  >
-                    {ag.badge}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
+  const [rail, setRail] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true))
+  const [picker, pick] = useState(false)
+  const [library, browse] = useState(false)
+  const [toolsModal, setToolsModal] = useState(false)
+  const [toolSearch, setToolSearch] = useState('')
+  const [toolOnlyActive, setToolOnlyActive] = useState(false)
+  const [search, query] = useState('')
+  const [copiedId, setCopiedId] = useState(null)
 
-          {/* Right Controls: Active CIF + Tool Toggle + New Chat */}
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+  const storageKey = `vab-ai-threads-${username || 'anon'}`
+  const [threads, setThreads] = useState(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(storageKey) : null
+      const parsed = raw ? JSON.parse(raw) : []
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    }
+  })
+
+  useEffect(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(storageKey) : null
+      const parsed = raw ? JSON.parse(raw) : []
+      setThreads(Array.isArray(parsed) ? parsed : [])
+    } catch {
+      setThreads([])
+    }
+  }, [storageKey])
+
+  const persistThreads = (next) => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(storageKey, JSON.stringify(next.slice(0, 30)))
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  const prompts = promptGroups.flatMap((g) =>
+    (g.prompts || []).map((p, i) => ({
+      ...p,
+      key: `${g.id}-${i}`,
+      category: g.id,
+      group: g.title,
+      icon: g.icon,
+    }))
+  )
+  const fallbackQuick = [
+    { key: 'q-1', text: 'Tóm tắt hồ sơ CIF 200001', icon: 'user' },
+    { key: 'q-2', text: 'Đăng ký Smart OTP thế nào?', icon: 'book' },
+    { key: 'q-3', text: 'Top 5 khách hàng theo tài sản', icon: 'table' },
+  ]
+  const groupPicks = promptGroups
+    .filter((g) => g.prompts?.length)
+    .slice(0, 3)
+    .map((g) => prompts.find((p) => p.category === g.id))
+    .filter(Boolean)
+  const quick = groupPicks.length
+    ? groupPicks.concat(prompts.filter((p) => !groupPicks.includes(p))).slice(0, 3)
+    : fallbackQuick
+
+  useEffect(() => {
+    if (!messages.length || loading) return
+    setThreads((old) => {
+      const existing = old.find((x) => x.sessionId === sessionId)
+      const thread = {
+        sessionId,
+        messages,
+        activeCif,
+        selectedAgentId,
+        pin: Boolean(existing?.pin),
+        title: messages.find((m) => m.role === 'user')?.content || 'Hội thoại mới',
+      }
+      const next = [thread, ...old.filter((x) => x.sessionId !== sessionId)].slice(0, 30)
+      next.sort((a, b) => Number(Boolean(b.pin)) - Number(Boolean(a.pin)))
+      persistThreads(next)
+      return next
+    })
+  }, [messages, loading, sessionId, activeCif, selectedAgentId])
+
+  function togglePin(sid, ev) {
+    ev.stopPropagation()
+    setThreads((old) => {
+      const next = old.map((t) => (t.sessionId === sid ? { ...t, pin: !t.pin } : t))
+      next.sort((a, b) => Number(Boolean(b.pin)) - Number(Boolean(a.pin)))
+      persistThreads(next)
+      return next
+    })
+  }
+
+  function handleCopy(msgId, text) {
+    const clean = sanitizeBusinessText(text)
+    if (navigator?.clipboard?.writeText) {
+      navigator.clipboard.writeText(clean).catch(() => {})
+    }
+    setCopiedId(msgId)
+    showToast?.('Đã sao chép câu trả lời')
+    setTimeout(() => setCopiedId((cur) => (cur === msgId ? null : cur)), 1800)
+  }
+
+  function switchChat(thread) {
+    if (loading) return
+    setInput('')
+    setSelectedTraceIdx(null)
+    setExpandedSteps({})
+    setMobilePane('chat')
+    setShowAdvanced(false)
+    pick(false)
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) setRail(false)
+    if (!thread) {
+      handleNewChat()
+      return
+    }
+    setMessages(thread.messages || [])
+    setActiveCif(thread.activeCif || null)
+    setSessionId(thread.sessionId)
+    if (thread.selectedAgentId) setSelectedAgentId(thread.selectedAgentId)
+  }
+
+  const missingTools = currentAgent?.paused_tools || []
+  const agentPaused = missingTools.length > 0 && missingTools.length >= currentAgent.tools.length
+  const disabled = loading || agentPaused
+  const toolsTotal = currentAgent?.tools?.length || 0
+  const toolsOn = enabledTools ? enabledTools.length : toolsTotal
+  const toolsReduced = Boolean(enabledTools && currentAgent && enabledTools.length < currentAgent.tools.length)
+  const today=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Ho_Chi_Minh'})
+  const usage=threads.flatMap(t=>t.messages).reduce((sum,m)=>{
+    if(!m.answeredAt)return sum
+    const day=new Date(m.answeredAt).toLocaleDateString('sv-SE',{timeZone:'Asia/Ho_Chi_Minh'})
+    const count=Number(m.trace?.stats?.tokens_in||0)+Number(m.trace?.stats?.tokens_out||0)
+    if(day===today)sum.today+=count
+    if(day.slice(0,7)===today.slice(0,7))sum.month+=count
+    return sum
+  },{today:0,month:0})
+  const tokenFooter=<span title="Tổng từ các hội thoại còn lưu trên trình duyệt này">Hôm nay · {usage.today.toLocaleString('vi-VN')} token　Tháng này · {usage.month.toLocaleString('vi-VN')} token</span>
+
+  const pinnedThreads = threads.filter((t) => t.pin)
+  const recentThreads = threads.filter((t) => !t.pin)
+
+  const renderHistRow = (t) => {
+    const isAct = t.sessionId === sessionId && messages.length > 0
+    const agName = agents.find((a) => a.id === t.selectedAgentId)?.short_name || ''
+    return (
+      <div className={`vab-gpt-hist-item ${isAct ? 'is-active' : ''}`} key={t.sessionId}>
+        <button type="button" disabled={loading} onClick={() => switchChat(t)} className="vab-gpt-hist-main">
+          <div className="vab-gpt-hist-title">{t.title || 'Hội thoại mới'}</div>
+          <div className="vab-gpt-hist-meta">
+            {agName}
+            {t.activeCif ? ` · CIF ${t.activeCif}` : ` · ${(t.messages || []).length} tin`}
+          </div>
+        </button>
+        <button
+          type="button"
+          className={`vab-gpt-pin-btn ${t.pin ? 'is-pinned' : ''}`}
+          title={t.pin ? 'Bỏ ghim hội thoại' : 'Ghim hội thoại'}
+          aria-label={t.pin ? 'Bỏ ghim hội thoại' : 'Ghim hội thoại'}
+          onClick={(ev) => togglePin(t.sessionId, ev)}
+        >
+          <Pin size={13} />
+        </button>
+      </div>
+    )
+  }
+
+  const renderComposer = (isEmpty) => (
+    <form
+      className="vab-gpt-composer-shell"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!disabled) sendMessage()
+      }}
+    >
+      <div className="vab-gpt-composer">
+        <textarea
+          rows={isEmpty ? 2 : 1}
+          aria-label="Tin nhắn"
+          className="vab-gpt-textarea"
+          value={input}
+          disabled={disabled}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              e.currentTarget.form.requestSubmit()
+            }
+          }}
+          placeholder={
+            activeCif
+              ? `Hỏi tiếp về CIF ${activeCif}, tra tài liệu hoặc yêu cầu tạo Lead…`
+              : 'Hỏi bất kỳ điều gì về khách hàng (CIF / tên), danh mục, quy định hoặc tạo Lead…'
+          }
+        />
+        <div className="vab-gpt-composer-bar">
+          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+            <button
+              className={`vab-gpt-composer-pill ${toolsReduced || toolsModal ? 'is-active' : ''}`}
+              type="button"
+              onClick={() => {
+                setToolSearch('')
+                setToolOnlyActive(false)
+                setToolsModal(true)
+              }}
+              title="Bật / tắt công cụ của trợ lý"
+            >
+              <SlidersHorizontal size={14} />
+              <span>
+                Công cụ {toolsOn}/{toolsTotal}
+              </span>
+            </button>
             {activeCif && (
               <span
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border whitespace-nowrap"
-                style={{ backgroundColor: T.primaryLight, borderColor: '#b8cce8', color: T.primary }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border"
+                style={{
+                  backgroundColor: T.primaryLight,
+                  borderColor: 'rgba(30,68,133,0.25)',
+                  color: T.primaryDark,
+                }}
               >
-                CIF {activeCif}
                 <button
                   type="button"
+                  onClick={() => setDrawerCif(String(activeCif))}
+                  className="hover:underline cursor-pointer"
+                  title="Mở nhanh hồ sơ 360"
+                >
+                  CIF {activeCif}
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
                   onClick={() => setActiveCif(null)}
-                  className="hover:opacity-70 cursor-pointer"
+                  className="hover:opacity-70 cursor-pointer ml-0.5"
                   title="Bỏ gắn ngữ cảnh CIF"
+                  aria-label="Bỏ gắn ngữ cảnh CIF"
                 >
                   <X className="w-3 h-3" />
                 </button>
               </span>
             )}
-            <button
-              type="button"
-              onClick={() => setShowTools((s) => !s)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border hover:bg-[#f5f8fd] cursor-pointer whitespace-nowrap transition"
-              style={{
-                borderColor:
-                  enabledTools && currentAgent && enabledTools.length < currentAgent.tools.length
-                    ? T.accent
-                    : T.cardBorder,
-                backgroundColor:
-                  enabledTools && currentAgent && enabledTools.length < currentAgent.tools.length
-                    ? T.errorBg
-                    : '#ffffff',
-                color:
-                  enabledTools && currentAgent && enabledTools.length < currentAgent.tools.length
-                    ? T.errorDark
-                    : T.textSecondary,
-              }}
-            >
-              Công cụ ({enabledTools ? enabledTools.length : currentAgent?.tools?.length || 0}/
-              {currentAgent?.tools?.length || 0})
-              {showTools ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowTrace((v) => !v)}
-              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-bold border transition cursor-pointer whitespace-nowrap"
-              style={{
-                borderColor: showTrace ? T.primary : T.cardBorder,
-                backgroundColor: showTrace ? T.primaryLight : '#ffffff',
-                color: showTrace ? T.primaryDark : T.textSecondary,
-              }}
-              title="Bật / tắt ngăn Vết truy xuất SQL & Công cụ"
-            >
-              <Database className="w-3.5 h-3.5" />
-              {showTrace ? 'Ẩn Trace' : 'Xem Trace'}
-            </button>
-            <button
-              type="button"
-              onClick={handleNewChat}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
-              style={{ backgroundColor: T.primary }}
-            >
-              <Plus className="w-3.5 h-3.5" /> Hội thoại mới
-            </button>
           </div>
+          <button
+            type="submit"
+            disabled={disabled || !input.trim()}
+            className="vab-gpt-send-btn"
+            title="Gửi tin nhắn (Enter)"
+            aria-label="Gửi tin nhắn"
+          >
+            <ArrowUp size={18} />
+          </button>
         </div>
+      </div>
+    </form>
+  )
 
-        {/* Security Scope Banner */}
-        <div
-          className="flex items-center justify-between gap-2 flex-wrap px-3 py-1.5 rounded-xl text-[11px]"
-          style={{ backgroundColor: T.warmBg, color: T.textSecondary }}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: T.primaryDark }} />
-            <span className="truncate">
-              <strong>Phạm vi quyền:</strong>{' '}
-              <span className="font-mono font-bold" style={{ color: T.textHeading }}>
-                {catalog?.scope_summary || `${currentUser?.branch_id || 'Toàn hàng'}`}
-              </span>
-            </span>
-          </div>
-          <span className="text-[10.5px] font-semibold shrink-0" style={{ color: T.textMuted }}>
-            {catalog?.ai_status?.ai_mode === 'GEMINI_LIVE'
-              ? `Gemini Live · ${catalog.ai_status.ai_model}`
-              : catalog?.ai_status?.ai_mode === 'OCI_GENAI_LIVE'
-                ? `OCI GenAI Live · ${catalog.ai_status.ai_model}`
-                : 'Oracle AIDP Grounded RAG'}
+  const normStr = (v) =>
+    String(v || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replaceAll('đ', 'd')
+
+  const filteredToolsForModal = (currentAgent?.tools || []).filter((tid) => {
+    const isOn = (enabledTools ?? currentAgent?.tools ?? []).includes(tid)
+    if (toolOnlyActive && !isOn) return false
+    const badge = currentAgent?.tool_badges?.find((tb) => tb.id === tid)?.label || tid
+    return normStr(`${tid} ${badge}`).includes(normStr(toolSearch.trim()))
+  })
+
+  return (
+    <div className="vab-gpt-shell fade-up">
+      {rail && (
+        <button
+          type="button"
+          className="vab-gpt-sidebar-backdrop"
+          onClick={() => setRail(false)}
+          aria-label="Đóng danh sách"
+        />
+      )}
+      <aside className={'vab-gpt-sidebar ' + (rail ? '' : 'is-closed')} inert={!rail ? true : undefined} aria-label="Lịch sử hội thoại">
+        <div className="vab-gpt-side-top">
+          <span className="text-xs font-bold pl-2" style={{ color: T.textMuted }}>
+            Hội thoại
           </span>
+          <button
+            type="button"
+            className="vab-gpt-icon-btn"
+            aria-label="Thu gọn hội thoại"
+            title="Thu gọn thanh hội thoại"
+            onClick={() => setRail(false)}
+          >
+            <PanelLeft size={17} />
+          </button>
         </div>
+        <button type="button" className="vab-gpt-newchat-btn" disabled={loading} onClick={() => switchChat(null)}>
+          <SquarePen size={16} />
+          <span>Hội thoại mới</span>
+        </button>
+        <div className="vab-gpt-hist-scroll">
+          {!threads.length ? (
+            <div className="px-3 py-8 text-center text-xs leading-relaxed" style={{ color: T.textMuted }}>
+              Chưa có hội thoại
+            </div>
+          ) : (
+            <>
+              {pinnedThreads.length > 0 && (
+                <>
+                  <div className="vab-gpt-hist-label">Đã ghim</div>
+                  {pinnedThreads.map(renderHistRow)}
+                </>
+              )}
+              {recentThreads.length > 0 && (
+                <>
+                  <div className="vab-gpt-hist-label">Gần đây</div>
+                  {recentThreads.map(renderHistRow)}
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </aside>
 
-        {/* Interactive Tool ON/OFF Toggle Panel */}
-        {showTools && currentAgent && (
-          <div className="pt-2 space-y-2" style={{ borderTop: `1px solid ${T.divider}` }}>
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-[10.5px] font-bold uppercase tracking-wider" style={{ color: T.textMuted }}>
-                Bật / tắt công cụ chatbot ({enabledTools?.length ?? currentAgent.tools.length}/{currentAgent.tools.length})
-              </span>
-              <div className="flex items-center gap-1.5 text-[11px]">
+      <div className="vab-gpt-main">
+        <header className={`vab-gpt-topbar ${messages.length > 0 ? 'has-messages' : ''}`}>
+          <div className="flex items-center gap-1 min-w-0">
+            {!rail && (
+              <>
                 <button
                   type="button"
-                  onClick={() => setEnabledTools([...currentAgent.tools])}
-                  className="px-2 py-0.5 rounded-md font-semibold border bg-white hover:bg-[#e8effa] cursor-pointer"
-                  style={{ borderColor: T.cardBorder, color: T.primary }}
+                  className="vab-gpt-icon-btn"
+                  aria-label="Mở danh sách hội thoại"
+                  title="Mở lịch sử hội thoại"
+                  onClick={() => setRail(true)}
                 >
-                  Bật tất cả
+                  <PanelLeft size={17} />
                 </button>
                 <button
                   type="button"
-                  onClick={() => setEnabledTools([])}
-                  className="px-2 py-0.5 rounded-md font-semibold border bg-white hover:bg-[#fdecec] cursor-pointer"
-                  style={{ borderColor: T.cardBorder, color: T.errorDark }}
+                  disabled={loading}
+                  className="vab-gpt-icon-btn"
+                  aria-label="Hội thoại mới"
+                  title="Hội thoại mới"
+                  onClick={() => switchChat(null)}
                 >
-                  Tắt tất cả
+                  <SquarePen size={16} />
+                </button>
+              </>
+            )}
+
+            <div
+              className="vab-gpt-model-wrap"
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) pick(false)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') pick(false)
+              }}
+            >
+              <button
+                type="button"
+                className="vab-gpt-model-btn"
+                disabled={loading}
+                aria-expanded={picker}
+                onClick={() => pick(!picker)}
+              >
+                <span className="truncate">{currentAgent?.short_name || currentAgent?.name || 'Chọn Agent'}</span>
+                {currentAgent?.badge && (
+                  <span className="vab-gpt-model-badge hidden sm:inline-flex">{currentAgent.badge}</span>
+                )}
+                <ChevronDown size={15} className="shrink-0 opacity-65" />
+              </button>
+              {picker && (
+                <div className="vab-gpt-model-menu" role="menu">
+                  {agents.map((a) => {
+                    const isSel = a.id === selectedAgentId
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isSel}
+                        className={'vab-gpt-model-item ' + (isSel ? 'is-selected' : '')}
+                        onClick={() => {
+                          if (a.id !== selectedAgentId) {
+                            switchChat(null)
+                            setSelectedAgentId(a.id)
+                          }
+                          pick(false)
+                        }}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <div
+                            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+                            style={{
+                              backgroundColor: isSel ? T.primary : T.warmBg,
+                              color: isSel ? '#ffffff' : T.primary,
+                            }}
+                          >
+                            <Bot className="w-3.5 h-3.5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[13px] font-bold" style={{ color: T.textHeading }}>
+                                {a.short_name || a.name}
+                                {a.status === 'DRAFT' ? ' · Thử nháp' : ''}
+                              </span>
+                              {a.badge && (
+                                <span
+                                  className="text-[10px] font-bold px-1.5 py-0.5 rounded-full"
+                                  style={{ backgroundColor: isSel ? T.cardBg : T.warmBg, color: T.textMuted }}
+                                >
+                                  {a.badge}
+                                </span>
+                              )}
+                            </div>
+                            {a.description && (
+                              <div className="text-[11.5px] mt-0.5 leading-snug" style={{ color: T.textMuted }}>
+                                {plainAgentText(a.description)}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        {isSel && (
+                          <span className="shrink-0 mt-1" style={{ color: T.primary }}>
+                            <Check size={15} />
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {activeTrace && (
+              <button
+                type="button"
+                onClick={() => setShowTrace((cur) => !cur)}
+                className={`vab-gpt-ghost-btn ${showTrace ? 'is-active' : ''}`}
+                title="Xem / ẩn Vết truy xuất SQL & RAG"
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{showTrace ? 'Ẩn Trace' : 'Trace'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className={`vab-gpt-ghost-btn ${showAdvanced ? 'is-active' : ''}`}
+              aria-label="Nâng cao"
+              aria-expanded={showAdvanced}
+              title="Phạm vi dữ liệu, công cụ và nhật ký xử lý"
+              onClick={() => setShowAdvanced(!showAdvanced)}
+            >
+              <SlidersHorizontal size={15} />
+              <span className="hidden sm:inline">Nâng cao</span>
+            </button>
+          </div>
+        </header>
+
+        {showAdvanced && (
+          <div className="vab-gpt-adv-strip space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap text-xs" style={{ color: T.textSecondary }}>
+              <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: T.primaryDark }} />
+                <span className="truncate">
+                  <strong>Phạm vi:</strong>{' '}
+                  <span className="font-semibold" style={{ color: T.textHeading }}>
+                    {catalog?.scope_summary || `${currentUser?.branch_id || 'Toàn hàng'}`}
+                  </span>
+                </span>
+                <span className="text-xs font-semibold shrink-0" style={{ color: T.textMuted }}>
+                  ·{' '}
+                  {currentUser?.role_name === 'HO_ADMIN' &&
+                  !['GEMINI_LIVE', 'OCI_GENAI_LIVE'].includes(catalog?.ai_status?.ai_mode)
+                    ? 'Kho tri thức nội bộ'
+                    : 'Điều phối qua AI Gateway'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowTools((s) => !s)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border bg-white cursor-pointer"
+                  style={{
+                    borderColor: toolsReduced ? T.accent : T.cardBorder,
+                    color: toolsReduced ? T.errorDark : T.textSecondary,
+                  }}
+                >
+                  Công cụ ({toolsOn}/{toolsTotal})
+                  {showTools ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowTrace((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer"
+                  style={{
+                    borderColor: showTrace ? T.primary : T.cardBorder,
+                    backgroundColor: showTrace ? T.primaryLight : T.cardBg,
+                    color: showTrace ? T.primaryDark : T.textSecondary,
+                  }}
+                  title="Bật / tắt nhật ký xử lý của câu trả lời"
+                  aria-label="Bật / tắt nhật ký xử lý của câu trả lời"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  {showTrace ? 'Ẩn nhật ký xử lý' : 'Nhật ký xử lý'}
                 </button>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {currentAgent.tool_badges?.map((tb) => {
-                const isOn = (enabledTools ?? currentAgent.tools).includes(tb.id)
-                return (
-                  <button
-                    key={tb.id}
-                    type="button"
-                    role="switch"
-                    aria-checked={isOn}
-                    onClick={() => toggleTool(tb.id)}
-                    className="inline-flex items-center gap-2 text-[11.5px] font-semibold px-2.5 py-1.5 rounded-xl border transition cursor-pointer"
-                    style={{
-                      backgroundColor: isOn ? T.primaryLight : T.warmBg,
-                      borderColor: isOn ? T.primary : T.cardBorder,
-                      color: isOn ? T.textHeading : T.textLight,
-                    }}
-                  >
-                    <span
-                      className="relative inline-flex items-center w-7 h-4 rounded-full transition-colors shrink-0"
-                      style={{ backgroundColor: isOn ? T.primary : T.textLight }}
+            {showTools && currentAgent && (
+              <div className="pt-2 space-y-2" style={{ borderTop: `1px solid ${T.divider}` }}>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-semibold" style={{ color: T.textSecondary }}>
+                    Công cụ đang dùng ({toolsOn}/{toolsTotal})
+                  </span>
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setEnabledTools([...currentAgent.tools])}
+                      className="px-2 py-0.5 rounded-md font-semibold border bg-white hover:bg-[#e8effa] cursor-pointer"
+                      style={{ borderColor: T.cardBorder, color: T.primary }}
                     >
-                      <span
-                        className="inline-block w-3 h-3 rounded-full bg-white shadow-xs transform transition-transform"
-                        style={{ transform: isOn ? 'translateX(14px)' : 'translateX(2px)' }}
-                      />
-                    </span>
-                    <span className={isOn ? '' : 'line-through'}>{tb.label}</span>
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Mobile / Tablet Pane Toggle (< lg) */}
-      <div
-        className="lg:hidden grid grid-cols-2 gap-1.5 bg-white p-1 rounded-xl border shrink-0"
-        style={{ borderColor: T.cardBorder }}
-      >
-        <button
-          type="button"
-          onClick={() => setMobilePane('chat')}
-          className="py-1.5 rounded-lg text-xs font-bold transition cursor-pointer"
-          style={{
-            backgroundColor: mobilePane === 'chat' ? T.primary : 'transparent',
-            color: mobilePane === 'chat' ? '#ffffff' : T.textSecondary,
-          }}
-        >
-          Hội thoại {messages.length > 0 ? `(${messages.length})` : ''}
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobilePane('trace')}
-          className="py-1.5 rounded-lg text-xs font-bold transition cursor-pointer"
-          style={{
-            backgroundColor: mobilePane === 'trace' ? T.primary : 'transparent',
-            color: mobilePane === 'trace' ? '#ffffff' : T.textSecondary,
-          }}
-        >
-          Vết truy xuất {activeTrace?.events?.length ? `(${activeTrace.events.length})` : ''}
-        </button>
-      </div>
-
-      {/* ================= MAIN SPLIT: CHAT (LEFT) + EXECUTION TRACE (RIGHT) ================= */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3.5 min-h-0">
-        {/* LEFT/CENTER: CONVERSATION WORKSPACE */}
-        <div
-          className={`${mobilePane === 'chat' ? 'flex' : 'hidden'} lg:flex ${
-            showTrace ? 'lg:col-span-8' : 'lg:col-span-12'
-          } bg-white rounded-2xl border flex-col overflow-hidden min-h-0`}
-          style={{ borderColor: T.cardBorder }}
-        >
-          {/* Messages Scroll Area */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {messages.length === 0 ? (
-              <div className="max-w-3xl mx-auto py-2 space-y-4">
-                <div className="text-center space-y-1">
-                  <div
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold"
-                    style={{ backgroundColor: T.primaryLight, color: T.primary }}
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    Gợi ý câu hỏi nhanh
+                      Bật tất cả
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEnabledTools([])}
+                      className="px-2 py-0.5 rounded-md font-semibold border bg-white hover:bg-[#fdecec] cursor-pointer"
+                      style={{ borderColor: T.cardBorder, color: T.errorDark }}
+                    >
+                      Tắt tất cả
+                    </button>
                   </div>
                 </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {currentAgent.tool_badges?.map((tb) => {
+                    const isOn = (enabledTools ?? currentAgent.tools).includes(tb.id)
+                    return (
+                      <button
+                        key={tb.id}
+                        type="button"
+                        role="switch"
+                        aria-checked={isOn}
+                        onClick={() => toggleTool(tb.id)}
+                        className="inline-flex items-center gap-2 text-xs font-semibold px-2.5 py-1.5 rounded-xl border transition cursor-pointer"
+                        style={{
+                          backgroundColor: isOn ? T.primaryLight : T.warmBg,
+                          borderColor: isOn ? T.primary : T.cardBorder,
+                          color: isOn ? T.textHeading : T.textLight,
+                        }}
+                      >
+                        <span
+                          className="relative inline-flex items-center w-7 h-4 rounded-full transition-colors shrink-0"
+                          style={{ backgroundColor: isOn ? T.primary : T.textLight }}
+                        >
+                          <span
+                            className="inline-block w-3 h-3 rounded-full bg-white shadow-xs transform transition-transform"
+                            style={{ transform: isOn ? 'translateX(14px)' : 'translateX(2px)' }}
+                          />
+                        </span>
+                        <span className={isOn ? '' : 'line-through'}>{tb.label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
-                <div className="space-y-3.5">
-                  {promptGroups.map((grp) => (
-                    <div key={grp.id} className="space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-xs font-extrabold" style={{ color: T.textHeading }}>
-                        {groupIcon(grp.icon)}
-                        <span>{grp.title}</span>
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                        {grp.prompts.map((p, pi) => (
-                          <button
-                            key={pi}
-                            type="button"
-                            onClick={() => sendMessage(p.text)}
-                            className="text-left p-3 rounded-xl border bg-white hover:bg-[#f0f5fc] hover:border-[#1e4485] transition flex items-start justify-between gap-2.5 cursor-pointer group"
-                            style={{ borderColor: T.cardBorder }}
-                          >
-                            <div className="min-w-0">
-                              <div className="text-[12px] font-semibold leading-snug group-hover:text-[#0e2248]" style={{ color: T.textBody }}>
-                                {p.text}
-                              </div>
-                              {p.hint && (
-                                <div className="text-[10.5px] mt-1" style={{ color: T.textMuted }}>
-                                  {p.hint}
-                                </div>
-                              )}
-                            </div>
-                            <span
-                              className="text-[9.5px] font-extrabold px-1.5 py-0.5 rounded uppercase shrink-0"
-                              style={{
-                                backgroundColor: grp.id === 'security' ? T.errorBg : T.warmBg,
-                                color: grp.id === 'security' ? T.errorDark : T.primaryDark,
-                              }}
-                            >
-                              {p.tag}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+        {/* ================= BODY: CENTERED CHATGPT EMPTY STATE OR ACTIVE THREAD ================= */}
+        {!messages.length ? (
+          <div className="vab-gpt-empty-wrap">
+            <div className="vab-gpt-empty-center">
+              <div className="vab-gpt-greeting">
+                <h2>Hôm nay tôi có thể giúp gì cho bạn?</h2>
+                {missingTools.length > 0 && (
+                  <p role="alert" style={{ color: agentPaused ? T.errorDark : T.warningDark }}>
+                    {agentPaused ? 'Agent tạm dừng' : 'Công cụ chưa dùng được'} ·{' '}
+                    {missingTools
+                      .map((id) => currentAgent.tool_badges?.find((tb) => tb.id === id)?.label || id)
+                      .join(', ')}
+                  </p>
+                )}
+              </div>
+              {renderComposer(true)}
+              <div className="vab-gpt-sug-wrap">
+                <div className="assist-heading">
+                  <span className="flex items-center gap-2">
+                    <Sparkles size={15} />
+                    Gợi ý nhanh
+                  </span>
+                  <button type="button" onClick={() => browse(true)}>
+                    Xem tất cả <ChevronRight size={14} />
+                  </button>
+                </div>
+                <div className="assist-picks">
+                  {quick.map((p) => (
+                    <button
+                      key={p.key || p.text}
+                      type="button"
+                      disabled={disabled}
+                      title={p.text}
+                      className="vab-gpt-prompt-card"
+                      onClick={() => sendMessage(p.text)}
+                    >
+                      {groupIcon(p.icon)}
+                      <span>{p.text}</span>
+                    </button>
                   ))}
                 </div>
               </div>
-            ) : (
-              messages.map((m, idx) => (
-                <div key={m.id} className={m.role === 'user' ? 'flex justify-end' : 'flex justify-start'}>
-                  {m.role === 'user' ? (
+            </div>
+            <div className="vab-gpt-quota-foot">
+              <div className="text-[11px]" style={{ color: T.textMuted }}>
+                {tokenFooter}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="vab-gpt-thread-scroll">
+              <div className="vab-gpt-thread-inner">
+                {messages.map((m, idx) => {
+                  if (m.role === 'user') {
+                    return (
+                      <div key={m.id} className="vab-gpt-user-row">
+                        <div className="vab-gpt-user-bubble">{m.content}</div>
+                      </div>
+                    )
+                  }
+                  if (m.role === 'error') {
+                    return (
+                      <div
+                        key={m.id}
+                        className="rounded-2xl px-4 py-3 text-xs border"
+                        style={{ backgroundColor: T.errorBg, borderColor: '#efc2b7', color: T.errorDark }}
+                      >
+                        {m.content}
+                      </div>
+                    )
+                  }
+                  return (
                     <div
-                      className="max-w-[82%] rounded-2xl rounded-br-sm px-4 py-2.5 text-[12.5px] font-medium text-white shadow-xs"
-                      style={{ backgroundColor: T.sidebarBg }}
-                    >
-                      {m.content}
-                    </div>
-                  ) : m.role === 'error' ? (
-                    <div
-                      className="w-full rounded-xl px-4 py-3 text-xs border"
-                      style={{ backgroundColor: T.errorBg, borderColor: '#efc2b7', color: T.errorDark }}
-                    >
-                      {m.content}
-                    </div>
-                  ) : (
-                    <div
+                      key={m.id}
                       onClick={() => m.trace && setSelectedTraceIdx(idx)}
-                      className="w-full min-w-0 max-w-full overflow-hidden rounded-2xl border p-4 space-y-2.5 transition cursor-pointer"
-                      style={{
-                        backgroundColor: selectedTraceIdx === idx ? T.cardBg : T.warmBg,
-                        borderColor: selectedTraceIdx === idx ? T.primary : T.cardBorder,
-                      }}
+                      className={`vab-gpt-ai-row ${showTrace && selectedTraceIdx === idx ? 'is-trace-selected' : ''}`}
+                      style={{ cursor: m.trace && showTrace ? 'pointer' : 'default' }}
                     >
-                      {/* Collapsible Execution Steps Chip */}
-                      {m.steps?.length > 0 && (
-                        <div>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setExpandedSteps((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
-                            }}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border bg-white hover:bg-[#f5f8fd] cursor-pointer"
-                            style={{ borderColor: T.cardBorder, color: T.successDark }}
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" style={{ color: T.success }} />
-                            <span>
-                              Đã dùng {m.trace?.stats?.tool_count || m.steps.length} công cụ ·{' '}
-                              {((m.trace?.stats?.total_ms || 400) / 1000).toFixed(1)}s
-                            </span>
-                            {expandedSteps[m.id] ? (
-                              <ChevronDown className="w-3 h-3" />
-                            ) : (
-                              <ChevronRight className="w-3 h-3" />
-                            )}
-                          </button>
-
-                          {expandedSteps[m.id] && (
-                            <div
-                              className="mt-2 rounded-xl border bg-white p-2.5 space-y-1.5"
-                              style={{ borderColor: T.divider }}
+                      <div className="vab-gpt-ai-avatar">
+                        <Sparkles className="w-3.5 h-3.5" />
+                      </div>
+                      <div className="vab-gpt-ai-body">
+                        {m.steps?.length > 0 && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setExpandedSteps((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                              }}
+                              className="vab-gpt-thought-btn"
                             >
-                              {m.steps.map((st, si) => (
-                                <div key={si} className="flex items-center justify-between text-[11.5px]">
-                                  <div className="flex items-center gap-2">
-                                    {st.status === 'blocked' ? (
-                                      <AlertTriangle className="w-3.5 h-3.5" style={{ color: T.error }} />
-                                    ) : (
-                                      <CheckCircle2 className="w-3.5 h-3.5" style={{ color: T.success }} />
-                                    )}
-                                    <span style={{ color: st.status === 'blocked' ? T.errorDark : T.textBody }}>
-                                      {st.label}
+                              <CheckCircle2 className="w-3.5 h-3.5" style={{ color: T.success }} />
+                              <span>
+                                Đã dùng {m.trace?.stats?.tool_count || m.steps.length} công cụ ·{' '}
+                                {((m.trace?.stats?.total_ms || 400) / 1000).toFixed(1)}s
+                              </span>
+                              {expandedSteps[m.id] ? (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+
+                            {expandedSteps[m.id] && (
+                              <div
+                                className="mt-1.5 rounded-xl border p-2.5 space-y-1.5"
+                                style={{ borderColor: T.divider, backgroundColor: T.warmBg }}
+                              >
+                                {m.steps.map((st, si) => (
+                                  <div key={si} className="flex items-center justify-between text-xs">
+                                    <div className="flex items-center gap-2">
+                                      {st.status === 'blocked' ? (
+                                        <AlertTriangle className="w-3.5 h-3.5" style={{ color: T.error }} />
+                                      ) : (
+                                        <CheckCircle2 className="w-3.5 h-3.5" style={{ color: T.success }} />
+                                      )}
+                                      <span style={{ color: st.status === 'blocked' ? T.errorDark : T.textBody }}>
+                                        {st.label}
+                                      </span>
+                                    </div>
+                                    <span className="font-mono text-xs" style={{ color: T.textMuted }}>
+                                      {(st.duration_ms / 1000).toFixed(2)}s
                                     </span>
                                   </div>
-                                  <span className="font-mono text-[10.5px]" style={{ color: T.textMuted }}>
-                                    {(st.duration_ms / 1000).toFixed(2)}s
-                                  </span>
-                                </div>
-                              ))}
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {m.ui_cards?.length > 0 && (
+                          <RichUiCards
+                            cards={m.ui_cards}
+                            onSelectCustomer={(cif) => setDrawerCif(String(cif))}
+                          />
+                        )}
+
+                        <AgentMarkdown
+                          text={m.answer}
+                          citations={m.citations || []}
+                          onOpenCitation={onOpenCitation}
+                          onSelectCustomer={(cif) => setDrawerCif(String(cif))}
+                          selectedCif={drawerCif}
+                        />
+
+                        {m.action_card &&
+                          (m.action_card.type !== 'LEAD_PROPOSAL' ||
+                            (m.agent_id === selectedAgentId &&
+                              enabledTools?.includes('lead_create_propose') &&
+                              m.action_card.request_id &&
+                              String(activeCif) === String(m.action_card.cif))) && (
+                            <div onClick={(e) => e.stopPropagation()}>
+                              <InlineLeadActionCard
+                                card={m.action_card}
+                                username={username}
+                                onLeadCreated={onLeadCreated}
+                                onGoToLeads={onGoToLeads}
+                                showToast={showToast}
+                              />
                             </div>
                           )}
-                        </div>
-                      )}
 
-                      {/* Structured Rich UI Cards (Customer Summary + Incident Stepper) */}
-                      {m.ui_cards?.length > 0 && (
-                        <RichUiCards
-                          cards={m.ui_cards}
-                          onSelectCustomer={(cif) => setDrawerCif(String(cif))}
-                        />
-                      )}
-
-                      {/* Answer Markdown + Perplexity Citations + Clickable Customers */}
-                      <AgentMarkdown
-                        text={m.answer}
-                        citations={m.citations || []}
-                        onOpenCitation={onOpenCitation}
-                        onSelectCustomer={(cif) => setDrawerCif(String(cif))}
-                        selectedCif={drawerCif}
-                      />
-
-                      {/* Inline Human-in-the-Loop Lead Card or Điều 11 Block Card */}
-                      {m.action_card && (
-                        <div onClick={(e) => e.stopPropagation()}>
-                          <InlineLeadActionCard
-                            card={m.action_card}
-                            username={username}
-                            onLeadCreated={onLeadCreated}
-                            onGoToLeads={onGoToLeads}
-                            showToast={showToast}
-                          />
-                        </div>
-                      )}
-
-                      {/* Collapsible Sources (Perplexity-style) + 1-click Follow-up Chips */}
-                      {(m.citations?.length > 0 || m.followups?.length > 0) && (
-                        <div
-                          className="pt-2 space-y-2"
-                          style={{ borderTop: `1px solid ${T.divider}` }}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {m.citations?.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedSources((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
-                                }
-                                className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg border bg-white hover:bg-[#f0f5fc] transition cursor-pointer"
-                                style={{ borderColor: T.cardBorder, color: T.primaryDark }}
-                              >
-                                <BookOpen className="w-3 h-3" />
-                                <span>{m.citations.length} nguồn quy định</span>
-                                {expandedSources[m.id] ? (
-                                  <ChevronDown className="w-3 h-3" />
-                                ) : (
-                                  <ChevronRight className="w-3 h-3" />
-                                )}
-                              </button>
-                            )}
-
-                            {(m.followups || []).map((fq, fi) => (
-                              <button
-                                key={fi}
-                                type="button"
-                                disabled={loading}
-                                onClick={() => sendMessage(fq)}
-                                className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border transition hover:bg-[#e8effa] cursor-pointer disabled:opacity-50"
-                                style={{
-                                  backgroundColor: T.cardBg,
-                                  borderColor: '#c7daf7',
-                                  color: T.primary,
-                                }}
-                              >
-                                <Sparkles className="w-3 h-3 shrink-0" />
-                                <span>{fq}</span>
-                              </button>
-                            ))}
-                          </div>
-
-                          {expandedSources[m.id] && m.citations?.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 pt-0.5">
-                              {m.citations.map((c, ci) => (
+                        {(m.citations?.length > 0 || m.followups?.length > 0) && (
+                          <div className="pt-1 space-y-2" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {m.citations?.length > 0 && (
                                 <button
-                                  key={ci}
                                   type="button"
-                                  onClick={() => onOpenCitation?.(c)}
-                                  className="inline-flex items-center gap-1.5 max-w-full min-w-0 text-[11px] font-semibold px-2.5 py-1 rounded-lg border bg-white hover:bg-[#e8effa] transition cursor-pointer"
-                                  style={{ borderColor: T.cardBorder, color: T.primaryDark }}
+                                  onClick={() =>
+                                    setExpandedSources((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                                  }
+                                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full border transition cursor-pointer"
+                                  style={{ borderColor: T.cardBorder, backgroundColor: T.warmBg, color: T.primaryDark }}
                                 >
-                                  <span
-                                    className="w-4 h-4 rounded-full text-[9.5px] font-bold flex items-center justify-center shrink-0"
-                                    style={{ backgroundColor: T.primaryLight, color: T.primary }}
-                                  >
-                                    {ci + 1}
-                                  </span>
-                                  <span className="truncate min-w-0">{c.title}</span>
-                                  <span className="opacity-70 shrink-0 whitespace-nowrap">· Tr.{c.page}</span>
+                                  <BookOpen className="w-3 h-3" />
+                                  <span>{m.citations.length} trích dẫn từ tài liệu gốc</span>
+                                  {expandedSources[m.id] ? (
+                                    <ChevronDown className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronRight className="w-3 h-3" />
+                                  )}
+                                </button>
+                              )}
+
+                              {(m.followups || []).map((fq, fi) => (
+                                <button
+                                  key={fi}
+                                  type="button"
+                                  disabled={loading}
+                                  onClick={() => sendMessage(fq)}
+                                  className="inline-flex items-center gap-1 text-xs font-medium px-3 py-1 rounded-full border transition hover:bg-[#eef4fc] cursor-pointer disabled:opacity-50"
+                                  style={{
+                                    backgroundColor: T.cardBg,
+                                    borderColor: T.cardBorder,
+                                    color: T.textBody,
+                                  }}
+                                >
+                                  <span>{fq}</span>
                                 </button>
                               ))}
                             </div>
-                          )}
-                        </div>
-                      )}
 
-                      {/* Data Freshness & Feedback Row (Mục 9.3) */}
-                      <div
-                        className="pt-1.5 flex items-center justify-between gap-2 flex-wrap text-[11px]"
-                        style={{ color: T.textMuted }}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="text-[10.5px] truncate" style={{ color: T.textLight }}>
-                          {m.data_freshness ? (
-                            <span>
-                              Nguồn: {m.data_freshness.source} · Cập nhật {m.data_freshness.updated_at}
-                            </span>
-                          ) : (
-                            <span>Nguồn: Customer 360 Gold Layer</span>
-                          )}
-                        </div>
-                        <div className="inline-flex items-center gap-1.5 shrink-0">
-                          <span>Hữu ích?</span>
-                          <button
-                            type="button"
-                            onClick={() => handleFeedback(m, 1)}
-                            className="p-1 rounded-md border transition cursor-pointer"
-                            style={{
-                              backgroundColor: feedbackMap[m.id] === 1 ? T.successBg : T.cardBg,
-                              borderColor: feedbackMap[m.id] === 1 ? T.success : T.cardBorder,
-                              color: feedbackMap[m.id] === 1 ? T.successDark : T.textMuted,
-                            }}
-                            title="Hữu ích"
-                          >
-                            <ThumbsUp className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleFeedback(m, -1)}
-                            className="p-1 rounded-md border transition cursor-pointer"
-                            style={{
-                              backgroundColor: feedbackMap[m.id] === -1 ? T.errorBg : T.cardBg,
-                              borderColor: feedbackMap[m.id] === -1 ? T.error : T.cardBorder,
-                              color: feedbackMap[m.id] === -1 ? T.errorDark : T.textMuted,
-                            }}
-                            title="Cần cải thiện"
-                          >
-                            <ThumbsDown className="w-3 h-3" />
-                          </button>
+                            {expandedSources[m.id] && <SourceList citations={m.citations} onOpen={onOpenCitation} />}
+                          </div>
+                        )}
+
+                        <div className="vab-gpt-action-bar" onClick={(e) => e.stopPropagation()}>
+                          <div className="vab-gpt-action-icons">
+                            <button
+                              type="button"
+                              className="vab-gpt-mini-btn"
+                              onClick={() => handleCopy(m.id, answerWithSources(m.answer, m.citations))}
+                              title="Sao chép"
+                              aria-label="Sao chép"
+                            >
+                              {copiedId === m.id ? <Check size={14} /> : <Copy size={14} />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleFeedback(m, 1)}
+                              className={`vab-gpt-mini-btn ${feedbackMap[m.id] === 1 ? 'is-up' : ''}`}
+                              title="Hữu ích"
+                              aria-label="Hữu ích"
+                            >
+                              <ThumbsUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleFeedback(m, -1)}
+                              className={`vab-gpt-mini-btn ${feedbackMap[m.id] === -1 ? 'is-down' : ''}`}
+                              title="Cần cải thiện"
+                              aria-label="Cần cải thiện"
+                            >
+                              <ThumbsDown className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="text-[11px] break-words" style={{ color: T.textMuted }}>
+                            {m.data_freshness ? (
+                              <span>
+                                Nguồn: {m.data_freshness.source} · Cập nhật {m.data_freshness.updated_at}
+                              </span>
+                            ) : (
+                              <span>Nguồn: Customer 360 Gold Layer</span>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </div>
-                  )}
-                </div>
-              ))
-            )}
+                  )
+                })}
 
-            {/* Live Processing Indicator */}
-            {loading && (
-              <div
-                className="rounded-2xl border p-3.5 space-y-2 max-w-md"
-                style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}
-              >
-                <div className="flex items-center gap-2 text-xs font-extrabold" style={{ color: T.primaryDark }}>
-                  <Sparkles className="w-3.5 h-3.5 animate-spin" />
-                  Đang thực thi công cụ & kiểm soát RLS...
-                </div>
-                <div className="space-y-1 text-[11.5px]" style={{ color: T.textSecondary }}>
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-3 h-3" style={{ color: T.success }} />
-                    Kiểm tra phạm vi dữ liệu ({currentUser?.branch_id || 'ALL'})
+                {loading && (
+                  <div className="vab-gpt-ai-row">
+                    <div className="vab-gpt-ai-avatar">
+                      <Sparkles className="w-3.5 h-3.5 animate-spin" />
+                    </div>
+                    <div className="vab-gpt-ai-body">
+                      <div className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: T.textHeading }}>
+                        <span className="vab-gpt-pulse-dot" />
+                        <span>Đang tra cứu hồ sơ & quy định nội bộ...</span>
+                      </div>
+                      <div className="text-xs space-y-1" style={{ color: T.textMuted }}>
+                        <div>
+                          Phạm vi dữ liệu: {currentUser?.branch_id || 'ALL'} · Đang tra cứu dữ liệu & Kho tri thức
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 animate-pulse">
-                    <Database className="w-3 h-3" style={{ color: T.primary }} />
-                    Truy vấn Oracle AIDP / Kho quy định PDF...
-                  </div>
+                )}
+
+                <div ref={chatBottomRef} />
+              </div>
+            </div>
+
+            <div className="vab-gpt-dock">
+              {renderComposer(false)}
+              <div className="vab-gpt-quota-foot">
+                <div className="text-[11px]" style={{ color: T.textMuted }}>
+                  {tokenFooter}
                 </div>
               </div>
-            )}
+            </div>
+          </>
+        )}
+      </div>
 
-            <div ref={chatBottomRef} />
-          </div>
-
-          {/* Input Form */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              sendMessage()
-            }}
-            className="p-3 flex items-center gap-2 shrink-0"
-            style={{ borderTop: `1px solid ${T.cardBorder}`, backgroundColor: T.deepWarmBg }}
-          >
-            <input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              disabled={loading}
-              placeholder={
-                activeCif
-                  ? `Hỏi tiếp về CIF ${activeCif}, tra quy định PDF hoặc gõ "Tạo lead cho khách hàng trên"...`
-                  : 'Hỏi về khách hàng (CIF/tên), thống kê danh mục, quy định PDF hoặc yêu cầu tạo Lead...'
-              }
-              className="flex-1 text-xs bg-white border rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-[#1e4485]"
-              style={{ borderColor: T.cardBorder, color: T.textHeading }}
-            />
-            <button
-              type="submit"
-              disabled={loading || !input.trim()}
-              className="px-4 py-2.5 rounded-xl text-white text-xs font-bold inline-flex items-center gap-1.5 transition hover:opacity-95 disabled:opacity-40 cursor-pointer"
-              style={{ backgroundColor: T.primary }}
-            >
-              <Send className="w-3.5 h-3.5" /> Gửi
-            </button>
-          </form>
-        </div>
-
-        {/* RIGHT: EXECUTION TRACE INSPECTOR ("VẾT TRUY XUẤT" — hidden by default on desktop for spacious chat) */}
-        <div
-          className={`${mobilePane === 'trace' ? 'flex' : 'hidden'} ${
-            showTrace ? 'lg:flex lg:col-span-4' : 'lg:hidden'
-          } bg-white rounded-2xl border flex-col overflow-hidden min-h-0`}
-          style={{ borderColor: T.cardBorder }}
-        >
-          {/* Trace Header */}
+      {/* ================= RIGHT EXECUTION TRACE PANEL (OPTIONAL) ================= */}
+      {showTrace && (
+        <aside className="vab-gpt-trace" aria-label="Vết truy xuất">
           <div
             className="px-4 py-3 shrink-0"
-            style={{ backgroundColor: T.deepWarmBg, borderBottom: `1px solid ${T.cardBorder}` }}
+            style={{ backgroundColor: T.warmBg, borderBottom: `1px solid ${T.divider}` }}
           >
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
-                Vết truy xuất
-              </span>
-              {activeTrace && (
-                <span
-                  className="text-[10px] font-bold px-2 py-0.5 rounded-full"
-                  style={{
-                    backgroundColor: activeTrace.branch_scope === 'ALL' ? T.successBg : T.primaryLight,
-                    color: activeTrace.branch_scope === 'ALL' ? T.successDark : T.primaryDark,
-                  }}
-                >
-                  {activeTrace.branch_scope === 'ALL' ? 'Toàn hàng' : `RLS: ${activeTrace.branch_scope}`}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
+                  Vết truy xuất
                 </span>
-              )}
+                {activeTrace && (
+                  <span
+                    className="text-[11px] font-bold px-2 py-0.5 rounded-full"
+                    style={{
+                      backgroundColor: activeTrace.branch_scope === 'ALL' ? T.successBg : T.primaryLight,
+                      color: activeTrace.branch_scope === 'ALL' ? T.successDark : T.primaryDark,
+                    }}
+                  >
+                    {activeTrace.branch_scope === 'ALL' ? 'Toàn hàng' : `RLS: ${activeTrace.branch_scope}`}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="vab-gpt-icon-btn"
+                style={{ width: 28, height: 28 }}
+                onClick={() => setShowTrace(false)}
+                title="Đóng Vết truy xuất"
+                aria-label="Đóng Vết truy xuất"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
             <div className="text-xs font-bold mt-1" style={{ color: T.textHeading }}>
               {activeTrace
@@ -1608,7 +1885,6 @@ export default function AiAgentWorkspace({
             </div>
           </div>
 
-          {/* Trace Body */}
           <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
             {!activeTrace ? (
               <div className="h-full flex flex-col items-center justify-center text-center px-6">
@@ -1635,17 +1911,17 @@ export default function AiAgentWorkspace({
                   >
                     {ev.type === 'llm_decision' && (
                       <>
-                        <div className="flex items-center justify-between text-[11.5px] font-bold" style={{ color: T.textHeading }}>
+                        <div className="flex items-center justify-between text-xs font-bold" style={{ color: T.textHeading }}>
                           <span>🧠 LLM — vòng {ev.round}</span>
-                          <span className="font-mono text-[10.5px]" style={{ color: T.textMuted }}>
+                          <span className="font-mono text-xs" style={{ color: T.textMuted }}>
                             {ev.duration_ms} ms
                           </span>
                         </div>
-                        <div className="text-[10.5px]" style={{ color: T.textMuted }}>
+                        <div className="text-xs" style={{ color: T.textMuted }}>
                           Quyết định gọi công cụ:
                         </div>
                         <div
-                          className="text-[10.5px] font-mono px-2.5 py-1.5 rounded-lg border break-all"
+                          className="text-xs font-mono px-2.5 py-1.5 rounded-lg border break-all"
                           style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textHeading }}
                         >
                           {ev.decision}
@@ -1658,12 +1934,12 @@ export default function AiAgentWorkspace({
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <Database className="w-3.5 h-3.5 shrink-0" style={{ color: ev.blocked ? T.error : T.primaryDark }} />
-                            <span className="text-[11.5px] font-extrabold font-mono truncate" style={{ color: T.textHeading }}>
+                            <span className="text-xs font-extrabold font-mono truncate" style={{ color: T.textHeading }}>
                               {ev.tool}
                             </span>
                           </div>
                           <span
-                            className="text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0"
+                            className="text-xs font-extrabold px-2 py-0.5 rounded-full shrink-0"
                             style={{
                               backgroundColor: ev.blocked ? T.errorBg : T.successBg,
                               color: ev.blocked ? T.errorDark : T.successDark,
@@ -1673,12 +1949,12 @@ export default function AiAgentWorkspace({
                           </span>
                         </div>
                         <pre
-                          className="text-[10.5px] leading-relaxed font-mono p-2.5 rounded-lg overflow-x-auto"
+                          className="text-xs leading-relaxed font-mono p-2.5 rounded-lg overflow-x-auto"
                           style={{ backgroundColor: '#0e2248', color: '#f3e9d2' }}
                         >
                           {ev.sql}
                         </pre>
-                        <div className="text-[10px] font-mono text-right" style={{ color: T.textMuted }}>
+                        <div className="text-xs font-mono text-right" style={{ color: T.textMuted }}>
                           Thực thi: {ev.duration_ms} ms
                         </div>
                       </>
@@ -1688,14 +1964,14 @@ export default function AiAgentWorkspace({
                       <>
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5">
-                            <BookOpen className="w-3.5 h-3.5" style={{ color: T.purple }} />
-                            <span className="text-[11.5px] font-extrabold font-mono" style={{ color: T.textHeading }}>
+                            <BookOpen className="w-3.5 h-3.5" style={{ color: T.textSecondary }} />
+                            <span className="text-xs font-extrabold font-mono" style={{ color: T.textHeading }}>
                               {ev.tool}
                             </span>
                           </div>
                           <span
-                            className="text-[10px] font-bold px-2 py-0.5 rounded-full"
-                            style={{ backgroundColor: T.purpleBg, color: T.purple }}
+                            className="text-xs font-bold px-2 py-0.5 rounded-full"
+                            style={{ backgroundColor: T.grayBg, color: T.textSecondary }}
                           >
                             {ev.row_count} điều khoản · {ev.duration_ms} ms
                           </span>
@@ -1704,16 +1980,16 @@ export default function AiAgentWorkspace({
                           {ev.rag_stages?.map((st, si) => (
                             <div
                               key={si}
-                              className="rounded-lg px-2.5 py-1.5 border text-[11px]"
+                              className="rounded-lg px-2.5 py-1.5 border text-xs"
                               style={{ backgroundColor: T.warmBg, borderColor: T.divider }}
                             >
                               <div className="flex items-center justify-between font-bold" style={{ color: T.textHeading }}>
                                 <span>{st.name}</span>
-                                <span className="font-mono text-[10px]" style={{ color: T.textMuted }}>
+                                <span className="font-mono text-xs" style={{ color: T.textMuted }}>
                                   {st.ms} ms
                                 </span>
                               </div>
-                              <div className="text-[10.5px] mt-0.5" style={{ color: T.textSecondary }}>
+                              <div className="text-xs mt-0.5" style={{ color: T.textSecondary }}>
                                 {st.detail}
                               </div>
                             </div>
@@ -1725,17 +2001,17 @@ export default function AiAgentWorkspace({
                     {ev.type === 'tool_disabled' && (
                       <>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11.5px] font-extrabold font-mono" style={{ color: T.errorDark }}>
+                          <span className="text-xs font-extrabold font-mono" style={{ color: T.errorDark }}>
                             🔒 {ev.tool}
                           </span>
                           <span
-                            className="text-[10px] font-extrabold px-2 py-0.5 rounded-full"
+                            className="text-xs font-extrabold px-2 py-0.5 rounded-full"
                             style={{ backgroundColor: T.errorBg, color: T.errorDark }}
                           >
                             Đã tắt
                           </span>
                         </div>
-                        <div className="text-[11px]" style={{ color: T.errorDark }}>
+                        <div className="text-xs" style={{ color: T.errorDark }}>
                           {ev.label} — {ev.detail}
                         </div>
                       </>
@@ -1744,25 +2020,28 @@ export default function AiAgentWorkspace({
                     {ev.type === 'tool_action' && (
                       <>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11.5px] font-extrabold font-mono" style={{ color: ev.blocked ? T.errorDark : T.textHeading }}>
+                          <span className="text-xs font-extrabold font-mono" style={{ color: ev.blocked ? T.errorDark : T.textHeading }}>
                             ⚡ {ev.tool}
                           </span>
-                          <span className="font-mono text-[10.5px]" style={{ color: T.textMuted }}>
+                          <span className="font-mono text-xs" style={{ color: T.textMuted }}>
                             {ev.duration_ms} ms
                           </span>
                         </div>
-                        <div className="text-[11px]" style={{ color: ev.blocked ? T.errorDark : T.textSecondary }}>
+                        <div className="text-xs" style={{ color: ev.blocked ? T.errorDark : T.textSecondary }}>
                           {ev.detail}
                         </div>
                       </>
                     )}
 
                     {ev.type === 'llm_final' && (
-                      <div className="flex items-center justify-between text-[11px]">
+                      <div className="flex items-center justify-between text-xs">
                         <span className="font-bold" style={{ color: T.textHeading }}>
-                          ✨ LLM — vòng {ev.round}: <span className="font-normal" style={{ color: T.textSecondary }}>{ev.note}</span>
+                          ✨ LLM — vòng {ev.round}:{' '}
+                          <span className="font-normal" style={{ color: T.textSecondary }}>
+                            {ev.note}
+                          </span>
                         </span>
-                        <span className="font-mono text-[10.5px] shrink-0" style={{ color: T.textMuted }}>
+                        <span className="font-mono text-xs shrink-0" style={{ color: T.textMuted }}>
                           {ev.duration_ms} ms
                         </span>
                       </div>
@@ -1770,9 +2049,8 @@ export default function AiAgentWorkspace({
                   </div>
                 ))}
 
-                {/* Structured Conversation State Snapshot */}
                 {activeTraceMsg?.conversation_state?.active_customer?.cif && (
-                  <div className="rounded-xl border p-2.5 space-y-1 text-[10.5px]" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
+                  <div className="rounded-xl border p-2.5 space-y-1 text-xs" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
                     <div className="font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
                       Bộ nhớ hội thoại (State)
                     </div>
@@ -1794,41 +2072,29 @@ export default function AiAgentWorkspace({
                     </div>
                     {activeTraceMsg.conversation_state.current_goal && (
                       <div style={{ color: T.textSecondary }}>
-                        Mục tiêu: <span className="font-mono font-semibold">{activeTraceMsg.conversation_state.current_goal}</span>
+                        Mục tiêu:{' '}
+                        <span className="font-mono font-semibold">{activeTraceMsg.conversation_state.current_goal}</span>
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* Quick Citation Links inside Trace Pane */}
                 {activeTraceMsg?.citations?.length > 0 && (
                   <div className="rounded-xl border p-3 space-y-1.5" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
-                    <div className="text-[10.5px] font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
+                    <div className="text-xs font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
                       Trích dẫn kèm theo (bấm để đối chiếu)
                     </div>
-                    {activeTraceMsg.citations.map((c, ci) => (
-                      <button
-                        key={ci}
-                        type="button"
-                        onClick={() => onOpenCitation?.(c)}
-                        className="w-full text-left text-[11px] font-semibold px-2.5 py-1.5 rounded-lg border bg-white hover:bg-[#e8effa] transition flex items-center justify-between gap-2 cursor-pointer"
-                        style={{ borderColor: T.cardBorder, color: T.primaryDark }}
-                      >
-                        <span className="truncate">{c.title}</span>
-                        <span className="shrink-0 font-mono text-[10px]">Tr.{c.page}</span>
-                      </button>
-                    ))}
+                    <SourceList citations={activeTraceMsg.citations} onOpen={onOpenCitation} />
                   </div>
                 )}
               </>
             )}
           </div>
 
-          {/* Telemetry Footer */}
           {activeTrace?.stats && (
             <div
-              className="px-4 py-2.5 text-[10.5px] font-mono space-y-1 shrink-0"
-              style={{ backgroundColor: T.deepWarmBg, borderTop: `1px solid ${T.cardBorder}`, color: T.textSecondary }}
+              className="px-4 py-2.5 text-xs font-mono space-y-1 shrink-0"
+              style={{ backgroundColor: T.warmBg, borderTop: `1px solid ${T.divider}`, color: T.textSecondary }}
             >
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span>
@@ -1836,7 +2102,7 @@ export default function AiAgentWorkspace({
                   {activeTrace.stats.sql_count} câu SQL
                 </span>
               </div>
-              <div className="flex items-center justify-between gap-2 text-[10px]" style={{ color: T.textMuted }}>
+              <div className="flex items-center justify-between gap-2 text-xs" style={{ color: T.textMuted }}>
                 <span className="truncate">{activeTrace.stats.model}</span>
                 <span className="shrink-0">
                   Token: {activeTrace.stats.tokens_in} in / {activeTrace.stats.tokens_out} out
@@ -1844,8 +2110,127 @@ export default function AiAgentWorkspace({
               </div>
             </div>
           )}
+        </aside>
+      )}
+
+      {/* Tools Picker Modal (v4 AssistantPicker) */}
+      <Modal
+        open={toolsModal}
+        onClose={() => setToolsModal(false)}
+        title={`Công cụ · ${toolsOn}/${toolsTotal}`}
+        maxWidthClass="max-w-lg"
+      >
+        <div className="assist-library">
+          <input
+            type="search"
+            autoFocus
+            aria-label="Tìm công cụ"
+            value={toolSearch}
+            placeholder="Tìm công cụ…"
+            onChange={(e) => setToolSearch(e.target.value)}
+          />
+          <div className="assist-actions">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={toolOnlyActive}
+                onChange={(e) => setToolOnlyActive(e.target.checked)}
+              />
+              Đang bật
+            </label>
+            <button type="button" onClick={() => setEnabledTools([...(currentAgent?.tools || [])])}>
+              Bật tất cả
+            </button>
+            <button type="button" onClick={() => setEnabledTools([])}>
+              Tắt tất cả
+            </button>
+          </div>
+          <div className="assist-list">
+            {filteredToolsForModal.length ? (
+              filteredToolsForModal.map((tid) => {
+                const isOn = (enabledTools ?? currentAgent?.tools ?? []).includes(tid)
+                const label = currentAgent?.tool_badges?.find((tb) => tb.id === tid)?.label || tid
+                return (
+                  <button
+                    key={tid}
+                    type="button"
+                    role="switch"
+                    aria-checked={isOn}
+                    onClick={() => toggleTool(tid)}
+                  >
+                    <span>
+                      {label}
+                    </span>
+                    <i aria-hidden="true" />
+                  </button>
+                )
+              })
+            ) : (
+              <p role="status" className="text-center py-6 text-xs" style={{ color: T.textMuted }}>
+                Không có kết quả
+              </p>
+            )}
+          </div>
         </div>
-      </div>
+      </Modal>
+
+      {/* Prompt Library Modal (v4 AssistantPicker) */}
+      <Modal open={library} onClose={() => browse(false)} title="Thư viện gợi ý" maxWidthClass="max-w-lg">
+        <div className="assist-library">
+          <input
+            type="search"
+            autoFocus
+            aria-label="Tìm gợi ý"
+            value={search}
+            placeholder="Tìm gợi ý…"
+            onChange={(e) => query(e.target.value)}
+          />
+          <select
+            aria-label="Nhóm gợi ý"
+            value={topic || ''}
+            onChange={(e) => chooseTopic(e.target.value)}
+          >
+            <option value="">Tất cả nhóm</option>
+            {promptGroups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.title}
+              </option>
+            ))}
+          </select>
+          <div className="assist-list">
+            {(() => {
+              const filtered = prompts.filter(
+                (p) =>
+                  (!topic || p.category === topic) &&
+                  normStr(`${p.text} ${p.group} ${p.tag || ''} ${p.hint || ''}`).includes(normStr(search.trim()))
+              )
+              if (!filtered.length) {
+                return (
+                  <p role="status" className="text-center py-6 text-xs" style={{ color: T.textMuted }}>
+                    Không có kết quả
+                  </p>
+                )
+              }
+              return filtered.map((p) => (
+                <button
+                  key={p.key || p.text}
+                  type="button"
+                  onClick={() => {
+                    browse(false)
+                    sendMessage(p.text)
+                  }}
+                >
+                  <span>
+                    {p.text}
+                    <small>{[p.group, p.hint].filter(Boolean).join(' · ')}</small>
+                  </span>
+                  <ChevronRight size={15} />
+                </button>
+              ))
+            })()}
+          </div>
+        </div>
+      </Modal>
 
       {/* Right-Side Quick Customer 360 Profile Drawer */}
       <CustomerQuickDrawer

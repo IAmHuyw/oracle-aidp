@@ -7,6 +7,7 @@ Authentication & JWT Session Service for VietABank Customer 360.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import os
 import time
@@ -25,6 +26,11 @@ JWT_AUDIENCE = "vietabank-c360-web"
 TOKEN_TTL_SECONDS = 60 * 60 * 24  # 24 hours
 
 
+def _password_mark(password_hash: Any) -> str:
+    """Ties a session to the password it was opened with, so a password reset ends it."""
+    return hmac.new(JWT_SECRET.encode(), str(password_hash or "").encode(), hashlib.sha256).hexdigest()[:16]
+
+
 class AuthService:
     def __init__(self, data_svc: Any, user_admin_svc: Optional[UserAdminService] = None) -> None:
         self.data_svc = data_svc
@@ -32,6 +38,12 @@ class AuthService:
         self._revoked_jtis: Set[str] = set()
 
     def _enrich_user(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        from services.db import pg_connect
+        permissions = get_role_permissions(record["role_name"])
+        with pg_connect() as db:
+            row = db.execute("SELECT value FROM ai_settings WHERE key=%s", ("menu:"+record["role_name"],)).fetchone()
+        if row:
+            permissions["tabs"] = [t for t in permissions["tabs"] if t not in row["value"]]
         uname = record["username"]
         meta = USER_PROFILES.get(
             uname,
@@ -49,7 +61,9 @@ class AuthService:
             "display_name": record.get("display_name") or meta["display_name"],
             "title": record.get("title") or meta["title"],
             "department": record.get("department") or meta["department"],
-            "permissions": get_role_permissions(record["role_name"]),
+            "permissions": permissions,
+            "org_unit_codes": record.get("org_unit_codes") or [],
+            "can_read_confidential": record.get("can_read_confidential"),
         }
 
     def list_public_accounts(self) -> List[Dict[str, Any]]:
@@ -88,6 +102,8 @@ class AuthService:
             rec = self.user_admin.get_auth_record(uname)
             if not rec or not rec.get("is_active"):
                 return None
+            if not hmac.compare_digest(str(payload.get("pwd") or ""), _password_mark(rec.get("password_hash"))):
+                return None
             return self._enrich_user(rec)
         except Exception:
             return None
@@ -117,6 +133,7 @@ class AuthService:
                 "role": user["role_name"],
                 "branch": user["branch_id"],
                 "can_view_pii": bool(user.get("can_view_pii")),
+                "pwd": _password_mark(rec["password_hash"]),
                 "iat": now,
                 "exp": now + TOKEN_TTL_SECONDS,
             }

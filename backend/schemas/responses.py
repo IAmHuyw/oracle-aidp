@@ -21,6 +21,9 @@ class CurrentUserDTO(BaseModel):
     branch_id: str = "HN01"
     can_view_pii: int = 0
     is_active: bool = True
+    org_unit_codes: List[str] = []
+    can_read_confidential: Optional[bool] = None
+    permissions: Dict[str, Any] = {}
     capabilities: Dict[str, Any] = {}
 
 
@@ -165,7 +168,112 @@ class CustomerListResponseDTO(BaseModel):
 
     user: CurrentUserDTO
     total: int = 0
+    page: int = 1
+    page_size: int = 50
+    total_pages: int = 1
     filtered_aum_bn: float = 0.0
     summary_kpis: List[Dict[str, Any]] = []
     filter_options: Dict[str, Any] = {}
     customers: List[CustomerListItemDTO] = []
+
+
+class ToolDTO(BaseModel):
+    code: str
+    label: str
+    kind: str
+    enabled: bool
+    agents: list[str]
+    declaration: dict[str, Any]
+
+
+class OperationDTO(BaseModel):
+    message: str
+
+
+class MenuDTO(BaseModel):
+    role: str
+    tabs: list[str]
+    hidden: list[str]
+    default_tab: str
+
+
+class ComparisonDTO(BaseModel):
+    cif: str
+    full_name: str
+    branch_id: str
+    core: Optional[float]
+    crm: Optional[float]
+    differences: list[str]
+    as_of: str
+
+
+class AttemptDTO(BaseModel):
+    request_id: str
+    trace_id: str
+    feature: str
+    model: str
+    attempt: int
+    status: int
+    latency_ms: int
+    tokens: int
+    created_at: str
+
+
+class MetricsDTO(BaseModel):
+    requests: int
+    successes: int
+    blocked: int
+    attempts: int
+    tokens: int
+    estimated_cost: Optional[float]
+
+
+class GroupDTO(BaseModel):
+    group_name: str
+    members: list[str]
+
+
+class GrantDTO(BaseModel):
+    doc_id: int
+    subject_type: str
+    subject_value: str
+    action: str
+    effect: str
+
+
+class AccessDTO(BaseModel):
+    action: str
+    allowed: bool
+    scope: list[str]
+    reason: str
+
+
+class SourceDTO(BaseModel):
+    source: str
+    connected: Optional[bool] = None
+    enabled: Optional[bool] = None
+    mode: Optional[str] = None
+    minutes: Optional[int] = None
+    last_run: Optional[str] = None
+
+
+class JobDTO(BaseModel):
+    id: int
+    run_id: Optional[int] = None
+    filename: str
+    status: str
+    doc_id: Optional[int] = None
+    error: Optional[str] = None
+    updated_at: str
+    source: Optional[str] = None
+    retryable: Optional[bool] = None
+
+
+class RunDTO(BaseModel):
+    id: int
+    actor: str
+    files: int
+    pending: int
+    created_at: str
+    source: Optional[str] = None
+    filename: Optional[str] = None

@@ -59,7 +59,8 @@ export default function LoginPage({ onLoginSuccess }) {
 
   const fillAccount = (uname) => {
     setUsername(uname)
-    setPassword('VietABank@2026')
+    // Demo convenience only: stripped from production bundles
+    setPassword(import.meta.env.DEV ? 'VietABank@2026' : '')
     setError('')
   }
 
@@ -133,7 +134,7 @@ export default function LoginPage({ onLoginSuccess }) {
         {/* Minimal understated system title in upper sky */}
         <div className="relative z-10 px-10 xl:px-14 pt-9 xl:pt-11">
           <div
-            className="text-[11px] font-bold uppercase tracking-[0.14em] transition-colors duration-500"
+            className="text-xs font-bold uppercase tracking-[0.14em] transition-colors duration-500"
             style={{ color: isDark ? 'rgba(147, 197, 253, 0.85)' : 'rgba(21, 52, 107, 0.80)' }}
           >
             VietABank · Customer 360°
@@ -199,17 +200,13 @@ export default function LoginPage({ onLoginSuccess }) {
 
         <div className="w-full max-w-[360px] mx-auto my-auto py-3 lg:py-8 space-y-6 fade-up">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2 mb-2.5">
-              <span className="h-1 w-7 rounded-full" style={{ backgroundColor: T.accent }} />
-              <span className="h-1 w-2.5 rounded-full" style={{ backgroundColor: isDark ? '#60a5fa' : T.primary }} />
-            </div>
             <h2
               className="text-[26px] font-extrabold tracking-tight leading-tight"
               style={{ color: T.textHeading }}
             >
               Đăng nhập
             </h2>
-            <p className="text-[13px]" style={{ color: T.textMuted }}>
+            <p className="text-[13.5px]" style={{ color: T.textMuted }}>
               Sử dụng tài khoản cán bộ nội bộ VietABank.
             </p>
           </div>
@@ -277,12 +274,9 @@ export default function LoginPage({ onLoginSuccess }) {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3 rounded-xl text-sm font-bold text-white shadow-md transition hover:brightness-110 active:scale-[0.99] disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2 mt-1"
+              className="w-full py-3 rounded-xl text-sm font-bold text-white transition hover:brightness-110 active:scale-[0.99] disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2 mt-1"
               style={{
-                background: isDark
-                  ? 'linear-gradient(135deg, #2d68d8 0%, #1e4485 100%)'
-                  : 'linear-gradient(135deg, #1e4485 0%, #132e61 100%)',
-                boxShadow: isDark ? '0 8px 24px -6px rgba(45,104,216,0.45)' : '0 8px 20px -6px rgba(30,68,133,0.30)',
+                background: T.primary,
               }}
             >
               <span>{loading ? 'Đang xác thực...' : 'Đăng nhập'}</span>
@@ -320,7 +314,7 @@ export default function LoginPage({ onLoginSuccess }) {
                           key={u.id}
                           type="button"
                           onClick={() => setRoleUnitFilter(u.id)}
-                          className="px-2 py-0.5 rounded-md text-[10.5px] font-bold border transition cursor-pointer"
+                          className="px-2 py-0.5 rounded-md text-xs font-bold border transition cursor-pointer"
                           style={{
                             backgroundColor: active ? T.primary : T.cardBg,
                             borderColor: active ? T.primary : T.cardBorder,
@@ -345,13 +339,13 @@ export default function LoginPage({ onLoginSuccess }) {
                           className="w-full text-left px-2.5 py-2 rounded-xl border bg-[#f6f9fd] hover:bg-[#e8effa] hover:border-[#1e4485] transition cursor-pointer"
                           style={{ borderColor: T.cardBorder }}
                         >
-                          <div className="text-[11.5px] font-bold truncate" style={{ color: T.textHeading }}>
+                          <div className="text-xs font-bold truncate" style={{ color: T.textHeading }}>
                             {acc.display_name}
                           </div>
-                          <div className="text-[10px] font-mono truncate" style={{ color: T.primaryDark }}>
+                          <div className="text-xs font-mono truncate" style={{ color: T.primaryDark }}>
                             {acc.username} · {acc.branch_id === 'ALL' ? 'Hội sở' : acc.branch_id}
                           </div>
-                          <div className="text-[10px] truncate" style={{ color: T.textMuted }}>
+                          <div className="text-xs truncate" style={{ color: T.textMuted }}>
                             {acc.title}
                             {acc.can_view_pii ? '' : ' · Che PII'}
                           </div>
@@ -365,7 +359,7 @@ export default function LoginPage({ onLoginSuccess }) {
         </div>
 
         <div
-          className="text-[11px] pt-4 border-t"
+          className="text-xs pt-4 border-t"
           style={{ borderColor: T.divider, color: T.textLight }}
         >
           © 2026 Ngân hàng TMCP Việt Á (VietABank)

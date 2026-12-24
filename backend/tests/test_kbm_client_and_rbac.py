@@ -31,9 +31,8 @@ def test_build_kbm_headers_restricts_rm_from_confidential():
 def test_rbac_kbm_permissions():
     assert "kbm" in get_role_permissions("HO_ADMIN")["tabs"]
     assert "kbm" in get_role_permissions("BRANCH_RM")["tabs"]
-    assert "kbm" in get_role_permissions("BRANCH_TELESALES")["tabs"]
+    assert "kbm" in get_role_permissions("DATA_ANALYST")["tabs"]
     assert has_capability("HO_ADMIN", "manage_kb") is True
     assert has_capability("BRANCH_MANAGER", "manage_kb") is True
     assert has_capability("BRANCH_RM", "manage_kb") is False
-    assert has_capability("BRANCH_TELESALES", "manage_kb") is False
     assert has_capability("DATA_ANALYST", "manage_kb") is False

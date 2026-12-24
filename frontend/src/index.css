@@ -2,12 +2,19 @@
 
 :root {
   color-scheme: light;
+  --vab-warning-dark: var(--vab-warning);
+  --vab-series-1: #214981;
+  --vab-series-2: #388080;
+  --vab-series-3: #7587a3;
+  --vab-series-4: #a37a49;
+  --vab-series-5: #567bb1;
+  --vab-series-6: #697988;
   --vab-primary: #1e4485;
   --vab-primary-dark: #153366;
   --vab-primary-light: #e8effa;
   --vab-accent: #ec2227;
   --vab-accent-dark: #c4191e;
-  --vab-accent-bg: #fdecec;
+  --vab-accent-bg: #fcf0ef;
   --vab-sidebar-bg: #0e2248;
   --vab-sidebar-border: rgba(255, 255, 255, 0.10);
   --vab-page-bg: #f3f6fb;
@@ -20,29 +27,39 @@
   --vab-text-heading: #0f1f3d;
   --vab-text-body: #25354f;
   --vab-text-secondary: #4b5f7c;
-  --vab-text-muted: #6c7f9c;
-  --vab-text-light: #94a3b8;
+  --vab-text-muted: #5e708a;
+  --vab-text-light: #708198;
   --vab-success: #0f9d68;
   --vab-success-dark: #0b744d;
-  --vab-success-bg: #e3f6ee;
+  --vab-success-bg: #edf6f2;
   --vab-error: #ec2227;
   --vab-error-dark: #b91c1c;
-  --vab-error-bg: #fdecec;
+  --vab-error-bg: #fcf0ef;
   --vab-warning: #b45309;
-  --vab-warning-bg: #fef3c7;
+  --vab-warning-bg: #fcf5e9;
   --vab-blue: #1e4485;
   --vab-blue-bg: #e8effa;
-  --vab-purple: #6d48c7;
-  --vab-purple-bg: #efeafc;
-  --vab-teal: #0d9488;
-  --vab-teal-bg: #dff5f2;
+  --vab-purple: #455f85;
+  --vab-purple-bg: #edf1f7;
+  --vab-teal: #376f73;
+  --vab-teal-bg: #ebf2f3;
   --vab-gold: #b45309;
-  --vab-gold-bg: #fef3c7;
+  --vab-gold-bg: #fcf5e9;
+  --vab-input-bg: #ffffff;
+  --vab-amber-border: #fcd34d;
+  --vab-gray-bg: #f1f5f9;
+  --vab-gray-text: #475569;
 }
 
 html.dark {
   color-scheme: dark;
-  --vab-primary: #2d68d8;
+  --vab-series-1: #5a8fd6;
+  --vab-series-2: #5fb3ad;
+  --vab-series-3: #99a8be;
+  --vab-series-4: #cfa875;
+  --vab-series-5: #668fd1;
+  --vab-series-6: #8b9ead;
+  --vab-primary: #2563eb;
   --vab-primary-dark: #93c5fd;
   --vab-primary-light: rgba(59, 130, 246, 0.16);
   --vab-accent: #f0383d;
@@ -72,12 +89,16 @@ html.dark {
   --vab-warning-bg: rgba(245, 158, 11, 0.16);
   --vab-blue: #60a5fa;
   --vab-blue-bg: rgba(59, 130, 246, 0.16);
-  --vab-purple: #a78bfa;
-  --vab-purple-bg: rgba(139, 92, 246, 0.16);
-  --vab-teal: #2dd4bf;
-  --vab-teal-bg: rgba(20, 184, 166, 0.16);
+  --vab-purple: #adc5e6;
+  --vab-purple-bg: rgba(148, 173, 210, .13);
+  --vab-teal: #86bdbf;
+  --vab-teal-bg: rgba(134, 189, 191, .12);
   --vab-gold: #fbbf24;
   --vab-gold-bg: rgba(245, 158, 11, 0.16);
+  --vab-input-bg: #0b1426;
+  --vab-amber-border: rgba(251, 191, 36, 0.35);
+  --vab-gray-bg: rgba(148, 163, 184, 0.14);
+  --vab-gray-text: #cbd5e1;
 }
 
 @layer base {
@@ -93,10 +114,33 @@ html.dark {
     background-color: var(--vab-page-bg);
     color: var(--vab-text-heading);
     font-size: 14px;
+    line-height: 1.5;
     font-feature-settings: "ss01" on, "cv11" on;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     transition: background-color 0.25s ease, color 0.25s ease;
+  }
+
+  /* Subtle keyboard-only focus indicator for buttons/links (never draws boxy outlines around text inputs) */
+  button:focus-visible,
+  a:focus-visible,
+  [role="button"]:focus-visible,
+  [tabindex]:not([tabindex="-1"]):focus-visible {
+    outline: 2px solid rgba(30, 68, 133, 0.45);
+    outline-offset: 2px;
+  }
+
+  html.dark button:focus-visible,
+  html.dark a:focus-visible,
+  html.dark [role="button"]:focus-visible,
+  html.dark [tabindex]:not([tabindex="-1"]):focus-visible {
+    outline-color: rgba(96, 165, 250, 0.55);
+  }
+
+  input:focus,
+  textarea:focus,
+  select:focus {
+    outline: none;
   }
 }
 
@@ -188,12 +232,108 @@ html.dark .recharts-tooltip-label {
 }
 
 .lbl {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--vab-text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--vab-text-secondary);
 }
+
+/* Unified underline page tab bar across the entire VietABank C360 app */
+.vab-page-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--vab-card-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.vab-page-tabs::-webkit-scrollbar {
+  display: none;
+}
+.vab-page-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 14px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--vab-text-secondary);
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+.vab-page-tab:hover {
+  color: var(--vab-text-heading);
+}
+.vab-page-tab.is-active {
+  color: var(--vab-primary);
+  border-bottom-color: var(--vab-primary);
+  font-weight: 700;
+}
+html.dark .vab-page-tab.is-active {
+  color: var(--vab-primary-dark);
+  border-bottom-color: var(--vab-primary-dark);
+}
+.vab-page-tab-cnt {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--vab-warm-bg);
+  color: var(--vab-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.vab-page-tab.is-active .vab-page-tab-cnt {
+  background: var(--vab-primary-light);
+  color: var(--vab-primary-dark);
+}
+
+/* Keep the row action column visible when a wide table scrolls sideways */
+@media (min-width: 640px) {
+  .vab-sticky-action {
+    position: sticky;
+    right: 0;
+    z-index: 1;
+    background-color: var(--vab-card-bg);
+  }
+  tr:hover > td.vab-sticky-action {
+    background-color: var(--vab-card-hover);
+  }
+}
+@media (min-width: 640px) and (max-width: 1399px) {
+  .vab-sticky-action {
+    box-shadow: -8px 0 8px -8px rgba(15, 31, 61, 0.2);
+  }
+}
+
+/* Clean status dot (replaces noisy filled pills for normal/healthy statuses) */
+.vab-status-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--vab-text-body);
+  white-space: nowrap;
+}
+.vab-status-dot::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--vab-text-muted);
+}
+.vab-status-dot.ok::before { background: var(--vab-success); }
+.vab-status-dot.warn::before { background: var(--vab-warning); }
+.vab-status-dot.err::before { background: var(--vab-error); }
+.vab-status-dot.info::before { background: var(--vab-primary); }
 
 thead th,
 th.lbl {
@@ -241,4 +381,64 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 
 .fade-up {
   animation: fadeUp 0.22s ease;
+}
+
+/* Skeleton pulse block */
+.vab-skeleton {
+  background: linear-gradient(90deg, var(--vab-warm-bg) 25%, var(--vab-divider) 50%, var(--vab-warm-bg) 75%);
+  background-size: 200% 100%;
+  animation: vabShimmer 1.4s ease-in-out infinite;
+  border-radius: 0.5rem;
+}
+
+@keyframes vabShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+/* Respect user preference for reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .fade-up,
+  .vab-skeleton {
+    animation: none !important;
+  }
+}
+
+/* A cited document is docked beside the app. The transform makes fixed drawers stay inside the app's half. */
+html.vab-doc-docked #root {
+  width: 54vw;
+  transform: translateZ(0);
+}
+
+html.vab-doc-docked #root > div {
+  width: 100%;
+}
+
+html.vab-doc-docked .kbm-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  z-index: 850;
+  width: 440px;
+  max-width: 100%;
+}
+
+::highlight(vab-quote) {
+  background-color: #fde047;
+  color: #111827;
+}
+
+.vab-quote-block {
+  background-color: #fde047 !important;
 }

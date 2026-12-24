@@ -67,7 +67,15 @@ export default function SmartNoteWorkspace({
   const [incidentDetected, setIncidentDetected] = useState(false)
   const [incidentReason, setIncidentReason] = useState('')
   const [triggerSuppression, setTriggerSuppression] = useState(false)
+  const [classification, setClassification] = useState('GUIDE') // INCIDENT | VERIFY | GUIDE
+  const [aiInitialClassification, setAiInitialClassification] = useState('')
+  const [overrideReason, setOverrideReason] = useState('')
   const [aiEngine, setAiEngine] = useState('')
+
+  const SEV_RANK = { INCIDENT: 3, VERIFY: 2, GUIDE: 1 }
+  const isDowngraded =
+    Boolean(aiInitialClassification) &&
+    (SEV_RANK[classification] || 1) < (SEV_RANK[aiInitialClassification] || 1)
 
   // Recent saved notes
   const [savedNotes, setSavedNotes] = useState([])
@@ -160,6 +168,9 @@ export default function SmartNoteWorkspace({
     setIncidentDetected(false)
     setIncidentReason('')
     setTriggerSuppression(false)
+    setClassification('GUIDE')
+    setAiInitialClassification('')
+    setOverrideReason('')
   }
 
   const handleAnalyze = async () => {
@@ -178,9 +189,17 @@ export default function SmartNoteWorkspace({
       setActions(res.actions || [])
       setRecommendedProducts(res.recommended_products || [])
       setSentiment(res.sentiment || 'Tích cực')
-      setIncidentDetected(Boolean(res.incident_detected))
-      setIncidentReason(res.incident_reason || '')
-      setTriggerSuppression(Boolean(res.incident_detected))
+      const txtLower = rawContent.toLowerCase()
+      const hasVerifyCue =
+        !res.incident_detected &&
+        (txtLower.includes('xác minh') || txtLower.includes('chưa nhận được') || txtLower.includes('trừ tiền'))
+      const initCls = res.incident_detected ? 'INCIDENT' : hasVerifyCue ? 'VERIFY' : 'GUIDE'
+      setIncidentDetected(Boolean(res.incident_detected) || hasVerifyCue)
+      setIncidentReason(res.incident_reason || (hasVerifyCue ? 'Phát hiện dấu hiệu giao dịch cần xác minh' : ''))
+      setClassification(initCls)
+      setAiInitialClassification(initCls)
+      setOverrideReason('')
+      setTriggerSuppression(initCls === 'INCIDENT' || initCls === 'VERIFY')
       setAiEngine(res.engine || '')
       setAnalyzed(true)
       showToast?.('AI đã phân tích xong ghi chú tương tác')
@@ -193,8 +212,13 @@ export default function SmartNoteWorkspace({
 
   const handleSave = async () => {
     if (!selectedCust || !rawContent.trim()) return
+    if (isDowngraded && !overrideReason.trim()) {
+      showToast?.('Vui lòng nhập lý do khi hạ mức cảnh báo sự cố.', 'error')
+      return
+    }
     setSaving(true)
     try {
+      const shouldSuppress = classification === 'INCIDENT' || classification === 'VERIFY'
       const res = await api.saveSmartNote({
         cif: String(selectedCust.cif),
         username,
@@ -211,11 +235,14 @@ export default function SmartNoteWorkspace({
         actions,
         recommended_products: recommendedProducts,
         sentiment,
-        trigger_suppression: triggerSuppression,
+        trigger_suppression: shouldSuppress,
+        classification,
+        ai_initial_classification: aiInitialClassification,
+        override_reason: overrideReason.trim(),
       })
       showToast?.(
-        triggerSuppression
-          ? `Đã lưu ${res.note.note_id} & KÍCH HOẠT Chặn bán (Điều 11) cho CIF ${selectedCust.cif}`
+        shouldSuppress
+          ? `Đã lưu ${res.note.note_id} & kích hoạt Chặn bán cho CIF ${selectedCust.cif}`
           : `Đã lưu Smart Note ${res.note.note_id} vào lịch sử tương tác`
       )
       await loadSavedNotes(selectedCust.cif)
@@ -251,7 +278,7 @@ export default function SmartNoteWorkspace({
                 <div className="text-xs font-bold truncate" style={{ color: T.textHeading }}>
                   {selectedCust.full_name}
                 </div>
-                <div className="text-[10.5px] font-mono" style={{ color: T.textMuted }}>
+                <div className="text-xs font-mono" style={{ color: T.textMuted }}>
                   CIF {selectedCust.cif} · {selectedCust.segment}
                 </div>
               </div>
@@ -267,10 +294,10 @@ export default function SmartNoteWorkspace({
             <button
               type="button"
               onClick={toggleVoiceRecording}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold border cursor-pointer"
               style={{
                 backgroundColor: recording ? T.errorBg : T.cardBg,
-                borderColor: recording ? T.error : '#f0b357',
+                borderColor: recording ? T.error : T.cardBorder,
                 color: recording ? T.error : T.primaryDark,
               }}
             >
@@ -302,7 +329,7 @@ export default function SmartNoteWorkspace({
           {analyzed && (
             <div className="space-y-2 pt-2 border-t" style={{ borderColor: T.divider }}>
               {incidentDetected && (
-                <div className="p-2.5 rounded-xl border text-[11px] space-y-1.5" style={{ backgroundColor: T.errorBg, borderColor: '#efc2b7', color: T.errorDark }}>
+                <div className="p-2.5 rounded-xl border text-xs space-y-1.5" style={{ backgroundColor: T.errorBg, borderColor: '#efc2b7', color: T.errorDark }}>
                   <div className="font-extrabold flex items-center gap-1">
                     <ShieldAlert className="w-3.5 h-3.5" /> Cảnh báo sự cố · Điều 11
                   </div>
@@ -319,7 +346,7 @@ export default function SmartNoteWorkspace({
                 </div>
               )}
               <div className="p-2.5 rounded-xl border text-xs" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
-                <div className="text-[10px] font-bold uppercase mb-1" style={{ color: T.textMuted }}>Tóm tắt AI</div>
+                <div className="text-xs font-bold uppercase mb-1" style={{ color: T.textMuted }}>Tóm tắt AI</div>
                 <p className="leading-relaxed" style={{ color: T.textBody }}>{aiSummary}</p>
               </div>
               <div className="text-xs flex items-center justify-between">
@@ -328,9 +355,9 @@ export default function SmartNoteWorkspace({
               </div>
               {actions.length > 0 && (
                 <div className="space-y-1">
-                  <div className="text-[10px] font-bold uppercase" style={{ color: T.textMuted }}>Đề xuất hành động</div>
+                  <div className="text-xs font-bold uppercase" style={{ color: T.textMuted }}>Đề xuất hành động</div>
                   {actions.map((a, i) => (
-                    <div key={i} className="text-[11px] flex gap-1.5" style={{ color: T.textBody }}>
+                    <div key={i} className="text-xs flex gap-1.5" style={{ color: T.textBody }}>
                       <span className="font-bold" style={{ color: T.primaryDark }}>{i + 1}.</span>
                       <span>{a}</span>
                     </div>
@@ -366,7 +393,7 @@ export default function SmartNoteWorkspace({
                 {selectedCust ? 'Khách hàng đang ghi nhận' : 'Chọn khách hàng'}
               </span>
               <span
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold"
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold"
                 style={{ backgroundColor: T.primaryLight, color: T.primary }}
               >
                 <Sparkles className="w-3 h-3" /> Trích xuất AI
@@ -414,12 +441,12 @@ export default function SmartNoteWorkspace({
                     <span className="text-[14px] font-extrabold" style={{ color: T.textHeading }}>
                       {selectedCust.full_name}
                     </span>
-                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-white border" style={{ borderColor: T.cardBorder, color: T.textSecondary }}>
+                    <span className="text-xs font-mono px-2 py-0.5 rounded bg-white border" style={{ borderColor: T.cardBorder, color: T.textSecondary }}>
                       CIF {selectedCust.cif}
                     </span>
                     <SegmentPill segment={selectedCust.segment} />
                   </div>
-                  <div className="text-[11.5px] mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5" style={{ color: T.textMuted }}>
+                  <div className="text-xs mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5" style={{ color: T.textMuted }}>
                     <span>AUM: <strong style={{ color: T.textHeading }}>{fmtVnd(selectedCust.total_assets)}</strong></span>
                     <span>SĐT: <strong style={{ color: T.textBody }}>{selectedCust.phone}</strong></span>
                     <span>
@@ -436,7 +463,7 @@ export default function SmartNoteWorkspace({
                     setRawContent(DEFAULT_SAMPLE_TEXT)
                     showToast?.('Đã điền mẫu nội dung tư vấn')
                   }}
-                  className="text-[11px] font-bold px-3 py-1.5 rounded-lg border bg-white hover:bg-[#eef4fc] transition cursor-pointer"
+                  className="text-xs font-bold px-3 py-1.5 rounded-lg border bg-white hover:bg-[#eef4fc] transition cursor-pointer"
                   style={{ borderColor: T.cardBorder, color: T.primaryDark }}
                 >
                   Mẫu tư vấn
@@ -449,7 +476,7 @@ export default function SmartNoteWorkspace({
                     )
                     showToast?.('Đã điền mẫu tình huống sự cố để kiểm thử Guardrail Điều 11')
                   }}
-                  className="text-[11px] font-bold px-3 py-1.5 rounded-lg border bg-white hover:bg-[#fdecec] transition cursor-pointer"
+                  className="text-xs font-bold px-3 py-1.5 rounded-lg border bg-white hover:bg-[#fdecec] transition cursor-pointer"
                   style={{ borderColor: '#efc2b7', color: T.errorDark }}
                 >
                   Mẫu sự cố (Điều 11)
@@ -467,7 +494,10 @@ export default function SmartNoteWorkspace({
       {/* Main 2-Column Smart Note Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* LEFT COLUMN: Ghi nhận tương tác (6 cols) */}
-        <div className="lg:col-span-6 bg-white rounded-2xl border p-5 space-y-4" style={{ borderColor: T.cardBorder }}>
+        <div
+          className={`lg:col-span-6 bg-white rounded-2xl border ${lockedCustomer ? 'p-4' : 'p-5'} space-y-3.5`}
+          style={{ borderColor: T.cardBorder }}
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="w-1 h-5 rounded-xs" style={{ backgroundColor: T.primary }} />
@@ -476,7 +506,7 @@ export default function SmartNoteWorkspace({
               </h3>
             </div>
             <span
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold"
               style={{
                 backgroundColor: rawContent.trim() ? T.successBg : T.divider,
                 color: rawContent.trim() ? T.successDark : T.textMuted,
@@ -495,19 +525,19 @@ export default function SmartNoteWorkspace({
               <label className="lbl flex items-center gap-1 mb-1.5">
                 <Calendar className="w-3 h-3" /> Thời gian tương tác *
               </label>
-              <div className="flex gap-2">
+              <div className="flex gap-1.5">
                 <input
                   type="date"
                   value={intDate}
                   onChange={(e) => setIntDate(e.target.value)}
-                  className="flex-1 px-2.5 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
+                  className="min-w-0 flex-1 px-2 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
                   style={{ borderColor: T.cardBorder }}
                 />
                 <input
                   type="time"
                   value={intTime}
                   onChange={(e) => setIntTime(e.target.value)}
-                  className="w-24 px-2 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
+                  className="w-[88px] shrink-0 px-1.5 py-2 rounded-xl border bg-white focus:outline-none focus:border-[#1e4485]"
                   style={{ borderColor: T.cardBorder }}
                 />
               </div>
@@ -564,7 +594,7 @@ export default function SmartNoteWorkspace({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer disabled:opacity-40"
                 style={{
                   backgroundColor: recording ? T.errorBg : T.cardBg,
-                  borderColor: recording ? T.error : '#f0b357',
+                  borderColor: recording ? T.error : T.cardBorder,
                   color: recording ? T.error : T.primaryDark,
                 }}
               >
@@ -576,12 +606,15 @@ export default function SmartNoteWorkspace({
               rows={6}
               disabled={!selectedCust}
               value={rawContent}
-              onChange={(e) => setRawContent(e.target.value.slice(0, 2000))}
+              onChange={(e) => {
+                setRawContent(e.target.value.slice(0, 2000))
+                if (analyzed) setAnalyzed(false)
+              }}
               placeholder="Nhập nội dung cuộc gặp hoặc bấm ghi âm..."
               className="w-full text-xs leading-relaxed p-3 rounded-xl border bg-[#eef3fa] focus:bg-white focus:outline-none focus:border-[#1e4485]"
               style={{ borderColor: T.cardBorder, color: T.textBody }}
             />
-            <div className="flex items-center justify-between mt-1.5 text-[11px]" style={{ color: T.textMuted }}>
+            <div className="flex items-center justify-between mt-1.5 text-xs" style={{ color: T.textMuted }}>
               <span>AI tự động phân tích</span>
               <span className="tabular-nums font-semibold">{rawContent.length} / 2000</span>
             </div>
@@ -611,14 +644,14 @@ export default function SmartNoteWorkspace({
 
         {/* RIGHT COLUMN: AI phân tích (Editable, 6 cols) */}
         <div
-          className="lg:col-span-6 rounded-2xl border p-5 space-y-4"
+          className={`lg:col-span-6 rounded-2xl border ${lockedCustomer ? 'p-4' : 'p-5'} space-y-3.5`}
           style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder }}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <span
                 className="w-8 h-8 rounded-lg flex items-center justify-center"
-                style={{ backgroundColor: T.warningBg, color: T.warning }}
+                style={{ backgroundColor: T.warmBg, color: T.primaryDark }}
               >
                 <Sparkles className="w-4 h-4" />
               </span>
@@ -627,14 +660,14 @@ export default function SmartNoteWorkspace({
                   AI phân tích
                 </h3>
                 {aiEngine && (
-                  <div className="text-[10.5px]" style={{ color: T.textMuted }}>
+                  <div className="text-xs" style={{ color: T.textMuted }}>
                     {aiEngine}
                   </div>
                 )}
               </div>
             </div>
             <span
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold"
               style={{
                 backgroundColor: analyzed ? T.successBg : T.divider,
                 color: analyzed ? T.successDark : T.textMuted,
@@ -645,30 +678,85 @@ export default function SmartNoteWorkspace({
             </span>
           </div>
 
-          {/* Điều 11 Guardrail Banner if incident detected */}
-          {incidentDetected && (
-            <div
-              className="p-3.5 rounded-xl border space-y-2"
-              style={{ backgroundColor: T.errorBg, borderColor: '#efc2b7', color: T.errorDark }}
-            >
-              <div className="flex items-center gap-2 font-extrabold text-xs">
-                <ShieldAlert className="w-4 h-4 shrink-0" />
-                PHÁT HIỆN SỰ CỐ / KHIẾU NẠI — GUARDRAIL ĐIỀU 11
+          {/* 3-Level Incident Classification & Suppression Control */}
+          <div
+            className="p-3.5 rounded-xl border space-y-2.5 text-xs"
+            style={{
+              backgroundColor:
+                classification === 'INCIDENT'
+                  ? T.errorBg
+                  : classification === 'VERIFY'
+                  ? T.warningBg
+                  : T.warmBg,
+              borderColor:
+                classification === 'INCIDENT'
+                  ? '#efc2b7'
+                  : classification === 'VERIFY'
+                  ? '#e6c57a'
+                  : T.cardBorder,
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-extrabold flex items-center gap-1.5" style={{ color: classification === 'INCIDENT' ? T.errorDark : classification === 'VERIFY' ? T.warning : T.textHeading }}>
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                Phân loại xử lý (3 mức)
+              </span>
+              <div className="inline-flex gap-1.5 flex-wrap">
+                {[
+                  { id: 'INCIDENT', label: 'Sự cố khẩn (Chặn bán)' },
+                  { id: 'VERIFY', label: 'Cần xác minh (Tạm chặn)' },
+                  { id: 'GUIDE', label: 'Hướng dẫn DV' },
+                ].map((opt) => {
+                  const active = classification === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setClassification(opt.id)
+                        setTriggerSuppression(opt.id === 'INCIDENT' || opt.id === 'VERIFY')
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer"
+                      style={{
+                        backgroundColor: active
+                          ? opt.id === 'INCIDENT'
+                            ? T.error
+                            : opt.id === 'VERIFY'
+                            ? T.warning
+                            : T.primary
+                          : '#ffffff',
+                        borderColor: active ? 'transparent' : T.cardBorder,
+                        color: active ? '#ffffff' : T.textBody,
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
               </div>
-              <p className="text-xs leading-relaxed">{incidentReason}</p>
-              <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={triggerSuppression}
-                  onChange={(e) => setTriggerSuppression(e.target.checked)}
-                  className="accent-[#ec2227]"
-                />
-                Tự động mở phiếu sự cố & kích hoạt Chặn bán hàng khi lưu Smart Note
-              </label>
             </div>
-          )}
+            {incidentReason && (
+              <p className="leading-relaxed" style={{ color: classification === 'INCIDENT' ? T.errorDark : T.textSecondary }}>
+                {incidentReason}
+              </p>
+            )}
+            {isDowngraded && (
+              <div className="space-y-1 pt-1">
+                <label className="font-bold block" style={{ color: T.errorDark }}>
+                  Bắt buộc nhập lý do hạ mức cảnh báo so với AI *
+                </label>
+                <input
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  placeholder="VD: Đã xác nhận với KH không bị trừ tiền, chỉ hỏi quy trình..."
+                  className="w-full px-3 py-1.5 rounded-lg border bg-white"
+                  style={{ borderColor: '#efc2b7', color: T.textHeading }}
+                />
+              </div>
+            )}
+          </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className={`grid grid-cols-1 ${lockedCustomer ? '' : 'md:grid-cols-2'} gap-3.5 text-xs`}>
             {/* Left sub-column */}
             <div className="space-y-3.5">
               <div>
@@ -690,7 +778,7 @@ export default function SmartNoteWorkspace({
                   onChange={(e) => setCustomerNeed(e.target.value)}
                   placeholder="Chưa có dữ liệu"
                   className="w-full px-3 py-2 rounded-xl border bg-white font-bold focus:outline-none"
-                  style={{ borderColor: T.cardBorder, color: T.warning }}
+                  style={{ borderColor: T.cardBorder, color: T.textBody }}
                 />
               </div>
 
@@ -701,8 +789,8 @@ export default function SmartNoteWorkspace({
                     {interestedProducts.map((tag) => (
                       <span
                         key={tag}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold"
-                        style={{ backgroundColor: T.warningBg, color: T.warning }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold"
+                        style={{ backgroundColor: T.warmBg, color: T.primaryDark }}
                       >
                         {tag}
                         <button
@@ -726,7 +814,7 @@ export default function SmartNoteWorkspace({
                     <button
                       type="button"
                       onClick={addProductTag}
-                      className="px-2 py-1 rounded-md text-[11px] font-bold"
+                      className="px-2 py-1 rounded-md text-xs font-bold"
                       style={{ backgroundColor: T.warmBg, color: T.primaryDark }}
                     >
                       + Thêm
@@ -745,7 +833,7 @@ export default function SmartNoteWorkspace({
                     className="flex-1 font-extrabold tabular-nums focus:outline-none"
                     style={{ color: T.textHeading }}
                   />
-                  <span className="text-[11px] font-bold" style={{ color: T.success }}>
+                  <span className="text-xs font-bold" style={{ color: T.success }}>
                     VND ({fmtVnd(expectedValue)})
                   </span>
                 </div>
@@ -767,7 +855,7 @@ export default function SmartNoteWorkspace({
                       }}
                     >
                       <span
-                        className="w-5 h-5 rounded-md flex items-center justify-center text-[10.5px] font-extrabold text-white shrink-0"
+                        className="w-5 h-5 rounded-md flex items-center justify-center text-xs font-extrabold text-white shrink-0"
                         style={{ backgroundColor: T.primary }}
                       >
                         {idx + 1}
@@ -794,8 +882,8 @@ export default function SmartNoteWorkspace({
                   <button
                     type="button"
                     onClick={() => setActions([...actions, ''])}
-                    className="w-full py-1.5 rounded-xl border border-dashed text-[11.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer bg-white hover:bg-[#f5f8fd]"
-                    style={{ borderColor: '#f0b357', color: T.primaryDark }}
+                    className="w-full py-1.5 rounded-xl border border-dashed text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer bg-white hover:bg-[#f5f8fd]"
+                    style={{ borderColor: T.cardBorder, color: T.primaryDark }}
                   >
                     <Plus className="w-3.5 h-3.5" /> Thêm hành động
                   </button>
@@ -845,8 +933,8 @@ export default function SmartNoteWorkspace({
                   <button
                     type="button"
                     onClick={() => setRecommendedProducts([...recommendedProducts, { icon: '⭐', title: '' }])}
-                    className="w-full py-1.5 rounded-xl border border-dashed text-[11.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer bg-white hover:bg-[#f5f8fd]"
-                    style={{ borderColor: '#f0b357', color: T.primaryDark }}
+                    className="w-full py-1.5 rounded-xl border border-dashed text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer bg-white hover:bg-[#f5f8fd]"
+                    style={{ borderColor: T.cardBorder, color: T.primaryDark }}
                   >
                     <Plus className="w-3.5 h-3.5" /> Thêm sản phẩm gợi ý
                   </button>
@@ -858,17 +946,17 @@ export default function SmartNoteWorkspace({
           <div className="flex items-center justify-end gap-2 pt-3 border-t" style={{ borderColor: T.divider }}>
             <button
               type="button"
-              disabled={!selectedCust || !rawContent.trim() || saving}
+              disabled={!selectedCust || !rawContent.trim() || saving || (isDowngraded && !overrideReason.trim())}
               onClick={handleSave}
               className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-bold text-white shadow-xs transition hover:opacity-95 disabled:opacity-40 cursor-pointer"
-              style={{ backgroundColor: triggerSuppression ? T.error : T.success }}
+              style={{ backgroundColor: triggerSuppression ? T.error : T.primary }}
             >
               <Save className="w-4 h-4" />
               {saving
                 ? 'Đang lưu...'
                 : triggerSuppression
-                ? 'Lưu Smart Note & Kích hoạt Chặn bán (Điều 11)'
-                : 'Lưu Smart Note vào CRM'}
+                ? 'Lưu Smart Note & Kích hoạt Chặn bán'
+                : 'Lưu Smart Note'}
             </button>
           </div>
         </div>
@@ -897,22 +985,22 @@ export default function SmartNoteWorkspace({
                   <span className="font-extrabold" style={{ color: T.textHeading }}>
                     {sn.full_name} <span className="font-mono font-normal text-[#6c7f9c]">({sn.cif})</span>
                   </span>
-                  <span className="text-[10.5px] font-mono" style={{ color: T.textMuted }}>
+                  <span className="text-xs font-mono" style={{ color: T.textMuted }}>
                     {sn.interaction_date} {sn.interaction_time}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border" style={{ borderColor: T.cardBorder, color: T.primaryDark }}>
+                  <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-white border" style={{ borderColor: T.cardBorder, color: T.primaryDark }}>
                     {sn.customer_need || sn.interaction_type}
                   </span>
                   {sn.expected_value > 0 && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold" style={{ backgroundColor: T.successBg, color: T.successDark }}>
+                    <span className="px-2 py-0.5 rounded-full text-xs font-bold" style={{ backgroundColor: T.successBg, color: T.successDark }}>
                       Dự kiến {fmtVnd(sn.expected_value)}
                     </span>
                   )}
                   {sn.trigger_suppression === 1 && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold" style={{ backgroundColor: '#ffffff', color: T.errorDark }}>
-                      Đã kích hoạt Điều 11
+                    <span className="px-2 py-0.5 rounded-full text-xs font-bold" style={{ backgroundColor: '#ffffff', color: T.errorDark }}>
+                      Đã chặn bán
                     </span>
                   )}
                 </div>

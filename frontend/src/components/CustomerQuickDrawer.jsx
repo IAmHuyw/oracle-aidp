@@ -5,6 +5,7 @@ import {
   Building2,
   CheckCircle2,
   CreditCard,
+  FileEdit,
   Landmark,
   Lock,
   Mail,
@@ -18,14 +19,9 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { fmtVnd } from '../lib/format'
 import { T } from '../lib/theme'
-
-function fmtVnd(amount) {
-  const val = Number(amount || 0)
-  if (val >= 1e9) return `${(val / 1e9).toFixed(2)} tỷ`
-  if (val >= 1e6) return `${(val / 1e6).toFixed(1)} tr`
-  return `${val.toLocaleString('vi-VN')} đ`
-}
+import { Drawer } from './OverlayPrimitives'
 
 const CARD_STATUS_VN = {
   ACTIVE: { label: 'Đang hoạt động', bg: 'var(--vab-success-bg)', color: 'var(--vab-success-dark)' },
@@ -38,8 +34,10 @@ const CARD_STATUS_VN = {
 export default function CustomerQuickDrawer({
   cif,
   username,
+  canCreateSmartNote = true,
   onClose,
   onOpenFull360,
+  onOpenSmartNote,
   onAskAboutCustomer,
 }) {
   const [data, setData] = useState(null)
@@ -72,15 +70,6 @@ export default function CustomerQuickDrawer({
     }
   }, [cif, username])
 
-  useEffect(() => {
-    if (!cif) return
-    const onKey = (e) => {
-      if (e.key === 'Escape') onClose?.()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [cif, onClose])
-
   if (!cif) return null
 
   const p = data?.profile || null
@@ -98,32 +87,16 @@ export default function CustomerQuickDrawer({
     .join('')
     .toUpperCase()
 
-  const segColors = {
-    Priority: { bg: '#fef3c7', color: '#92400e', border: '#fcd34d' },
-    Affluent: { bg: '#e8effa', color: '#1e4485', border: '#b8cce8' },
-    Mass: { bg: 'var(--vab-warm-bg)', color: 'var(--vab-text-secondary)', border: 'var(--vab-card-border)' },
-  }
-  const segStyle = segColors[p?.segment] || segColors.Mass
+  const segStyle = { bg: T.grayBg, color: T.grayText, border: T.cardBorder }
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
-      {/* Subtle click-away backdrop */}
-      <div
-        className="fixed inset-0 bg-slate-900/30 backdrop-blur-[1.5px] transition-opacity"
-        onClick={onClose}
-      />
-
-      {/* Right Side Drawer */}
-      <aside
-        className="relative z-10 w-full sm:w-[460px] lg:w-[500px] h-full flex flex-col border-l shadow-2xl overflow-hidden"
-        style={{
-          backgroundColor: T.cardBg,
-          borderColor: T.cardBorder,
-        }}
-        role="dialog"
-        aria-label={`Hồ sơ khách hàng CIF ${cif}`}
-      >
-        {/* Top Header */}
+    <Drawer
+      open={Boolean(cif)}
+      onClose={onClose}
+      ariaLabel={`Hồ sơ khách hàng CIF ${cif}`}
+      widthClass="w-full sm:w-[460px] lg:w-[500px]"
+    >
+      {/* Top Header */}
         <div
           className="px-5 py-4 flex items-start justify-between gap-3 shrink-0"
           style={{
@@ -135,9 +108,7 @@ export default function CustomerQuickDrawer({
             <div
               className="w-11 h-11 rounded-2xl flex items-center justify-center font-extrabold text-sm text-white shrink-0 shadow-xs"
               style={{
-                background: isSuppressed
-                  ? 'linear-gradient(135deg, #c0392b, #e74c3c)'
-                  : 'linear-gradient(135deg, #1e4485, #3a6bc5)',
+                background: T.primary,
               }}
             >
               {loading ? '…' : initials}
@@ -149,7 +120,7 @@ export default function CustomerQuickDrawer({
                 </h2>
                 {p?.segment && (
                   <span
-                    className="text-[10px] font-extrabold px-2 py-0.5 rounded-full border shrink-0"
+                    className="text-xs font-extrabold px-2 py-0.5 rounded-full border shrink-0"
                     style={{
                       backgroundColor: segStyle.bg,
                       color: segStyle.color,
@@ -160,8 +131,8 @@ export default function CustomerQuickDrawer({
                   </span>
                 )}
               </div>
-              <div className="text-[11.5px] mt-0.5 flex items-center gap-2 flex-wrap" style={{ color: T.textMuted }}>
-                <span className="font-mono font-bold" style={{ color: T.primary }}>
+              <div className="text-xs mt-0.5 flex items-center gap-2 flex-wrap" style={{ color: T.textMuted }}>
+                <span className="tabular-nums font-bold" style={{ color: T.primary }}>
                   CIF {cif}
                 </span>
                 {p?.branch_id && (
@@ -233,11 +204,11 @@ export default function CustomerQuickDrawer({
                   style={{ backgroundColor: T.errorBg, borderColor: '#efc2b7' }}
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: T.errorDark }} />
-                  <div className="text-[11.5px] leading-relaxed" style={{ color: T.errorDark }}>
+                  <div className="text-xs leading-relaxed" style={{ color: T.errorDark }}>
                     <div className="font-extrabold">CHẶN BÁN HÀNG — ĐIỀU 11</div>
                     <div className="mt-0.5">
                       Đang có sự cố mở{' '}
-                      <code className="font-mono font-bold px-1 rounded bg-white/60">
+                      <code className="tabular-nums font-bold px-1 rounded bg-white/60">
                         {p.open_ticket_id || 'INC-OPEN'}
                       </code>
                       {p.open_incident_purpose ? ` (${p.open_incident_purpose})` : ''}. Tuyệt đối không chào bán cho đến khi xử lý xong và qua 48h hạ nhiệt.
@@ -246,7 +217,7 @@ export default function CustomerQuickDrawer({
                 </div>
               ) : Number(p.post_incident_ready || 0) > 0 ? (
                 <div
-                  className="rounded-xl px-3 py-2.5 border flex items-center gap-2 text-[11.5px] font-semibold"
+                  className="rounded-xl px-3 py-2.5 border flex items-center gap-2 text-xs font-semibold"
                   style={{ backgroundColor: T.successBg, borderColor: '#b8e4cf', color: T.successDark }}
                 >
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -254,7 +225,7 @@ export default function CustomerQuickDrawer({
                 </div>
               ) : (
                 <div
-                  className="rounded-xl px-3 py-2 border flex items-center justify-between gap-2 text-[11.5px]"
+                  className="rounded-xl px-3 py-2 border flex items-center justify-between gap-2 text-xs"
                   style={{ backgroundColor: T.successBg, borderColor: '#b8e4cf', color: T.successDark }}
                 >
                   <span className="inline-flex items-center gap-1.5 font-bold">
@@ -262,7 +233,7 @@ export default function CustomerQuickDrawer({
                     Hồ sơ sạch · Sẵn sàng tư vấn
                   </span>
                   {p.days_to_next_maturity !== null && p.days_to_next_maturity !== undefined && p.days_to_next_maturity >= 0 && p.days_to_next_maturity <= 15 && (
-                    <span className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                    <span className="text-xs font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
                       Đáo hạn còn {p.days_to_next_maturity} ngày
                     </span>
                   )}
@@ -270,39 +241,40 @@ export default function CustomerQuickDrawer({
               )}
 
               {/* 3 Financial KPI Cards */}
-              <div className="grid grid-cols-3 gap-2.5">
-                <div className="rounded-xl p-3 border" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
-                  <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: T.textMuted }}>
+              {/* 3 Financial KPI Summary Strip */}
+              <div className="grid grid-cols-3 divide-x rounded-xl" style={{ backgroundColor: T.warmBg, borderColor: T.divider }}>
+                <div className="p-3">
+                  <div className="text-[12px] font-medium" style={{ color: T.textMuted }}>
                     Tổng tài sản
                   </div>
-                  <div className="text-[14px] font-extrabold mt-1" style={{ color: T.textHeading }}>
+                  <div className="text-[15px] font-bold tabular-nums mt-1" style={{ color: T.textHeading }}>
                     {fmtVnd(p.total_assets)}
                   </div>
-                  <div className="text-[10px] mt-0.5" style={{ color: T.textMuted }}>
+                  <div className="text-[11.5px] mt-0.5" style={{ color: T.textMuted }}>
                     AUM tổng hợp
                   </div>
                 </div>
 
-                <div className="rounded-xl p-3 border" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
-                  <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: T.textMuted }}>
+                <div className="p-3" style={{ borderColor: T.divider }}>
+                  <div className="text-[12px] font-medium" style={{ color: T.textMuted }}>
                     Tiền gửi
                   </div>
-                  <div className="text-[14px] font-extrabold mt-1" style={{ color: T.primary }}>
+                  <div className="text-[15px] font-bold tabular-nums mt-1" style={{ color: T.primary }}>
                     {fmtVnd(p.deposit_balance)}
                   </div>
-                  <div className="text-[10px] mt-0.5" style={{ color: T.textMuted }}>
+                  <div className="text-[11.5px] mt-0.5" style={{ color: T.textMuted }}>
                     {deposits.length} sổ · CASA {fmtVnd(p.casa_balance)}
                   </div>
                 </div>
 
-                <div className="rounded-xl p-3 border" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
-                  <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: T.textMuted }}>
+                <div className="p-3" style={{ borderColor: T.divider }}>
+                  <div className="text-[12px] font-medium" style={{ color: T.textMuted }}>
                     Tín dụng
                   </div>
-                  <div className="text-[14px] font-extrabold mt-1" style={{ color: T.textHeading }}>
+                  <div className="text-[15px] font-bold mt-1" style={{ color: T.textHeading }}>
                     Hạng {p.credit_rating || '—'}
                   </div>
-                  <div className="text-[10px] mt-0.5" style={{ color: T.textMuted }}>
+                  <div className="text-[11.5px] mt-0.5" style={{ color: T.textMuted }}>
                     {cards.length} thẻ · {loans.length} khoản vay
                   </div>
                 </div>
@@ -314,24 +286,24 @@ export default function CustomerQuickDrawer({
                 style={{ backgroundColor: T.primaryLight, borderColor: '#b8cce8' }}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider" style={{ color: T.primaryDark }}>
+                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-bold" style={{ color: T.primaryDark }}>
                     <Sparkles className="w-3.5 h-3.5" />
-                    Khuyến nghị AI (NBO / NBA)
+                    Gợi ý tư vấn AI
                   </span>
                   {!isSuppressed && p.propensity_score > 0 && (
                     <span
-                      className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full"
+                      className="text-[12px] font-semibold px-2 py-0.5 rounded-md tabular-nums"
                       style={{ backgroundColor: T.cardBg, color: T.primary }}
                     >
-                      Match {p.propensity_score}%
+                      Phù hợp {p.propensity_score}%
                     </span>
                   )}
                 </div>
-                <div className="text-[13px] font-extrabold" style={{ color: T.textHeading }}>
+                <div className="text-[13.5px] font-bold" style={{ color: T.textHeading }}>
                   {p.next_best_offer || 'Chăm sóc định kỳ'}
                 </div>
                 {p.rm_action_guidance && (
-                  <p className="text-[11.5px] leading-relaxed" style={{ color: T.textSecondary }}>
+                  <p className="text-[13px] leading-relaxed" style={{ color: T.textSecondary }}>
                     {p.rm_action_guidance}
                   </p>
                 )}
@@ -339,11 +311,11 @@ export default function CustomerQuickDrawer({
 
               {/* Inner Sub-tabs */}
               <div
-                className="flex items-center gap-1 p-1 rounded-xl border"
+                className="flex items-center gap-1 p-1 rounded-lg border"
                 style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}
               >
                 {[
-                  { id: 'overview', label: 'Thông tin & PII' },
+                  { id: 'overview', label: 'Thông tin liên hệ' },
                   { id: 'products', label: `Sản phẩm (${deposits.length + cards.length + loans.length})` },
                   { id: 'interactions', label: `Tương tác (${interactions.length})` },
                 ].map((tb) => {
@@ -353,11 +325,10 @@ export default function CustomerQuickDrawer({
                       key={tb.id}
                       type="button"
                       onClick={() => setInnerTab(tb.id)}
-                      className="flex-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-bold transition cursor-pointer"
+                      className="flex-1 px-2.5 py-1.5 rounded-md text-[12.5px] font-semibold transition cursor-pointer"
                       style={{
                         backgroundColor: active ? T.cardBg : 'transparent',
                         color: active ? T.primary : T.textSecondary,
-                        boxShadow: active ? '0 1px 3px rgba(15,23,42,0.08)' : 'none',
                       }}
                     >
                       {tb.label}
@@ -366,33 +337,33 @@ export default function CustomerQuickDrawer({
                 })}
               </div>
 
-              {/* Tab 1: Overview & Contact / PII */}
+              {/* Tab 1: Overview & Contact */}
               {innerTab === 'overview' && (
                 <div className="space-y-3">
-                  <div className="rounded-xl border p-3.5 space-y-2.5 text-[12px]" style={{ borderColor: T.cardBorder }}>
+                  <div className="rounded-xl border p-3.5 space-y-2.5 text-[13px]" style={{ borderColor: T.cardBorder }}>
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
+                      <span className="text-[12.5px] font-semibold" style={{ color: T.textMuted }}>
                         Thông tin định danh & Liên hệ
                       </span>
                       {p.pii_masked && (
                         <span
-                          className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full"
+                          className="inline-flex items-center gap-1 text-[12px] font-semibold px-2 py-0.5 rounded-md"
                           style={{ backgroundColor: T.warningBg, color: T.warning }}
                         >
-                          <Lock className="w-2.5 h-2.5" /> Đã che PII
+                          <Lock className="w-3 h-3" /> Đã ẩn thông tin nhạy cảm
                         </span>
                       )}
                     </div>
-                    <div className="grid grid-cols-2 gap-2.5 text-[11.5px]">
+                    <div className="grid grid-cols-2 gap-2.5 text-[13px]">
                       <div className="flex items-center gap-2 min-w-0">
                         <User className="w-3.5 h-3.5 shrink-0" style={{ color: T.textMuted }} />
-                        <span className="truncate" style={{ color: T.textBody }}>
-                          CCCD: <strong className="font-mono">{p.id_card || '—'}</strong>
+                        <span className="truncate tabular-nums" style={{ color: T.textBody }}>
+                          CCCD: <strong>{p.id_card || '—'}</strong>
                         </span>
                       </div>
                       <div className="flex items-center gap-2 min-w-0">
                         <Phone className="w-3.5 h-3.5 shrink-0" style={{ color: T.textMuted }} />
-                        <span className="truncate font-mono font-semibold" style={{ color: T.textBody }}>
+                        <span className="truncate tabular-nums font-semibold" style={{ color: T.textBody }}>
                           {p.phone || '—'}
                         </span>
                       </div>
@@ -412,13 +383,13 @@ export default function CustomerQuickDrawer({
                   </div>
 
                   {recon && (
-                    <div className="rounded-xl border p-3.5 space-y-1.5 text-[11.5px]" style={{ borderColor: T.cardBorder, backgroundColor: T.warmBg }}>
+                    <div className="rounded-xl border p-3.5 space-y-1.5 text-xs" style={{ borderColor: T.cardBorder, backgroundColor: T.warmBg }}>
                       <div className="flex items-center justify-between">
                         <span className="font-bold" style={{ color: T.textHeading }}>
                           Đối chiếu số dư Core – CRM
                         </span>
                         <span
-                          className="text-[10px] font-extrabold px-2 py-0.5 rounded-full"
+                          className="text-xs font-extrabold px-2 py-0.5 rounded-full"
                           style={{
                             backgroundColor: recon.matched ? T.successBg : T.warningBg,
                             color: recon.matched ? T.successDark : T.warning,
@@ -427,7 +398,7 @@ export default function CustomerQuickDrawer({
                           {recon.matched ? 'Khớp số dư' : `Lệch ${fmtVnd(Math.abs(recon.diff))}`}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between text-[11px]" style={{ color: T.textSecondary }}>
+                      <div className="flex items-center justify-between text-xs" style={{ color: T.textSecondary }}>
                         <span>Core: <strong>{fmtVnd(recon.core_balance)}</strong></span>
                         <span>CRM: <strong>{fmtVnd(recon.crm_balance)}</strong></span>
                       </div>
@@ -441,7 +412,7 @@ export default function CustomerQuickDrawer({
                 <div className="space-y-3">
                   {/* Deposits */}
                   <div className="space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
                       <Landmark className="w-3.5 h-3.5" /> Tiền gửi & Tiết kiệm ({deposits.length})
                     </div>
                     {deposits.length === 0 ? (
@@ -450,14 +421,14 @@ export default function CustomerQuickDrawer({
                       deposits.map((d) => (
                         <div
                           key={d.account_id}
-                          className="rounded-xl border p-2.5 flex items-center justify-between gap-2 text-[11.5px]"
+                          className="rounded-xl border p-2.5 flex items-center justify-between gap-2 text-xs"
                           style={{ borderColor: T.cardBorder, backgroundColor: T.warmBg }}
                         >
                           <div className="min-w-0">
                             <div className="font-bold truncate" style={{ color: T.textHeading }}>
                               {d.product_name || 'Tiền gửi có kỳ hạn'}
                             </div>
-                            <div className="text-[10.5px] font-mono" style={{ color: T.textMuted }}>
+                            <div className="text-xs tabular-nums" style={{ color: T.textMuted }}>
                               {d.account_id} · Đáo hạn: {d.maturity_date || 'KKH'} · LS {d.interest_rate}%
                             </div>
                           </div>
@@ -471,7 +442,7 @@ export default function CustomerQuickDrawer({
 
                   {/* Cards */}
                   <div className="space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
                       <CreditCard className="w-3.5 h-3.5" /> Thẻ ({cards.length})
                     </div>
                     {cards.length === 0 ? (
@@ -482,19 +453,19 @@ export default function CustomerQuickDrawer({
                         return (
                           <div
                             key={c.card_id}
-                            className="rounded-xl border p-2.5 flex items-center justify-between gap-2 text-[11.5px]"
+                            className="rounded-xl border p-2.5 flex items-center justify-between gap-2 text-xs"
                             style={{ borderColor: T.cardBorder, backgroundColor: T.warmBg }}
                           >
                             <div className="min-w-0">
                               <div className="font-bold truncate" style={{ color: T.textHeading }}>
                                 {c.card_type}
                               </div>
-                              <div className="text-[10.5px] font-mono" style={{ color: T.textMuted }}>
+                              <div className="text-xs tabular-nums" style={{ color: T.textMuted }}>
                                 {c.card_number_masked || c.card_id} · HM {fmtVnd(c.credit_limit)}
                               </div>
                             </div>
                             <span
-                              className="text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0"
+                              className="text-xs font-extrabold px-2 py-0.5 rounded-full shrink-0"
                               style={{ backgroundColor: st.bg, color: st.color }}
                             >
                               {st.label}
@@ -508,18 +479,18 @@ export default function CustomerQuickDrawer({
                   {/* Loans */}
                   {loans.length > 0 && (
                     <div className="space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
+                      <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
                         <Wallet className="w-3.5 h-3.5" /> Khoản vay ({loans.length})
                       </div>
                       {loans.map((l) => (
                         <div
                           key={l.loan_id}
-                          className="rounded-xl border p-2.5 flex items-center justify-between gap-2 text-[11.5px]"
+                          className="rounded-xl border p-2.5 flex items-center justify-between gap-2 text-xs"
                           style={{ borderColor: T.cardBorder, backgroundColor: T.warmBg }}
                         >
                           <div className="min-w-0">
                             <div className="font-bold truncate" style={{ color: T.textHeading }}>{l.loan_type}</div>
-                            <div className="text-[10.5px] font-mono" style={{ color: T.textMuted }}>
+                            <div className="text-xs tabular-nums" style={{ color: T.textMuted }}>
                               {l.loan_id} · LS {l.interest_rate}%
                             </div>
                           </div>
@@ -547,7 +518,7 @@ export default function CustomerQuickDrawer({
                         return (
                           <div
                             key={it.interaction_id || idx}
-                            className="rounded-xl border p-3 space-y-1 text-[11.5px]"
+                            className="rounded-xl border p-3 space-y-1 text-xs"
                             style={{
                               borderColor: isOpen ? '#efc2b7' : T.cardBorder,
                               backgroundColor: isOpen ? T.errorBg : T.warmBg,
@@ -557,11 +528,11 @@ export default function CustomerQuickDrawer({
                               <span className="font-bold" style={{ color: isOpen ? T.errorDark : T.textHeading }}>
                                 {it.purpose}
                               </span>
-                              <span className="text-[10px] font-mono shrink-0" style={{ color: T.textMuted }}>
+                              <span className="text-xs tabular-nums shrink-0" style={{ color: T.textMuted }}>
                                 {it.interaction_date} · {it.channel}
                               </span>
                             </div>
-                            <p className="text-[11px] leading-relaxed" style={{ color: isOpen ? T.errorDark : T.textSecondary }}>
+                            <p className="text-xs leading-relaxed" style={{ color: isOpen ? T.errorDark : T.textSecondary }}>
                               {String(it.notes || '').replace(/^\s*\[[^\]]+\]\s*/, '')}
                             </p>
                           </div>
@@ -570,18 +541,18 @@ export default function CustomerQuickDrawer({
                       {smartNotes.slice(0, 3).map((sn, idx) => (
                         <div
                           key={sn.note_id || idx}
-                          className="rounded-xl border p-3 space-y-1 text-[11.5px]"
+                          className="rounded-xl border p-3 space-y-1 text-xs"
                           style={{ borderColor: '#b8cce8', backgroundColor: T.primaryLight }}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-bold" style={{ color: T.primaryDark }}>
                               Smart Note · {sn.sentiment || 'Ghi nhận'}
                             </span>
-                            <span className="text-[10px] font-mono" style={{ color: T.textMuted }}>
+                            <span className="text-xs tabular-nums" style={{ color: T.textMuted }}>
                               {sn.interaction_date}
                             </span>
                           </div>
-                          <p className="text-[11px] leading-relaxed" style={{ color: T.textBody }}>
+                          <p className="text-xs leading-relaxed" style={{ color: T.textBody }}>
                             {sn.ai_summary || sn.raw_content}
                           </p>
                         </div>
@@ -597,7 +568,7 @@ export default function CustomerQuickDrawer({
         {/* Sticky Footer Actions */}
         {p && (
           <div
-            className="px-5 py-3 flex items-center gap-2.5 shrink-0"
+            className="px-4 py-3 flex items-center gap-2 shrink-0"
             style={{
               backgroundColor: T.deepWarmBg,
               borderTop: `1px solid ${T.cardBorder}`,
@@ -606,10 +577,10 @@ export default function CustomerQuickDrawer({
             <button
               type="button"
               onClick={() => {
-                onAskAboutCustomer?.(p)
+                onAskAboutCustomer?.({ cif: p.cif, full_name: p.full_name })
                 onClose?.()
               }}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition hover:opacity-90 cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition hover:opacity-90 cursor-pointer"
               style={{
                 backgroundColor: T.cardBg,
                 borderColor: T.cardBorder,
@@ -617,8 +588,26 @@ export default function CustomerQuickDrawer({
               }}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              Hỏi tiếp về KH này
+              Hỏi AI
             </button>
+            {canCreateSmartNote && onOpenSmartNote && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenSmartNote(p)
+                  onClose?.()
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition hover:opacity-90 cursor-pointer"
+                style={{
+                  backgroundColor: T.cardBg,
+                  borderColor: T.cardBorder,
+                  color: T.textHeading,
+                }}
+              >
+                <FileEdit className="w-3.5 h-3.5" />
+                Smart Note
+              </button>
+            )}
             {onOpenFull360 && (
               <button
                 type="button"
@@ -629,13 +618,12 @@ export default function CustomerQuickDrawer({
                 className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-white transition hover:opacity-95 cursor-pointer"
                 style={{ backgroundColor: T.primary }}
               >
-                Mở Hồ sơ 360
+                Hồ sơ 360°
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
         )}
-      </aside>
-    </div>
+    </Drawer>
   )
 }

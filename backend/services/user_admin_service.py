@@ -38,15 +38,15 @@ USER_PROFILES: Dict[str, Dict[str, str]] = {
         "title": "Chuyên viên QHKH",
         "department": "Sở Giao dịch TP.HCM (HCM01)",
     },
+    "bm_hcm01": {
+        "display_name": "Lê Hoàng Nam",
+        "title": "Quản lý Chi nhánh",
+        "department": "Sở Giao dịch TP.HCM (HCM01)",
+    },
     "analyst_c360": {
         "display_name": "Trần Minh Đức",
         "title": "Chuyên viên Phân tích",
         "department": "Trung tâm Dữ liệu & AI · Hội sở",
-    },
-    "telesales_dn01": {
-        "display_name": "Lê Thị Mai",
-        "title": "Telesales / CSKH Chi nhánh",
-        "department": "Chi nhánh Đà Nẵng (DN01)",
     },
 }
 
@@ -54,18 +54,13 @@ VALID_ROLES = [
     {"id": "HO_ADMIN", "label": "Quản trị Hội sở"},
     {"id": "BRANCH_MANAGER", "label": "Quản lý Chi nhánh"},
     {"id": "BRANCH_RM", "label": "Chuyên viên QHKH"},
-    {"id": "BRANCH_TELESALES", "label": "Telesales / CSKH"},
     {"id": "DATA_ANALYST", "label": "Chuyên viên Phân tích"},
 ]
 
 VALID_BRANCHES = [
     {"id": "ALL", "label": "Toàn hàng (ALL)"},
     {"id": "HN01", "label": "Sở Giao dịch Hà Nội (HN01)"},
-    {"id": "HN02", "label": "Chi nhánh Hà Nội 02 (HN02)"},
     {"id": "HCM01", "label": "Sở Giao dịch TP.HCM (HCM01)"},
-    {"id": "HCM02", "label": "Chi nhánh TP.HCM 02 (HCM02)"},
-    {"id": "DN01", "label": "Chi nhánh Đà Nẵng (DN01)"},
-    {"id": "CT01", "label": "Chi nhánh Cần Thơ (CT01)"},
 ]
 
 _VALID_ROLE_IDS = {r["id"] for r in VALID_ROLES}
@@ -104,17 +99,12 @@ class UserAdminService:
                 )
                 """
             )
-            # Restore telesales_dn01 as BRANCH_TELESALES and seed default Branch Manager (bm_hn01)
-            conn.execute(
-                "UPDATE data_grant SET role_name = 'BRANCH_TELESALES', can_view_pii = 0 WHERE username = 'telesales_dn01'"
-            )
-            conn.execute(
-                "UPDATE app_users SET title = 'Telesales / CSKH Chi nhánh' WHERE username = 'telesales_dn01'"
-            )
+            # Seed default Branch Managers (bm_hn01, bm_hcm01) if missing
             conn.execute(
                 """
                 INSERT INTO data_grant (username, role_name, branch_id, can_view_pii)
-                VALUES ('bm_hn01', 'BRANCH_MANAGER', 'HN01', 1)
+                VALUES ('bm_hn01', 'BRANCH_MANAGER', 'HN01', 1),
+                       ('bm_hcm01', 'BRANCH_MANAGER', 'HCM01', 1)
                 ON CONFLICT (username) DO NOTHING
                 """
             )
@@ -165,8 +155,8 @@ class UserAdminService:
         actor_branch = str(actor_grant.get("branch_id") or "")
         if str(target_branch) != actor_branch:
             return f"FORBIDDEN: Quản lý Chi nhánh {actor_branch} chỉ được quản trị tài khoản thuộc chi nhánh {actor_branch}."
-        if str(target_role) not in ("BRANCH_RM", "BRANCH_TELESALES"):
-            return "FORBIDDEN: Quản lý Chi nhánh chỉ được tạo/chỉnh sửa tài khoản BRANCH_RM hoặc BRANCH_TELESALES."
+        if str(target_role) != "BRANCH_RM":
+            return "FORBIDDEN: Quản lý Chi nhánh chỉ được tạo/chỉnh sửa tài khoản BRANCH_RM."
         return None
 
     def _count_active_admins(self, conn: Any) -> int:
@@ -186,6 +176,8 @@ class UserAdminService:
             row = conn.execute(
                 """
                 SELECT g.username, g.role_name, g.branch_id, g.can_view_pii,
+                       COALESCE(g.org_unit_codes, ARRAY[]::TEXT[]) AS org_unit_codes,
+                       g.can_read_confidential,
                        u.display_name, u.title, u.department, u.password_hash,
                        COALESCE(u.is_active, 1) AS is_active
                 FROM data_grant g
@@ -199,6 +191,8 @@ class UserAdminService:
         r = dict(row)
         r["can_view_pii"] = int(r.get("can_view_pii") or 0)
         r["is_active"] = int(r.get("is_active") if r.get("is_active") is not None else 1)
+        r["org_unit_codes"] = list(r.get("org_unit_codes") or [])
+        r["can_read_confidential"] = r.get("can_read_confidential")
         if not r.get("display_name"):
             meta = USER_PROFILES.get(username, {})
             r["display_name"] = meta.get("display_name", username)
@@ -215,6 +209,8 @@ class UserAdminService:
             "role_name": row["role_name"],
             "branch_id": row["branch_id"],
             "can_view_pii": bool(int(row.get("can_view_pii") or 0)),
+            "org_unit_codes": list(row.get("org_unit_codes") or []),
+            "can_read_confidential": row.get("can_read_confidential"),
             "is_active": bool(int(row.get("is_active") if row.get("is_active") is not None else 1)),
             "created_at": row.get("created_at") or "",
             "updated_at": row.get("updated_at") or "",
@@ -254,6 +250,7 @@ class UserAdminService:
                 rows = conn.execute(
                     """
                     SELECT g.username, g.role_name, g.branch_id, g.can_view_pii,
+                           g.org_unit_codes, g.can_read_confidential,
                            u.display_name, u.title, u.department,
                            COALESCE(u.is_active, 1) AS is_active,
                            u.created_at, u.updated_at
@@ -272,6 +269,7 @@ class UserAdminService:
                 rows = conn.execute(
                     """
                     SELECT g.username, g.role_name, g.branch_id, g.can_view_pii,
+                           g.org_unit_codes, g.can_read_confidential,
                            u.display_name, u.title, u.department,
                            COALESCE(u.is_active, 1) AS is_active,
                            u.created_at, u.updated_at
@@ -291,6 +289,7 @@ class UserAdminService:
             row = conn.execute(
                 """
                 SELECT g.username, g.role_name, g.branch_id, g.can_view_pii,
+                       g.org_unit_codes, g.can_read_confidential,
                        u.display_name, u.title, u.department,
                        COALESCE(u.is_active, 1) AS is_active,
                        u.created_at, u.updated_at
@@ -328,6 +327,8 @@ class UserAdminService:
         branch_id = str(payload.get("branch_id") or actor_grant.get("branch_id") or "HN01").strip().upper()
         if branch_id not in _VALID_BRANCH_IDS:
             return None, f"Mã chi nhánh không hợp lệ: {branch_id}"
+        if branch_id == "ALL" and role_name in ("BRANCH_MANAGER", "BRANCH_RM"):
+            return None, "Vai trò cấp chi nhánh phải gắn với một chi nhánh cụ thể, không dùng phạm vi Toàn hàng."
 
         scope_err = self._check_branch_manager_target(actor_grant, branch_id, role_name)
         if scope_err:
@@ -345,10 +346,17 @@ class UserAdminService:
 
             conn.execute(
                 """
-                INSERT INTO data_grant (username, role_name, branch_id, can_view_pii)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO data_grant (username, role_name, branch_id, can_view_pii, org_unit_codes, can_read_confidential)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 """,
-                (uname, role_name, branch_id, can_view_pii),
+                (
+                    uname,
+                    role_name,
+                    branch_id,
+                    can_view_pii,
+                    [str(x).strip().upper() for x in (payload.get("org_unit_codes") or []) if str(x).strip()],
+                    payload.get("can_read_confidential"),
+                ),
             )
             conn.execute(
                 """
@@ -395,6 +403,8 @@ class UserAdminService:
         branch_id = str(payload.get("branch_id") or existing["branch_id"]).strip().upper()
         if branch_id not in _VALID_BRANCH_IDS:
             return None, f"Mã chi nhánh không hợp lệ: {branch_id}"
+        if branch_id == "ALL" and role_name in ("BRANCH_MANAGER", "BRANCH_RM"):
+            return None, "Vai trò cấp chi nhánh phải gắn với một chi nhánh cụ thể, không dùng phạm vi Toàn hàng."
 
         scope_err2 = self._check_branch_manager_target(actor_grant, branch_id, role_name)
         if scope_err2:
@@ -410,13 +420,24 @@ class UserAdminService:
                 if self._count_active_admins(conn) <= 1:
                     return None, "Không thể hạ quyền Quản trị Hội sở (HO_ADMIN) hoạt động cuối cùng."
 
+            org_unit_codes = (
+                [str(x).strip().upper() for x in payload["org_unit_codes"] if str(x).strip()]
+                if payload.get("org_unit_codes") is not None
+                else list(existing.get("org_unit_codes") or [])
+            )
+            can_read_conf = (
+                payload["can_read_confidential"]
+                if "can_read_confidential" in payload and payload["can_read_confidential"] is not None
+                else existing.get("can_read_confidential")
+            )
             conn.execute(
                 """
                 UPDATE data_grant
-                SET role_name = %s, branch_id = %s, can_view_pii = %s
+                SET role_name = %s, branch_id = %s, can_view_pii = %s,
+                    org_unit_codes = %s, can_read_confidential = %s
                 WHERE username = %s
                 """,
-                (role_name, branch_id, can_view_pii, target_username),
+                (role_name, branch_id, can_view_pii, org_unit_codes, can_read_conf, target_username),
             )
             conn.execute(
                 """

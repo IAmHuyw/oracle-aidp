@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
   Bot,
-  FileText,
   Folder,
   Globe,
   Loader2,
@@ -14,48 +13,105 @@ import {
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { T } from '../lib/theme'
+import { SourceList, renderCited } from './Citations'
 
 const STARTER_PROMPTS = [
-  'Quy định phân loại thông tin và bảo mật hệ thống?',
-  'Điều kiện bảo lãnh dành cho khách hàng doanh nghiệp?',
-  'Chính sách tạm dừng chào bán khi có sự cố nuốt thẻ?',
+  'Quy chế tiền gửi có kỳ hạn và tiết kiệm dành cho khách hàng cá nhân?',
+  'Quy trình phê duyệt trước thẻ tín dụng không tài sản bảo đảm theo lô?',
+  'Điều kiện sản phẩm bảo lãnh dành cho khách hàng doanh nghiệp?',
+  'Quy định phân loại thông tin và an toàn bảo mật hệ thống thông tin?',
 ]
 
-function renderFormattedText(text) {
-  const lines = String(text || '').split('\n')
-  return lines.map((line, i) => {
-    const trimmed = line.trim()
-    if (!trimmed) return <div key={i} className="h-1.5" />
-    const isBullet = /^[-*•]\s+/.test(trimmed)
-    const content = isBullet ? trimmed.replace(/^[-*•]\s+/, '') : trimmed
-    const parts = content.split(/(\*\*[^*]+\*\*)/g).map((part, j) => {
+function renderInlineBold(text) {
+  return String(text || '')
+    .split(/(\*\*[^*]+\*\*)/g)
+    .map((part, j) => {
       if (part.startsWith('**') && part.endsWith('**')) {
         return <strong key={j} style={{ color: T.textHeading }}>{part.slice(2, -2)}</strong>
       }
       return <React.Fragment key={j}>{part}</React.Fragment>
     })
+}
+
+function renderFormattedText(text, citations, onOpenCitation) {
+  const inline = (t) => renderCited(t, citations, onOpenCitation, renderInlineBold)
+  const lines = String(text || '').split('\n')
+  const blocks = []
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i]
+    const trimmed = line.trim()
+    if (trimmed.startsWith('|') && i + 1 < lines.length && lines[i + 1].trim().startsWith('|')) {
+      const tblLines = []
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        tblLines.push(lines[i].trim())
+        i += 1
+      }
+      const parseRow = (r) => r.replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim())
+      const header = parseRow(tblLines[0])
+      const rows = tblLines.slice(2).map(parseRow)
+      blocks.push(
+        <div key={`tbl-${i}`} className="my-2 rounded-lg border overflow-x-auto" style={{ borderColor: T.cardBorder }}>
+          <table className="w-full text-[11.5px] border-collapse">
+            <thead>
+              <tr style={{ backgroundColor: T.deepWarmBg, borderBottom: `1px solid ${T.cardBorder}` }}>
+                {header.map((h, hi) => (
+                  <th key={hi} className="px-2 py-1.5 text-left font-bold whitespace-nowrap" style={{ color: T.textHeading }}>
+                    {inline(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, ri) => (
+                <tr key={ri} style={{ borderTop: `1px solid ${T.divider}` }}>
+                  {row.map((cell, ci) => (
+                    <td key={ci} className="px-2 py-1.5 align-top" style={{ color: T.textBody }}>
+                      {inline(cell)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+      continue
+    }
+    if (!trimmed) {
+      blocks.push(<div key={i} className="h-1.5" />)
+      i += 1
+      continue
+    }
+    const isBullet = /^[-*•]\s+/.test(trimmed)
+    const content = isBullet ? trimmed.replace(/^[-*•]\s+/, '') : trimmed
+    const parts = inline(content)
     if (isBullet) {
-      return (
+      blocks.push(
         <div key={i} className="flex items-start gap-1.5 pl-1">
           <span className="mt-1.5 w-1 h-1 rounded-full shrink-0" style={{ backgroundColor: T.primary }} />
           <span className="flex-1">{parts}</span>
         </div>
       )
+    } else {
+      blocks.push(<p key={i}>{parts}</p>)
     }
-    return <p key={i}>{parts}</p>
-  })
+    i += 1
+  }
+  return blocks
 }
 
 export default function KbChatPanel({
   open,
   onClose,
+  docId, initialQuestion="",
   currentFolderLabel = '',
   currentDomainCode = null,
   currentTopicCode = null,
   onOpenSourceDoc,
 }) {
   const [messages, setMessages] = useState([])
-  const [input, setInput] = useState('')
+  const [input, setInput] = useState(initialQuestion)
   const [sending, setSending] = useState(false)
   const [scopeToFolder, setScopeToFolder] = useState(false)
   const [ratedIds, setRatedIds] = useState({})
@@ -92,6 +148,7 @@ export default function KbChatPanel({
       const res = await api.chatKb({
         query: text,
         history: historyPayload,
+        doc_id:docId,
         domain_code: scopeToFolder && currentDomainCode ? currentDomainCode : null,
         topic_code: scopeToFolder && currentTopicCode ? currentTopicCode : null,
         top_k: 5,
@@ -139,17 +196,6 @@ export default function KbChatPanel({
     }
   }
 
-  const handleOpenCitation = (cite) => {
-    onOpenSourceDoc?.({
-      doc_id: cite.doc_id,
-      doc_code: cite.doc_code,
-      title: cite.title,
-      section_title: cite.section_title,
-      page: cite.page || 1,
-      snippet: cite.snippet || '',
-    })
-  }
-
   return (
     <aside
       className="w-full lg:w-[370px] xl:w-[390px] shrink-0 flex flex-col border-t lg:border-t-0 lg:border-l h-[460px] lg:h-full min-h-0"
@@ -171,7 +217,7 @@ export default function KbChatPanel({
             <div className="text-[13px] font-bold leading-tight truncate" style={{ color: T.textHeading }}>
               Trợ lý Kho tri thức
             </div>
-            <div className="text-[11px] truncate" style={{ color: T.textMuted }}>
+            <div className="text-xs truncate" style={{ color: T.textMuted }}>
               Hỏi đáp trực tiếp có trích dẫn trang
             </div>
           </div>
@@ -185,6 +231,7 @@ export default function KbChatPanel({
               className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-black/5 cursor-pointer transition"
               style={{ color: T.textMuted }}
               title="Làm mới hội thoại"
+              aria-label="Làm mới hội thoại"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -195,6 +242,7 @@ export default function KbChatPanel({
             className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-black/5 cursor-pointer transition"
             style={{ color: T.textMuted }}
             title="Đóng trợ lý"
+            aria-label="Đóng trợ lý"
           >
             <X className="w-4 h-4" />
           </button>
@@ -204,7 +252,7 @@ export default function KbChatPanel({
       {/* OPTIONAL FOLDER SCOPE TOGGLE */}
       {currentDomainCode && (
         <div
-          className="px-3.5 py-2 border-b flex items-center justify-between gap-2 text-[11.5px] shrink-0"
+          className="px-3.5 py-2 border-b flex items-center justify-between gap-2 text-xs shrink-0"
           style={{ backgroundColor: T.subtleBg, borderColor: T.cardBorder }}
         >
           <span style={{ color: T.textMuted }}>Phạm vi hỏi:</span>
@@ -231,6 +279,7 @@ export default function KbChatPanel({
                 fontWeight: scopeToFolder ? 700 : 500,
               }}
               title={currentFolderLabel}
+              aria-label={currentFolderLabel}
             >
               <Folder className="w-3 h-3 shrink-0" />
               <span className="truncate">{currentFolderLabel || 'Thư mục này'}</span>
@@ -253,7 +302,7 @@ export default function KbChatPanel({
               <div className="text-[13px] font-semibold" style={{ color: T.textHeading }}>
                 Hỏi nhanh quy định & tài liệu
               </div>
-              <p className="text-[11.5px] leading-relaxed px-2" style={{ color: T.textMuted }}>
+              <p className="text-xs leading-relaxed px-2" style={{ color: T.textMuted }}>
                 Trả lời dựa trên các văn bản bạn được phép xem và dẫn thẳng tới đúng trang gốc.
               </p>
             </div>
@@ -287,16 +336,6 @@ export default function KbChatPanel({
               )
             }
 
-            const dedupCites = []
-            const seen = new Set()
-            for (const c of msg.citations || []) {
-              const key = `${c.doc_id}-${c.page}`
-              if (!seen.has(key)) {
-                seen.add(key)
-                dedupCites.push(c)
-              }
-            }
-
             return (
               <div key={msg.id} className="flex justify-start">
                 <div
@@ -307,29 +346,16 @@ export default function KbChatPanel({
                     color: msg.isError ? T.errorDark : T.text,
                   }}
                 >
-                  <div className="space-y-1">{renderFormattedText(msg.content)}</div>
+                  <div className="space-y-1">{renderFormattedText(msg.content, msg.citations, onOpenSourceDoc)}</div>
 
-                  {dedupCites.length > 0 && (
-                    <div className="pt-1.5 border-t flex flex-wrap gap-1.5" style={{ borderColor: T.cardBorder }}>
-                      {dedupCites.slice(0, 4).map((cite, idx) => (
-                        <button
-                          key={`${cite.doc_id}-${cite.page}-${idx}`}
-                          type="button"
-                          onClick={() => handleOpenCitation(cite)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-semibold cursor-pointer hover:opacity-85 transition"
-                          style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.primary }}
-                          title={`${cite.title} — ${cite.section_title || ''}`}
-                        >
-                          <FileText className="w-3 h-3 shrink-0" />
-                          <span className="truncate max-w-[140px]">{cite.doc_code}</span>
-                          <span className="opacity-75">· tr.{cite.page || 1}</span>
-                        </button>
-                      ))}
+                  {msg.citations?.length > 0 && (
+                    <div className="pt-2 border-t" style={{ borderColor: T.cardBorder }}>
+                      <SourceList citations={msg.citations} onOpen={onOpenSourceDoc} />
                     </div>
                   )}
 
                   {!msg.isError && (
-                    <div className="flex items-center justify-between pt-0.5 text-[11px]" style={{ color: T.textLight }}>
+                    <div className="flex items-center justify-between pt-0.5 text-xs" style={{ color: T.textLight }}>
                       <span>{msg.latencyMs ? `${(msg.latencyMs / 1000).toFixed(1)}s` : ''}</span>
                       <div className="flex items-center gap-1">
                         <button
@@ -338,6 +364,7 @@ export default function KbChatPanel({
                           className="p-1 rounded hover:bg-black/5 cursor-pointer"
                           style={{ color: ratedIds[msg.id] === 'UP' ? T.success : T.textLight }}
                           title="Câu trả lời hữu ích"
+                          aria-label="Câu trả lời hữu ích"
                         >
                           <ThumbsUp className="w-3 h-3" />
                         </button>
@@ -347,6 +374,7 @@ export default function KbChatPanel({
                           className="p-1 rounded hover:bg-black/5 cursor-pointer"
                           style={{ color: ratedIds[msg.id] === 'DOWN' ? T.error : T.textLight }}
                           title="Chưa chính xác"
+                          aria-label="Chưa chính xác"
                         >
                           <ThumbsDown className="w-3 h-3" />
                         </button>
@@ -392,6 +420,7 @@ export default function KbChatPanel({
           className="w-[36px] h-[36px] rounded-xl flex items-center justify-center text-white cursor-pointer disabled:opacity-40 transition shrink-0"
           style={{ backgroundColor: T.primary }}
           title="Gửi câu hỏi"
+          aria-label="Gửi câu hỏi"
         >
           <Send className="w-4 h-4" />
         </button>
