@@ -1905,7 +1905,7 @@ export function KbmModal({
         ? item.spaceId.startsWith('personal_') && !moveSpace.startsWith('personal_')
           ? { blocked: true, msg: 'Không thể di chuyển trực tiếp từ Kho của tôi vào kho tổ chức. Hãy dùng "Gửi vào kho tổ chức" để qua kiểm duyệt.' }
           : !moveSpace.startsWith('personal_') && !(ws.spaces || []).find((s) => s.id === moveSpace)?.isManager
-            ? { blocked: true, msg: 'Chỉ Quản lý của kho đích mới được chuyển thẳng vào kho này. Hãy dùng "Gửi vào kho tổ chức" để qua kiểm duyệt.' }
+            ? { blocked: true, msg: 'Chỉ Quản lý của kho đích mới được chuyển thẳng vào kho này. Hãy nhờ quản trị viên, hoặc sao chép tài liệu về Kho của tôi rồi gửi vào kho tổ chức để kiểm duyệt.' }
             : { blocked: false, msg: 'Di chuyển sang kho khác sẽ áp dụng quyền truy cập của kho đích.' }
         : null
 

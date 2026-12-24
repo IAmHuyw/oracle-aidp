@@ -1591,7 +1591,7 @@ class KbmHubService:
                 (doc_ids,),
             )
         elif not self._is_space_manager(db, target_space_id, user, gids, mmap):
-            raise PermissionError("Chỉ Quản lý của kho đích mới được chuyển thẳng tài liệu vào kho đó. Hãy dùng 'Gửi vào kho tổ chức' để qua kiểm duyệt.")
+            raise PermissionError("Chỉ Quản lý của kho đích mới được chuyển thẳng tài liệu vào kho đó. Hãy nhờ quản trị viên, hoặc sao chép tài liệu về Kho của tôi rồi gửi vào kho tổ chức để kiểm duyệt.")
         db.execute("UPDATE kbm_folders SET space_id=%s, updated_at=%s WHERE id=ANY(%s)", (target_space_id, ts, folder_ids))
         db.execute("UPDATE kbm_documents SET space_id=%s, updated_at=%s WHERE id=ANY(%s)", (target_space_id, ts, doc_ids))
         db.execute("UPDATE kbm_reviews SET target_space_id=%s WHERE doc_id=ANY(%s) AND status='PENDING'", (target_space_id, doc_ids))
