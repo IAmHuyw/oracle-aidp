@@ -10,7 +10,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from services.db import get_database_url
 
 
-BASE_SQL = Path(__file__).resolve().parents[3] / "data" / "vietabank_c360_postgres.sql"
+BASE_SQL = Path(__file__).resolve().parents[2] / "data" / "vietabank_c360_postgres.sql"
 
 
 def _use_test_database() -> None:
