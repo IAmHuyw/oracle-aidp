@@ -1,12 +1,26 @@
-"""Customer Gold rows: balances, incidents, next best offer and propensity."""
+"""Customer Gold rows: balances, incidents, consent, signals, eligibility, and unified NBA/NBO."""
 
 from __future__ import annotations
 
-import hashlib
+from datetime import datetime
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from app.modules.customers.aidp import AidpSource
-from services.c360_enrichment import compute_propensity_score, enrich_customer_list_fields, load_offer_conversion_priors
+from app.modules.customers.contact_policy import load_contact_policies
+from app.modules.customers.decision import decide
+from app.modules.customers.decision_history import capture_inputs
+from app.modules.customers.features import build_features, detect_signals
+from app.modules.customers.offer_catalog import load_offer_catalog
+from app.modules.customers.product_rules import (
+    has_credit_card,
+    load_facts,
+    product_eligibility,
+    refused_products,
+)
+from app.modules.customers.rule_registry import effective_parameters, load_release, parameter_provenance
+from app.modules.customers.sales_block import COOLING_HOURS, evaluate, load_sales_blocks
+from services.c360_enrichment import enrich_customer_list_fields
 from services.db import pg_connect
 
 
@@ -14,60 +28,21 @@ class GoldRepository:
     def __init__(self, aidp: AidpSource) -> None:
         self.aidp = aidp
 
-    @staticmethod
-    def _stable_hash(seed: str, mod: int = 100) -> int:
-        return int(hashlib.md5(seed.encode("utf-8")).hexdigest()[:8], 16) % mod
-
-    def _compute_propensity_score(self, r: Dict[str, Any], aidp_src: Optional[Dict[str, Any]] = None) -> int:
-        """Compute ML-style propensity score (0-99). Reads live MLflow score from AIDP Gold if available."""
-        if aidp_src and aidp_src.get("propensity_score") is not None:
-            try:
-                return max(0, min(99, int(round(float(aidp_src["propensity_score"])))))
-            except Exception:
-                pass
-        if int(r.get("sales_suppressed") or 0) == 1:
-            return 0
-        score = 62.0
-        seg = r.get("segment") or "Mass"
-        if seg == "Priority":
-            score += 14
-        elif seg == "Affluent":
-            score += 9
-        elif seg == "SME":
-            score += 7
-        rating = r.get("credit_rating") or ""
-        if rating == "AA":
-            score += 8
-        elif rating == "A":
-            score += 5
-        days_mat = r.get("days_to_next_maturity")
-        if days_mat is not None and 0 <= int(days_mat) <= 15:
-            score += 9
-        if int(r.get("post_incident_ready") or 0) > 0:
-            score += 4
-        if float(r.get("total_assets") or 0) >= 2_000_000_000:
-            score += 5
-        elif float(r.get("total_assets") or 0) >= 500_000_000:
-            score += 2
-        if float(r.get("max_card_utilization") or 0) >= 0.75:
-            score += 4
-        # Deterministic micro-variance per CIF from feature hash
-        jitter = (self._stable_hash(f"prop-{r['cif']}", 9) - 4)
-        return max(42, min(97, int(round(score + jitter))))
-
-    def row(self, cif: str) -> Optional[Dict[str, Any]]:
+    def row(self, cif: str, *, inputs: Optional[dict] = None) -> Optional[Dict[str, Any]]:
         """Gold row of one customer, without computing everyone else's."""
-        return next(iter(self.rows(cif)), None)
+        return next(iter(self.rows(cif, inputs=inputs)), None)
 
-    def rows(self, cif: Optional[str] = None) -> List[Dict[str, Any]]:
+    def rows(self, cif: Optional[str] = None, *, inputs: Optional[dict] = None) -> List[Dict[str, Any]]:
         scope = "WHERE m.cif = %(cif)s" if cif is not None else ""
         sql = f"""
         WITH dep_agg AS (
             SELECT cif,
                    COUNT(*) AS deposit_count,
                    COALESCE(SUM(balance), 0) AS deposit_balance,
-                   MIN(CAST((maturity_date::date - DATE '2026-11-27') AS INTEGER)) AS days_to_next_maturity,
-                   MIN(maturity_date) AS next_maturity_date
+                   (array_agg(account_id ORDER BY maturity_date::date, account_id)
+                    FILTER (WHERE maturity_date::date >= %(today)s))[1] AS maturity_account_id,
+                   MIN(maturity_date::date) FILTER (WHERE maturity_date::date >= %(today)s) - %(today)s AS days_to_next_maturity,
+                   MIN(maturity_date::date) FILTER (WHERE maturity_date::date >= %(today)s) AS next_maturity_date
             FROM deposit_account
             WHERE status = 'ACTIVE'
             GROUP BY cif
@@ -83,10 +58,48 @@ class GoldRepository:
         card_agg AS (
             SELECT cif,
                    COUNT(*) AS card_count,
-                   MAX(CASE WHEN card_type LIKE '%%Visa%%' OR card_type LIKE '%%Credit%%' THEN 1 ELSE 0 END) AS has_credit_card,
-                   MAX(CASE WHEN status = 'LOCKED_ATM_RETAINED' THEN 1 ELSE 0 END) AS has_retained_card,
-                   MAX(CASE WHEN credit_limit > 0 THEN ROUND((current_balance * 1.0 / credit_limit)::numeric, 4) ELSE 0 END) AS max_card_utilization
+                   MAX(
+                       CASE
+                           WHEN (
+                               LOWER(COALESCE(card_type, '')) LIKE '%%visa%%'
+                               OR LOWER(COALESCE(card_type, '')) LIKE '%%credit%%'
+                               OR LOWER(COALESCE(card_type, '')) LIKE '%%tín dụng%%'
+                           )
+                           AND LOWER(COALESCE(card_type, '')) NOT LIKE '%%debit%%'
+                           AND LOWER(COALESCE(card_type, '')) NOT LIKE '%%ghi nợ%%'
+                           THEN 1 ELSE 0
+                       END
+                   ) AS has_credit_card,
+                   (array_agg(card_id ORDER BY (current_balance::numeric / NULLIF(credit_limit, 0)) DESC, card_id)
+                    FILTER (
+                        WHERE UPPER(COALESCE(status, '')) = 'ACTIVE'
+                          AND credit_limit > 0
+                          AND current_balance IS NOT NULL
+                          AND (
+                              LOWER(COALESCE(card_type, '')) LIKE '%%visa%%'
+                              OR LOWER(COALESCE(card_type, '')) LIKE '%%credit%%'
+                              OR LOWER(COALESCE(card_type, '')) LIKE '%%tín dụng%%'
+                          )
+                          AND LOWER(COALESCE(card_type, '')) NOT LIKE '%%debit%%'
+                          AND LOWER(COALESCE(card_type, '')) NOT LIKE '%%ghi nợ%%'
+                    ))[1] AS utilization_card_id,
+                   MAX(
+                       CASE
+                           WHEN UPPER(COALESCE(status, '')) = 'ACTIVE'
+                             AND credit_limit > 0
+                             AND (
+                                 LOWER(COALESCE(card_type, '')) LIKE '%%visa%%'
+                                 OR LOWER(COALESCE(card_type, '')) LIKE '%%credit%%'
+                                 OR LOWER(COALESCE(card_type, '')) LIKE '%%tín dụng%%'
+                             )
+                             AND LOWER(COALESCE(card_type, '')) NOT LIKE '%%debit%%'
+                             AND LOWER(COALESCE(card_type, '')) NOT LIKE '%%ghi nợ%%'
+                           THEN ROUND((current_balance * 1.0 / credit_limit)::numeric, 4)
+                           ELSE 0
+                       END
+                   ) AS max_card_utilization
             FROM card_account
+            WHERE UPPER(COALESCE(status, '')) NOT IN ('CLOSED', 'CANCELLED', 'EXPIRED')
             GROUP BY cif
         ),
         hold_agg AS (
@@ -98,11 +111,7 @@ class GoldRepository:
         inc_agg AS (
             SELECT cif,
                    COUNT(*) AS total_interactions,
-                   MAX(interaction_date) AS last_interaction_date,
-                   SUM(CASE WHEN notes LIKE '%%STATUS:OPEN%%' THEN 1 ELSE 0 END) AS open_incident_count,
-                   SUM(CASE WHEN notes LIKE '%%COOLING_OFF_PASSED:TRUE%%' THEN 1 ELSE 0 END) AS post_incident_ready,
-                   MAX(CASE WHEN notes LIKE '%%STATUS:OPEN%%' THEN purpose END) AS open_incident_purpose,
-                   MAX(CASE WHEN notes LIKE '%%STATUS:OPEN%%' THEN notes END) AS open_incident_notes
+                   MAX(interaction_date) AS last_interaction_date
             FROM interaction_history
             GROUP BY cif
         ),
@@ -125,20 +134,15 @@ class GoldRepository:
                 COALESCE(d.deposit_count, 0) AS deposit_count,
                 COALESCE(d.deposit_balance, 0) AS deposit_balance,
                 d.days_to_next_maturity,
-                d.next_maturity_date,
+                d.next_maturity_date, d.maturity_account_id, ca.utilization_card_id,
                 COALESCE(l.loan_count, 0) AS loan_count,
                 COALESCE(l.loan_remaining_balance, 0) AS loan_remaining_balance,
                 COALESCE(ca.card_count, 0) AS card_count,
                 COALESCE(ca.has_credit_card, 0) AS has_credit_card,
-                COALESCE(ca.has_retained_card, 0) AS has_retained_card,
                 COALESCE(ca.max_card_utilization, 0) AS max_card_utilization,
                 COALESCE(h.active_product_count, 0) AS active_product_count,
                 COALESCE(i.total_interactions, 0) AS total_interactions,
-                i.last_interaction_date,
-                COALESCE(i.open_incident_count, 0) AS open_incident_count,
-                COALESCE(i.post_incident_ready, 0) AS post_incident_ready,
-                i.open_incident_purpose,
-                i.open_incident_notes
+                i.last_interaction_date
             FROM customer_master m
             LEFT JOIN core_customer c ON m.cif = c.cif
             LEFT JOIN crm_customer crm ON m.cif = crm.cif
@@ -151,133 +155,52 @@ class GoldRepository:
         )
         SELECT * FROM base ORDER BY cif
         """
+        # Refresh outside the transaction to avoid waiting for Delta while holding a DB connection.
+        self.aidp.refresh_if_due()
+        now = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
+        aidp_by_cif = self.aidp.candidates(now)
         with pg_connect() as conn:
-            raw_rows = [dict(r) for r in conn.execute(sql, {"cif": cif}).fetchall()]
-            offer_priors = load_offer_conversion_priors(conn)
-
-        # If live AIDP Delta Sharing cache exists, overlay Gold recommendations from Oracle AIDP!
-        aidp_by_cif: Dict[str, Dict[str, Any]] = {}
-        if self.aidp.recommendations:
-            for item in self.aidp.recommendations:
-                aidp_by_cif[str(item.get("cif"))] = item
+            release = load_release(conn)
+            eff_params = effective_parameters(release)
+            cooling_hours = int(eff_params.get("cooling_hours", COOLING_HOURS))
+            public_release = {
+                "release_id": release.get("release_id"),
+                "status": release["status"],
+                "is_demo": release["is_demo"],
+                "parameters": eff_params,
+                "parameter_provenance": parameter_provenance(release),
+                "basis": {"version_id": (release.get("basis") or {}).get("version_id")},
+            }
+            raw_rows = [dict(r) for r in conn.execute(sql, {"cif": cif, "today": now.date()}).fetchall()]
+            blocks = load_sales_blocks(conn, cif, cooling_hours=cooling_hours, release=release)
+            facts = load_facts(conn, cif)
+            contacts = load_contact_policies(conn, cif, now=now, params=eff_params)
+            offers_catalog = load_offer_catalog(conn)
 
         enriched: List[Dict[str, Any]] = []
         for r in raw_rows:
-            cif = str(r["cif"])
-            open_inc = int(r["open_incident_count"] or 0)
-            post_ready = int(r["post_incident_ready"] or 0)
-            days_mat = r["days_to_next_maturity"]
-            seg = r["segment"]
-            assets = float(r["total_assets"] or 0)
-            rating = r["credit_rating"]
-            has_cc = int(r["has_credit_card"] or 0)
-            max_util = float(r["max_card_utilization"] or 0)
-            age = int(r["age"] or 0)
-
-            # Extract ticket ID if present
-            ticket_id = None
-            notes_txt = r.get("open_incident_notes") or ""
-            if "TICKET:" in notes_txt:
-                try:
-                    ticket_id = notes_txt.split("TICKET:")[1].split("|")[0].strip()
-                except Exception:
-                    ticket_id = None
-            r["open_ticket_id"] = ticket_id
-
-            if cif in aidp_by_cif:
-                src = aidp_by_cif[cif]
-                r["sales_suppressed"] = int(src.get("sales_suppressed", 0))
-                r["next_best_action"] = src.get("next_best_action")
-                r["next_best_offer_code"] = src.get("next_best_offer_code")
-                r["next_best_offer"] = src.get("next_best_offer")
-                r["secondary_offer"] = src.get("secondary_offer")
-                r["policy_citation"] = src.get("policy_citation")
-                r["rm_action_guidance"] = src.get("rm_action_guidance")
-                if src.get("propensity_score") is not None:
-                    r["propensity_score"] = src.get("propensity_score")
-                r["data_origin"] = "ORACLE_AIDP_LIVE"
-            else:
-                r["sales_suppressed"] = 1 if open_inc > 0 else 0
-                if open_inc > 0:
-                    r["next_best_action"] = "SERVICE_RECOVERY"
-                    r["next_best_offer_code"] = "SUPPRESSED_NO_OFFER"
-                    r["next_best_offer"] = "TẠM DỪNG CHÀO BÁN (Đang có sự cố mở)"
-                    r["secondary_offer"] = None
-                    r["policy_citation"] = "Điều 8, Điều 10 & Điều 11 (VAB-CSKH-C360-2026-01): Cấm chào bán khi có sự cố OPEN, ưu tiên xử lý thẻ 3-5 ngày miễn phí nếu lỗi kỹ thuật."
-                    r["rm_action_guidance"] = f"CHẶN BÁN HÀNG! Gọi xin lỗi và cập nhật tiến độ mã tra soát {ticket_id or 'N/A'} (Hotline 1900 555 590)."
-                else:
-                    if post_ready > 0:
-                        r["next_best_action"] = "POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO"
-                    elif days_mat is not None and 0 <= days_mat <= 15:
-                        r["next_best_action"] = "PROACTIVE_RETENTION_CALL"
-                    else:
-                        r["next_best_action"] = "STANDARD_SALES_OUTREACH"
-
-                    if seg in ("Priority", "Affluent") and assets >= 1_000_000_000 and rating in ("AA", "A") and has_cc == 0:
-                        r["next_best_offer_code"] = "VAB_VISA_PLATINUM"
-                        r["next_best_offer"] = "Thẻ tín dụng Quốc tế VietABank Visa Platinum"
-                    elif days_mat is not None and 0 <= days_mat <= 15:
-                        r["next_best_offer_code"] = "VAB_TD_RENEWAL_VIP"
-                        r["next_best_offer"] = "Gói Tái tục Tiết kiệm Ưu đãi Priority"
-                    elif has_cc == 1 and max_util >= 0.75 and rating in ("AA", "A", "BB"):
-                        r["next_best_offer_code"] = "VAB_CREDIT_LIMIT_UP"
-                        r["next_best_offer"] = "Nâng hạn mức Thẻ tín dụng VietABank"
-                    elif age >= 18 and assets >= 100_000_000 and has_cc == 0:
-                        r["next_best_offer_code"] = "VAB_VISA_CLASSIC"
-                        r["next_best_offer"] = "Thẻ tín dụng Quốc tế VietABank Visa Classic"
-                    else:
-                        r["next_best_offer_code"] = "VAB_TD_ONLINE"
-                        r["next_best_offer"] = "Tiết kiệm Trực tuyến VietABank EzMobile"
-
-                    if days_mat is not None and 0 <= days_mat <= 15 and r["next_best_offer_code"] != "VAB_TD_RENEWAL_VIP":
-                        r["secondary_offer"] = "Gói Tái tục Tiết kiệm Ưu đãi Priority"
-                    else:
-                        r["secondary_offer"] = None
-
-                    if post_ready > 0:
-                        r["policy_citation"] = "Điều 12 (VAB-CSKH-C360-2026-01): Đã đóng sự cố và qua 48h hạ nhiệt -> Gọi hỏi thăm trước khi nối lại tư vấn NBO."
-                        r["rm_action_guidance"] = "Gọi hỏi thăm xác nhận thẻ mới cấp lại hoạt động ổn định; nếu khách hài lòng thì nối lại tư vấn Thẻ VietABank Visa Platinum kèm ưu đãi tri ân."
-                    elif days_mat is not None and 0 <= days_mat <= 15:
-                        r["policy_citation"] = "Điều 3-6 (VAB-CSKH-C360-2026-01): Chủ động gọi trước đáo hạn 7-15 ngày kết hợp bán chéo thẻ Visa Platinum (phí thường niên 800k, miễn năm đầu nếu đạt điều kiện)."
-                        r["rm_action_guidance"] = f"Gọi trước ngày đáo hạn (còn {days_mat} ngày) để giữ chân tái tục sổ tiết kiệm và mời mở thêm {r['next_best_offer']}."
-                    else:
-                        r["policy_citation"] = "Điều 3-7 (VAB-CSKH-C360-2026-01): Khách hàng sạch sự cố, đủ điều kiện tiếp cận bán chéo chuẩn."
-                        r["rm_action_guidance"] = f"Chủ động liên hệ tư vấn {r['next_best_offer']} theo phân khúc {seg}."
-                r["data_origin"] = "POSTGRESQL_MIRROR"
-
-            # Phase 2 enriched fields (Propensity Score, Care Status, Event, Insurance)
-            r["propensity_score"] = self._compute_propensity_score(r, aidp_by_cif.get(cif))
-            seg_ins_base = {"Priority": 85, "Affluent": 42, "SME": 35, "Mass": 12}.get(seg, 10)
-            has_ins = self._stable_hash(f"ins-{cif}", 10) < 6
-            r["insurance_value_million"] = (seg_ins_base + self._stable_hash(f"insv-{cif}", 30)) if has_ins else 0
-
-            if r["sales_suppressed"] == 1:
-                r["care_status"] = "URGENT"
-                r["care_label"] = "Cần xử lý sự cố"
-                r["event_label"] = f"Sự cố {ticket_id or 'OPEN'}"
-                r["event_tone"] = "error"
-            elif days_mat is not None and 0 <= days_mat <= 15:
-                r["care_status"] = "NEED_CARE"
-                r["care_label"] = "Cần chăm sóc"
-                r["event_label"] = f"Đáo hạn sau {days_mat} ngày"
-                r["event_tone"] = "warning"
-            elif post_ready > 0:
-                r["care_status"] = "FOLLOW_UP"
-                r["care_label"] = "Hỏi thăm sau 48h"
-                r["event_label"] = "Đã qua 48h hạ nhiệt"
-                r["event_tone"] = "success"
-            elif float(r.get("max_card_utilization") or 0) >= 0.75:
-                r["care_status"] = "NEED_CARE"
-                r["care_label"] = "Cần chăm sóc"
-                r["event_label"] = "Chi tiêu thẻ > 75% HM"
-                r["event_tone"] = "blue"
-            else:
-                r["care_status"] = "HEALTHY"
-                r["care_label"] = "Đã chăm sóc"
-                r["event_label"] = "Đủ ĐK Visa Platinum" if r["next_best_offer_code"] == "VAB_VISA_PLATINUM" else "Ổn định"
-                r["event_tone"] = "success" if r["next_best_offer_code"] == "VAB_VISA_PLATINUM" else "neutral"
-
-            propensity = compute_propensity_score(r, offer_priors)
-            enriched.append(enrich_customer_list_fields(r, propensity))
+            cid = str(r["cif"])
+            cust_facts = facts[cid]
+            owned_card = has_credit_card(cust_facts)
+            r.update(blocks.get(cid) or evaluate([], False, cooling_hours=cooling_hours))
+            r["rule_release"] = public_release
+            r["evaluation_date"] = now.date()
+            r["has_credit_card"] = int(owned_card)
+            r["features"] = build_features(r, now)
+            r.pop("maturity_account_id", None)
+            r.pop("utilization_card_id", None)
+            r["decision_signals"] = detect_signals(r, has_card=owned_card)
+            r["eligibility"] = product_eligibility(cust_facts, today=now.date(), params=eff_params)
+            r["refused_products"] = refused_products(cust_facts, today=now.date(), params=eff_params)
+            r["open_lead_by_need"] = cust_facts.get("open_lead_by_need", {})
+            r["contact_policy"] = contacts.get(cid)
+            r["offers_catalog"] = offers_catalog
+            if inputs is not None and cif is not None:
+                inputs.update(capture_inputs(r, aidp_by_cif.get(cid, [])))
+            r.update(decide(r, owned_card, aidp_by_cif.get(cid)))
+            r.pop("offers_catalog", None)
+            r.pop("evaluation_date", None)
+            r.pop("eligibility", None)
+            enriched.append(enrich_customer_list_fields(r, r["propensity_score"]))
 
         return enriched

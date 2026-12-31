@@ -111,8 +111,8 @@ export function fmtDateTime(raw, includeSeconds = true) {
 /** Agent descriptions come from the server with model jargon in them */
 export function plainAgentText(text) {
   return String(text || '')
-    .replace(/điểm Propensity MLflow/gi, 'độ phù hợp sản phẩm')
-    .replace(/Propensity MLflow/gi, 'độ phù hợp sản phẩm')
+    .replace(/điểm Propensity MLflow/gi, 'điểm ưu tiên')
+    .replace(/Propensity MLflow/gi, 'điểm ưu tiên')
 }
 
 /** Stack traces, driver errors and connection internals that must never reach the screen */
@@ -161,3 +161,6 @@ export function humanizeBankingText(text = '') {
   }
   return out
 }
+
+/** Branch names from the data already end with the code: "Sở Giao dịch Hà Nội - HN01". */
+export const branchLabel = (b) => (!b.name || b.name === b.id ? b.id : b.name.includes(b.id) ? b.name : `${b.name} - ${b.id}`)

@@ -217,7 +217,8 @@ async function run() {
         }
         if (path === 'admin') await page.locator(selector).first().click()
         if (path === 'gateway') {
-          await page.getByLabel('Tình huống').selectOption('route')
+          await page.getByLabel('Tình huống').click()
+          await page.getByRole('option', { name: 'Mô hình chính bị lỗi' }).click()
           await page.getByRole('button', { name: 'Chạy thử', exact: true }).click()
           await page.getByText(/3 · HTTP 200/).waitFor({ timeout: 2000 })
         }

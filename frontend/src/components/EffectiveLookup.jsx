@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { req } from '../lib/api'
 import { Table } from './Operations'
 import { Modal } from './OverlayPrimitives'
+import { Select } from './VabSelect'
 const labels = { VIEW: 'Xem', RETRIEVE: 'Hỏi AI', DOWNLOAD: 'Tải xuống' }
 export function Modes({ items, value, onChange }) {
   return (
@@ -72,7 +73,7 @@ export default function EffectiveLookup({ users, docs, mode, agents }) {
     <section className="ops">
       <div className="ops-bar">
         {mode ? (
-          <select
+          <Select
             aria-label="Tài liệu"
             value={docId || ''}
             onChange={(e) => {
@@ -85,9 +86,9 @@ export default function EffectiveLookup({ users, docs, mode, agents }) {
                 {d.doc_code} · {d.title}
               </option>
             ))}
-          </select>
+          </Select>
         ) : (
-          <select
+          <Select
             aria-label="Người dùng"
             value={target || ''}
             onChange={(e) => {
@@ -100,16 +101,16 @@ export default function EffectiveLookup({ users, docs, mode, agents }) {
                 {u.display_name} · {u.username}
               </option>
             ))}
-          </select>
+          </Select>
         )}
-        <select aria-label="Agent" value={agent} onChange={(e) => setAgent(e.target.value)}>
+        <Select aria-label="Agent" value={agent} onChange={(e) => setAgent(e.target.value)}>
           <option value="">Không dùng Agent</option>
           {agents.map((a) => (
             <option key={a.agent_id || a.id} value={a.agent_id || a.id}>
               {a.name}
             </option>
           ))}
-        </select>
+        </Select>
         <input
           type="search"
           placeholder={mode ? 'Tìm người dùng' : 'Tìm tài liệu'}

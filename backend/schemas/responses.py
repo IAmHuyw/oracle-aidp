@@ -33,7 +33,46 @@ class AuthMeResponseDTO(BaseModel):
     user: CurrentUserDTO
 
 
+class DecisionEventDTO(BaseModel):
+    event_type: str
+    reference_id: str
+    occurred_at: str
+
+
+class DecisionDTO(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    decision_id: str
+    decision_kind: str
+    decided_at: str
+    snapshot_version: str = "v1"
+    replayable: bool = False
+    outcome_type: Optional[str] = None
+    offer_code: Optional[str] = None
+    offer_id: Optional[str] = None
+    offer_name: Optional[str] = None
+    action_code: str
+    block_kind: Optional[str] = None
+    contact_policy_status: Optional[str] = None
+    reason_codes: List[str] = []
+    score: Optional[float] = None
+    score_source: Optional[str] = None
+    release_id: Optional[str] = None
+    version_id: Optional[str] = None
+    feature_version: Optional[str] = None
+    signal_codes: List[str]
+    candidate_id: Optional[str] = None
+    model_version: Optional[str] = None
+    evaluated_candidates: List[Dict[str, Any]] = []
+    events: List[DecisionEventDTO]
+
+
+class DecisionHistoryDTO(BaseModel):
+    decisions: List[DecisionDTO]
+
+
 class LeadDTO(BaseModel):
+    decision_id: Optional[str] = None
     model_config = ConfigDict(extra="ignore")
 
     lead_id: str
@@ -43,11 +82,17 @@ class LeadDTO(BaseModel):
     rm_name: str = ""
     product_code: str = ""
     product_name: str = ""
+    action_type: Optional[str] = None
     status: str = "NEW"
     notes: str = ""
     created_by: str = ""
     created_at: str = ""
     contact_warning: Optional[str] = None
+    sla_status: Optional[str] = None
+    sla_label: Optional[str] = None
+    sla_deadline: Optional[str] = None
+    callback_at: Optional[str] = None
+    is_suppressed: bool = False
 
 
 class LeadListResponseDTO(BaseModel):
@@ -64,6 +109,7 @@ class LeadSingleResponseDTO(BaseModel):
 
 
 class RecommendationFeedbackDTO(BaseModel):
+    decision_id: Optional[str] = None
     model_config = ConfigDict(extra="ignore")
 
     feedback_id: str
@@ -74,6 +120,11 @@ class RecommendationFeedbackDTO(BaseModel):
     product_code: str = ""
     product_name: str = ""
     action_type: str
+    actor_type: str = "UNSPECIFIED"
+    feedback_scope: str = "RECOMMENDATION"
+    channel: str = ""
+    cooldown_until: Optional[str] = None
+    consent_id: Optional[str] = None
     reject_reason: str = ""
     followup_date: str = ""
     note: str = ""
@@ -147,10 +198,22 @@ class CustomerListItemDTO(BaseModel):
     card_count: int = 0
     loan_count: int = 0
     insurance_million: float = 0.0
+    insurance_known: bool = False
+    score_source: str = ""
     sales_suppressed: int = 0
+    sales_block_kind: Optional[str] = None  # incident | cooling | card | followup
+    sales_block_reason: Optional[str] = None
+    cooling_off_until: Optional[str] = None
     open_incident_count: int = 0
     open_ticket_id: Optional[str] = None
-    propensity_score: float = 0.0
+    propensity_score: Optional[float] = None
+    decision_outcome: str = ""
+    has_offer: bool = False
+    offer_id: Optional[str] = None
+    action_group: str = ""
+    allowed_actions: List[str] = []
+    reason_codes: List[str] = []
+    contact_policy_status: str = ""
     next_best_offer_code: str = ""
     next_best_offer: str = ""
     next_best_action: str = ""
@@ -217,12 +280,36 @@ class AttemptDTO(BaseModel):
     latency_ms: int
     tokens: int
     created_at: str
+    reason: Optional[str] = None
+    masked: dict[str, int] = {}
+
+
+class FeatureMetricsDTO(BaseModel):
+    feature: str
+    requests: int
+    successes: int
+    blocked: int
+    errors: int
+    tokens: int
+    latency_ms: int
+
+
+class ModelMetricsDTO(BaseModel):
+    model: str
+    calls: int
+    successes: int
+    tokens: int
 
 
 class MetricsDTO(BaseModel):
     requests: int
     successes: int
     blocked: int
+    errors: int
+    rerouted: int
+    latency_ms: int
+    by_feature: list[FeatureMetricsDTO]
+    by_model: list[ModelMetricsDTO]
     attempts: int
     tokens: int
     estimated_cost: Optional[float]

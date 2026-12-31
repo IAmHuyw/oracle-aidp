@@ -24,6 +24,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react'
+import DecisionRules from './DecisionRules'
 import { kbmApi } from '../../lib/kbmApi'
 import { fmtDate } from '../../lib/format'
 import {
@@ -44,7 +45,9 @@ import {
 } from './kbmHelpers'
 import { KbmDrawer, KbmModal, KbmQuickUploadPanel } from './KbmOverlays'
 import { Modal } from '../OverlayPrimitives'
+import { useRefresh } from '../../lib/refresh'
 import './kbm.css'
+import { Select } from '../VabSelect'
 
 /**
  * Unified 3-Section Knowledge Hub Workspace:
@@ -105,6 +108,9 @@ export default function KbmWorkspace({
 
   // Overlays & Floating Quick Upload Panel
   const [dropdown, setDropdown] = useState(null)
+  // Pressing the same button again closes its menu
+  const toggleDropdown = (next) =>
+    setDropdown((old) => (old && old.type === next.type && old.id === next.id ? null : next))
   const [drawer, setDrawer] = useState(null)
   const [modal, setModal] = useState(null)
   const [aiScope, setAiScope] = useState({ type: 'all', label: 'Tất cả tài liệu được phép truy cập' })
@@ -132,6 +138,7 @@ export default function KbmWorkspace({
   useEffect(() => {
     refresh(false)
   }, [refresh])
+  useRefresh(refresh)
 
   // Apply deep-link subview when jumping across outer sections (e.g. Home -> Mở Kiểm duyệt)
   useEffect(() => {
@@ -167,7 +174,9 @@ export default function KbmWorkspace({
     if (!el || !dropdown) return
     const box = el.getBoundingClientRect()
     el.style.left = `${Math.max(8, Math.min(dropdown.x, window.innerWidth - box.width - 8))}px`
-    el.style.top = `${Math.max(8, Math.min(dropdown.y, window.innerHeight - box.height - 8))}px`
+    const fits = dropdown.y + box.height <= window.innerHeight - 8
+    const top = fits ? dropdown.y : dropdown.above - box.height
+    el.style.top = `${Math.max(8, Math.min(top, window.innerHeight - box.height - 8))}px`
   }, [dropdown])
 
   // Escape & outside-click to dismiss dropdown / modal
@@ -181,11 +190,18 @@ export default function KbmWorkspace({
     const onClick = () => {
       if (dropdown) setDropdown(null)
     }
+    // The menu does not move with the list, so it must not stay open while the list scrolls away
+    const onScroll = (e) => {
+      if (!dropdown || dropdownRef.current?.contains(e.target)) return
+      if (Math.abs(dropdown.button.getBoundingClientRect().top - dropdown.top) > 4) setDropdown(null)
+    }
     window.addEventListener('keydown', onKey)
     window.addEventListener('click', onClick)
+    window.addEventListener('scroll', onScroll, true)
     return () => {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('click', onClick)
+      window.removeEventListener('scroll', onScroll, true)
     }
   }, [modal, dropdown])
 
@@ -650,7 +666,7 @@ export default function KbmWorkspace({
                             onClick={(e) => {
                               e.stopPropagation()
                               const r = e.currentTarget.getBoundingClientRect()
-                              setDropdown({ type: 'ctx', kind: 'doc', id: d.id, x: r.right - 210, y: r.bottom + 4 })
+                              toggleDropdown({ type: 'ctx', kind: 'doc', id: d.id, x: r.right - 210, y: r.bottom + 4, above: r.top - 4, button: e.currentTarget, top: r.top })
                             }}
                           >
                             <MoreVertical size={14} />
@@ -721,13 +737,13 @@ export default function KbmWorkspace({
 
         <div className="kbm-subbar">
           <div className="kbm-filters">
-            <select className="kbm-select" value={queueFilterSource} onChange={(e) => setQueueFilterSource(e.target.value)}>
+            <Select value={queueFilterSource} onChange={(e) => setQueueFilterSource(e.target.value)}>
               <option value="ALL">Nguồn: Tất cả</option>
               <option value="Upload">Tải lên</option>
               <option value="Tự soạn">Tự soạn</option>
               <option value="Connector">Nguồn kết nối</option>
-            </select>
-            <select className="kbm-select" value={queueFilterSpace} onChange={(e) => setQueueFilterSpace(e.target.value)}>
+            </Select>
+            <Select value={queueFilterSpace} onChange={(e) => setQueueFilterSpace(e.target.value)}>
               <option value="ALL">Kho đích: Tất cả</option>
               <option value={mySpaceId}>Kho của tôi</option>
               {(ws.spaces || []).map((s) => (
@@ -735,12 +751,12 @@ export default function KbmWorkspace({
                   {s.name}
                 </option>
               ))}
-            </select>
-            <select className="kbm-select" value={queueFilterTime} onChange={(e) => setQueueFilterTime(e.target.value)}>
+            </Select>
+            <Select value={queueFilterTime} onChange={(e) => setQueueFilterTime(e.target.value)}>
               <option value="ALL">Thời gian: Tất cả</option>
               <option value="24H">24 giờ qua</option>
               <option value="7D">7 ngày qua</option>
-            </select>
+            </Select>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {retryableCount > 0 && (
@@ -752,13 +768,6 @@ export default function KbmWorkspace({
                 Thử lại hàng loạt ({retryableCount})
               </button>
             )}
-            <button
-              type="button"
-              className="kbm-btn sm"
-              onClick={() => setModal({ type: 'upload', mode: 'files', targetSpaceId: mySpaceId, targetFolderId: '' })}
-            >
-              + Tải thêm tài liệu
-            </button>
           </div>
         </div>
 
@@ -1069,26 +1078,26 @@ export default function KbmWorkspace({
                     </button>
                   )}
                 </div>
-                <select className="kbm-select" value={filterSource} onChange={(e) => setFilterSource(e.target.value)}>
+                <Select value={filterSource} onChange={(e) => setFilterSource(e.target.value)}>
                   <option value="ALL">Nguồn: Tất cả</option>
                   <option value="Upload">Tải lên</option>
                   <option value="Tự soạn">Tự soạn</option>
                   <option value="Connector">Nguồn kết nối</option>
-                </select>
-                <select className="kbm-select" value={filterFormat} onChange={(e) => setFilterFormat(e.target.value)}>
+                </Select>
+                <Select value={filterFormat} onChange={(e) => setFilterFormat(e.target.value)}>
                   <option value="ALL">Định dạng: Tất cả</option>
                   <option value="PDF">PDF</option>
                   <option value="DOCX">DOCX</option>
                   <option value="XLSX">XLSX</option>
                   <option value="MD">MD</option>
-                </select>
-                <select className="kbm-select" value={filterAi} onChange={(e) => setFilterAi(e.target.value)}>
+                </Select>
+                <Select value={filterAi} onChange={(e) => setFilterAi(e.target.value)}>
                   <option value="ALL">AI: Tất cả</option>
                   <option value="READY">Sẵn sàng</option>
                   <option value="PROCESSING">Đang xử lý</option>
                   <option value="QUEUED">Đang chờ</option>
                   <option value="FAILED">Thất bại</option>
-                </select>
+                </Select>
                 {(filterSource !== 'ALL' || filterFormat !== 'ALL' || filterAi !== 'ALL' || search) && (
                   <button
                     type="button"
@@ -1203,7 +1212,7 @@ export default function KbmWorkspace({
                           onClick={(e) => {
                             e.stopPropagation()
                             const r = e.currentTarget.getBoundingClientRect()
-                            setDropdown({ type: 'ctx', kind: 'folder', id: f.id, x: r.right - 210, y: r.bottom + 4 })
+                            toggleDropdown({ type: 'ctx', kind: 'folder', id: f.id, x: r.right - 210, y: r.bottom + 4, above: r.top - 4, button: e.currentTarget, top: r.top })
                           }}
                         >
                           <MoreVertical size={14} />
@@ -1233,7 +1242,7 @@ export default function KbmWorkspace({
                           onClick={(e) => {
                             e.stopPropagation()
                             const r = e.currentTarget.getBoundingClientRect()
-                            setDropdown({ type: 'ctx', kind: 'doc', id: d.id, x: r.right - 210, y: r.bottom + 4 })
+                            toggleDropdown({ type: 'ctx', kind: 'doc', id: d.id, x: r.right - 210, y: r.bottom + 4, above: r.top - 4, button: e.currentTarget, top: r.top })
                           }}
                         >
                           <MoreVertical size={14} />
@@ -1269,6 +1278,7 @@ export default function KbmWorkspace({
 
     // SECTION 2: CÔNG VIỆC (Queue, Submissions, Reviews)
     if (section === 'work') {
+      if (workView === 'rules') return <DecisionRules key={me.username} username={me.username} />
       if (workView === 'queue') {
         return renderQueueSection(false)
       }
@@ -1696,7 +1706,7 @@ export default function KbmWorkspace({
                 }}
                 style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}
               >
-                <select className="kbm-select" style={{ flex: 1, minWidth: 200 }} value={addMemTarget} onChange={(e) => setAddMemTarget(e.target.value)}>
+                <Select style={{ flex: 1, minWidth: 200 }} value={addMemTarget} onChange={(e) => setAddMemTarget(e.target.value)}>
                   <optgroup label="Nhân viên">
                     {(ws.accounts || []).map((a) => (
                       <option key={a.username} value={`user:${a.username}`}>
@@ -1711,12 +1721,12 @@ export default function KbmWorkspace({
                       </option>
                     ))}
                   </optgroup>
-                </select>
-                <select className="kbm-select" value={addMemRole} onChange={(e) => setAddMemRole(e.target.value)}>
+                </Select>
+                <Select value={addMemRole} onChange={(e) => setAddMemRole(e.target.value)}>
                   <option value="MEMBER">Thành viên</option>
                   <option value="REVIEWER">Người kiểm duyệt</option>
                   <option value="MANAGER">Quản lý kho</option>
-                </select>
+                </Select>
                 <button type="submit" className="kbm-btn primary">
                   Thêm vào kho
                 </button>
@@ -1897,7 +1907,7 @@ export default function KbmWorkspace({
               <Search size={14} />
               <input className="kbm-search-input" value={auditSearch} onChange={(e) => setAuditSearch(e.target.value)} placeholder="Lọc người dùng, tài liệu..." />
             </div>
-            <select className="kbm-select" value={auditAction} onChange={(e) => setAuditAction(e.target.value)}>
+            <Select value={auditAction} onChange={(e) => setAuditAction(e.target.value)}>
               <option value="ALL">Tất cả hoạt động</option>
               <option value="UPLOAD">Upload / Tiếp nhận</option>
               <option value="SHARE">Chia sẻ</option>
@@ -1906,7 +1916,7 @@ export default function KbmWorkspace({
               <option value="PIPELINE">Xử lý tài liệu</option>
               <option value="ASK_AI">Hỏi AI</option>
               <option value="DELETE">Xóa / Thùng rác</option>
-            </select>
+            </Select>
           </div>
           <div style={{ fontSize: 12, color: 'var(--kbm-text-muted)' }}>{logs.length} bản ghi</div>
         </div>
@@ -1963,6 +1973,11 @@ export default function KbmWorkspace({
               <span>Tài liệu đã gửi duyệt</span>
               {mySubsCount > 0 && <span className="kbm-nav-badge">{mySubsCount}</span>}
             </button>
+            {['HO_ADMIN', 'BRANCH_MANAGER'].includes(me.role_name) && (
+              <button type="button" className={`kbm-section-nav-btn ${workView === 'rules' ? 'active' : ''}`} onClick={() => setWorkView('rules')}>
+                <CheckSquare size={15} /> Luật NBA/NBO
+              </button>
+            )}
             {me.canReview && (
               <button type="button" className={`kbm-section-nav-btn ${workView === 'reviews' ? 'active' : ''}`} onClick={() => setWorkView('reviews')}>
                 <CheckSquare size={15} />
@@ -2274,7 +2289,7 @@ export default function KbmWorkspace({
               onClick={(e) => {
                 e.stopPropagation()
                 const r = e.currentTarget.getBoundingClientRect()
-                setDropdown({ type: 'new', x: r.left, y: r.bottom + 6 })
+                toggleDropdown({ type: 'new', x: r.left, y: r.bottom + 6, above: r.top - 6, button: e.currentTarget, top: r.top })
               }}
             >
               <Plus size={14} /> Tạo mới / Tải lên

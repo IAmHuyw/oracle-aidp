@@ -6,6 +6,11 @@ idempotent, and easy to evolve into versioned Alembic migrations in Production.
 
 from __future__ import annotations
 
+from app.modules.customers.contact_policy import ensure_contact_policy_schema
+from app.modules.customers.decision_history import ensure_history_schema
+from app.modules.customers.event_reeval import ensure_event_reeval_schema
+from app.modules.customers.offer_catalog import ensure_offer_catalog_schema
+from app.modules.customers.rule_registry import ensure_rule_schema
 from services.db import pg_connect
 
 
@@ -27,6 +32,7 @@ def run_operational_migrations() -> None:
             CREATE TABLE IF NOT EXISTS ai_settings(key text primary key, value jsonb not null);
             CREATE TABLE IF NOT EXISTS gateway_attempts(id bigserial primary key, request_id text, trace_id text,
                 feature text, model text, attempt int, status int, latency_ms int, tokens int, created_at timestamptz default now());
+            ALTER TABLE gateway_attempts ADD COLUMN IF NOT EXISTS reason text, ADD COLUMN IF NOT EXISTS masked jsonb NOT NULL DEFAULT '{}';
             CREATE TABLE IF NOT EXISTS lead_events(
                 id bigserial primary key,
                 lead_id text not null,
@@ -253,4 +259,61 @@ def run_operational_migrations() -> None:
                     """,
                     row,
                 )
+        ensure_rule_schema(conn)
+        ensure_history_schema(conn)
+        ensure_offer_catalog_schema(conn)
+        ensure_contact_policy_schema(conn)
+        ensure_event_reeval_schema(conn)
+        # PostgreSQL 16. Use the caller's RLS scope. One label per decision, without CIF, notes or contact details.
+        conn.execute("""
+            CREATE OR REPLACE VIEW c360_training_feedback WITH (security_invoker = true) AS
+            SELECT product_code, snapshot #>> '{input_facts,segment}' AS segment,
+                snapshot #>> '{input_facts,credit_rating}' AS credit_rating,
+                COALESCE((snapshot #>> '{training_facts,age}')::float8, 35) AS age,
+                COALESCE((snapshot #>> '{input_facts,total_assets}')::float8, 0) AS total_assets,
+                COALESCE((snapshot #>> '{training_facts,casa_balance}')::float8, 0) AS casa_balance,
+                COALESCE((snapshot #>> '{input_facts,deposit_count}')::float8, 0) AS deposit_count,
+                COALESCE((snapshot #>> '{training_facts,card_count}')::float8, 0) AS card_count,
+                CASE WHEN action_type = 'ACCEPTED' THEN 1 ELSE 0 END AS label
+            FROM (
+                SELECT DISTINCT ON (d.decision_id) f.product_code, f.action_type, d.snapshot
+                FROM recommendation_feedback f
+                JOIN c360_decisions d USING (decision_id, cif, branch_id)
+                WHERE f.actor_type = 'CUSTOMER' AND f.feedback_scope IN ('PRODUCT', 'RECOMMENDATION')
+                  AND f.action_type IN ('ACCEPTED', 'REJECTED')
+                  AND d.snapshot ? 'training_facts' AND d.snapshot->>'offer_code' = f.product_code
+                ORDER BY d.decision_id, f.created_at DESC, f.feedback_id DESC
+            ) latest
+        """)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS card_retention_incidents (
+                incident_id TEXT PRIMARY KEY,
+                cif TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                card_id TEXT NOT NULL,
+                ticket_id TEXT NOT NULL,
+                resolution TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'COOLING',
+                card_resolved_at TEXT NOT NULL,
+                cooling_off_until TEXT,
+                followup_confirmed_at TEXT,
+                resolution_note TEXT DEFAULT '',
+                resolved_by TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_card_retention_incidents_cif ON card_retention_incidents (cif, card_id)"
+        )
+        conn.execute("ALTER TABLE card_retention_incidents ENABLE ROW LEVEL SECURITY")
+        scope = "(current_setting('app.branch_id', true) IN ('ALL', branch_id))"
+        for verb, clause in (("SELECT", "USING"), ("INSERT", "WITH CHECK"), ("UPDATE", "USING")):
+            policy = f"card_retention_incidents_{verb.lower()}"
+            conn.execute(f"DROP POLICY IF EXISTS {policy} ON card_retention_incidents")
+            if verb == "UPDATE":
+                conn.execute(f"CREATE POLICY {policy} ON card_retention_incidents FOR UPDATE USING {scope} WITH CHECK {scope}")
+            else:
+                conn.execute(f"CREATE POLICY {policy} ON card_retention_incidents FOR {verb} {clause} {scope}")
         conn.commit()

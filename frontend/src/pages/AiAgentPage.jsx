@@ -12,10 +12,6 @@ import {
   ChevronRight,
   Database,
   FileText,
-  Lock,
-  Plus,
-  Search,
-  Send,
   Shield,
   SlidersHorizontal,
   Sparkles,
@@ -27,8 +23,9 @@ import {
 } from 'lucide-react'
 import { SourceList, answerWithSources, renderCited } from '../components/Citations'
 import { api } from '../lib/api'
+import { askAgent, newSessionId, patchThread, useAgentChats } from '../lib/agentChats'
 import { plainAgentText } from '../lib/format'
-import VabSelect from '../components/VabSelect'
+import VabSelect, { Select } from '../components/VabSelect'
 import CustomerQuickDrawer from '../components/CustomerQuickDrawer'
 import { ROLE_LABELS, T } from '../lib/theme'
 
@@ -294,7 +291,7 @@ function RichUiCards({ cards = [], onSelectCustomer }) {
                           color: isActive ? '#ffffff' : T.textSecondary,
                         }}
                       >
-                        {si + 1}
+                        {st.state === 'done' ? '✓' : si + 1}
                       </span>
                       <span className="truncate">{st.label}</span>
                     </div>
@@ -336,9 +333,6 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
           .map((c) => c.trim())
       const header = parseRow(tableLines[0])
       const bodyRows = tableLines.slice(2).map(parseRow)
-      const hasCustomerRows = bodyRows.some((row) =>
-        row.some((cell) => /\b2\d{5}\b/.test(cell))
-      )
 
       const colTypes = header.map((h) => {
         const hl = h.toLowerCase()
@@ -354,27 +348,12 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
       const isSuppressedText = (txt) =>
         /(tạm dừng chào bán|chặn bán|sự cố mở|điều 11)/i.test(String(txt || ''))
 
-      const suppressedRowCount = bodyRows.filter((row) => row.some(isSuppressedText)).length
-
       blocks.push(
         <div key={`tbl-${idx}`} className="my-2 rounded-xl border overflow-hidden" style={{ borderColor: T.cardBorder }}>
-          {hasCustomerRows && onSelectCustomer && (
-            <div
-              className="px-3 py-1.5 text-xs font-semibold flex items-center justify-between gap-2 flex-wrap"
-              style={{ backgroundColor: T.primaryLight, color: T.primaryDark, borderBottom: `1px solid ${T.divider}` }}
-            >
-              <span>Bấm vào dòng khách hàng để mở nhanh hồ sơ bên phải</span>
-              {suppressedRowCount > 0 && (
-                <span className="font-bold" style={{ color: T.errorDark }}>
-                  Lưu ý: {suppressedRowCount} KH đang tạm dừng chào bán
-                </span>
-              )}
-            </div>
-          )}
           <div className="overflow-x-auto">
             <table className="w-full text-xs border-collapse">
               <thead>
-                <tr style={{ backgroundColor: T.deepWarmBg, borderBottom: `1px solid ${T.cardBorder}` }}>
+                <tr style={{ borderBottom: `1px solid ${T.cardBorder}` }}>
                   {header.map((h, hi) => (
                     <th
                       key={hi}
@@ -397,7 +376,6 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
                   const cifCell = row.find((cell) => /\b(2\d{5})\b/.test(cell))
                   const rowCif = cifCell ? cifCell.match(/\b(2\d{5})\b/)?.[1] : null
                   const isSelected = Boolean(rowCif && selectedCif && String(selectedCif) === String(rowCif))
-                  const isRowSuppressed = row.some(isSuppressedText)
                   return (
                     <tr
                       key={ri}
@@ -416,12 +394,7 @@ function AgentMarkdown({ text, citations = [], onOpenCitation, onSelectCustomer,
                           : 'bg-white'
                       }
                       style={{
-                        backgroundColor: isSelected
-                          ? T.primaryLight
-                          : isRowSuppressed
-                          ? '#fff6f6'
-                          : T.cardBg,
-                        boxShadow: isRowSuppressed ? 'inset 2.5px 0 0 #d9383a' : undefined,
+                        backgroundColor: isSelected ? T.primaryLight : undefined,
                         borderBottom: ri < bodyRows.length - 1 ? `1px solid ${T.divider}` : 'none',
                       }}
                     >
@@ -782,6 +755,66 @@ function InlineLeadActionCard({ card, username, onLeadCreated, onGoToLeads, show
   )
 }
 
+const NO_MESSAGES = []
+
+const seconds = (ms) => `${(ms / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} giây`
+
+const worstStatus = (steps) =>
+  ['blocked', 'warn'].find((status) => steps.some((step) => step.status === status)) || 'done'
+
+function StepIcon({ status }) {
+  if (status !== 'blocked' && status !== 'warn')
+    return <Check className="w-3.5 h-3.5 shrink-0" style={{ color: T.textMuted }} />
+  return (
+    <AlertTriangle
+      className="w-3.5 h-3.5 shrink-0"
+      style={{ color: status === 'blocked' ? T.error : T.warning }}
+      aria-label={status === 'blocked' ? 'Bị chặn' : 'Có lỗi'}
+    />
+  )
+}
+
+const TRACE_TITLES = {
+  llm_decision: 'AI chọn công cụ',
+  llm_final: 'AI soạn câu trả lời',
+  llm_fallback: 'Không dùng được AI',
+}
+
+function TraceEvent({ ev }) {
+  const count = ev.type === 'tool_rag' ? `${ev.row_count} đoạn` : ev.type === 'tool_sql' ? `${ev.row_count} dòng` : ''
+  const meta = [count, ev.duration_ms >= 50 && seconds(ev.duration_ms)].filter(Boolean).join(' · ')
+  const failed = ev.blocked || ev.type === 'tool_disabled' || ev.type === 'llm_fallback'
+  return (
+    <div className="py-3 space-y-1.5 text-xs" style={{ borderBottom: `1px solid ${T.divider}`, color: T.textSecondary }}>
+      <div className="flex items-start justify-between gap-3">
+        <strong style={{ color: failed ? T.errorDark : T.textHeading }}>
+          {TRACE_TITLES[ev.type] || ev.label || ev.tool}
+          {ev.blocked ? ' · bị chặn' : ''}
+          {ev.type === 'tool_disabled' ? ' · đã tắt' : ''}
+        </strong>
+        <span className="shrink-0 tabular-nums">{meta}</span>
+      </div>
+      {(ev.note || ev.detail) && <div className="break-words">{ev.note || ev.detail}</div>}
+      {ev.rag_stages?.map((stage, i) => (
+        <div key={i}>
+          {stage.name}: {stage.detail}
+        </div>
+      ))}
+      {(ev.sql || ev.decision) && (
+        <details>
+          <summary className="cursor-pointer">{ev.sql ? 'Câu lệnh SQL' : 'Lệnh gọi'}</summary>
+          <pre
+            className="mt-1.5 p-2.5 rounded-lg whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed"
+            style={{ backgroundColor: T.warmBg, color: T.textBody }}
+          >
+            {ev.sql || ev.decision}
+          </pre>
+        </details>
+      )}
+    </div>
+  )
+}
+
 export default function AiAgentWorkspace({
   username,
   currentUser,
@@ -797,20 +830,24 @@ export default function AiAgentWorkspace({
   const [catalog, setCatalog] = useState(null)
   const [selectedAgentId, setSelectedAgentId] = useState('general_rm')
   const [enabledTools, setEnabledTools] = useState(null) // null = use persona defaults
-  const [showTools, setShowTools] = useState(false)
-  const [showAdvanced, setShowAdvanced] = useState(false)
-  const [messages, setMessages] = useState([])
-  const [activeCif, setActiveCif] = useState(null)
+  const [draftCif, setDraftCif] = useState(null)
   const [drawerCif, setDrawerCif] = useState(null)
-  const [sessionId, setSessionId] = useState(() => `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`)
+  const [sessionId, setSessionId] = useState(newSessionId)
   const [input, setInput] = useState('')
-  const [loading, setLoading] = useState(false)
   const [selectedTraceIdx, setSelectedTraceIdx] = useState(null)
   const [showTrace, setShowTrace] = useState(false)
   const [expandedSteps, setExpandedSteps] = useState({})
   const [expandedSources, setExpandedSources] = useState({})
   const [feedbackMap, setFeedbackMap] = useState({})
   const [mobilePane, setMobilePane] = useState('chat') // 'chat' | 'trace' on < lg
+
+  const { threads, isRunning } = useAgentChats(username)
+  const openThread = threads.find((t) => t.sessionId === sessionId)
+  const messages = openThread?.messages || NO_MESSAGES
+  const loading = isRunning(sessionId)
+  const interrupted = !loading && messages[messages.length - 1]?.role === 'user'
+  const activeCif = openThread ? openThread.activeCif || null : draftCif
+  const setActiveCif = (cif) => (openThread ? patchThread(username, sessionId, { activeCif: cif }) : setDraftCif(cif))
 
   const chatBottomRef = useRef(null)
   const lastLaunchIdRef = useRef(null)
@@ -845,10 +882,9 @@ export default function AiAgentWorkspace({
 
   // Reset conversation when switching user role so RLS demonstration is crystal clear!
   useEffect(() => {
-    setMessages([])
-    setActiveCif(null)
+    setDraftCif(null)
     setDrawerCif(null)
-    setSessionId(`sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`)
+    setSessionId(newSessionId())
     setSelectedTraceIdx(null)
     setExpandedSteps({})
     setFeedbackMap({})
@@ -858,57 +894,19 @@ export default function AiAgentWorkspace({
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, loading])
 
-  const sendMessage = async (qText, overrideCif = null, overrideSessionId = null) => {
+  // Show the trace of the newest answer, and clear the unread mark once its conversation is open
+  useEffect(() => {
+    if (messages[messages.length - 1]?.role === 'assistant') setSelectedTraceIdx(messages.length - 1)
+  }, [messages.length, sessionId])
+  useEffect(() => {
+    if (openThread?.unread) patchThread(username, sessionId, { unread: false })
+  }, [openThread?.unread, username, sessionId])
+
+  const sendMessage = (qText, cif = activeCif) => {
     const q = String(qText ?? input).trim()
     if (!q || loading) return
     setInput('')
-
-    const historyPayload = messages
-      .filter((m) => m.role === 'user' || m.role === 'assistant')
-      .slice(-6)
-      .map((m) => ({ role: m.role, content: m.role === 'user' ? m.content : m.answer }))
-
-    const userMsg = { id: `u-${Date.now()}`, role: 'user', content: q }
-    setMessages((prev) => [...prev, userMsg])
-    setLoading(true)
-
-    const effectiveSessionId = overrideSessionId || sessionId
-
-    try {
-      const res = await api.agentChat({
-        question: q,
-        username,
-        agent_id: selectedAgentId,
-        active_cif: overrideCif ?? activeCif,
-        history: historyPayload,
-        enabled_tools: enabledTools ?? undefined,
-        session_id: effectiveSessionId,
-      })
-      const assistantMsg = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        answeredAt: Date.now(),
-        ...res,
-      }
-      setMessages((prev) => {
-        const next = [...prev, assistantMsg]
-        setSelectedTraceIdx(next.length - 1)
-        return next
-      })
-      if (res.session_id && res.session_id !== sessionId) {
-        setSessionId(res.session_id)
-      }
-      if (res.active_cif) {
-        setActiveCif(String(res.active_cif))
-      }
-    } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        { id: `e-${Date.now()}`, role: 'error', content: err.message || 'Lỗi kết nối AI Agent' },
-      ])
-    } finally {
-      setLoading(false)
-    }
+    askAgent({ username, sessionId, question: q, activeCif: cif, agentId: selectedAgentId, enabledTools })
   }
 
   // Handle 1-click "Hỏi AI" handoff from Customer List / Customer 360, or "Chat ngay" from Agent Builder
@@ -917,12 +915,11 @@ export default function AiAgentWorkspace({
     lastLaunchIdRef.current = launchPayload.id
     const targetAgentId = launchPayload.agentId || 'general_rm'
     setSelectedAgentId(targetAgentId)
-    setMessages([])
     setSelectedTraceIdx(null)
-    const freshSid = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+    const freshSid = newSessionId()
     setSessionId(freshSid)
     if (launchPayload.onlySelect) {
-      setActiveCif(null)
+      setDraftCif(null)
       api
         .getAgentCatalog(username)
         .then((res) => setCatalog(res))
@@ -930,11 +927,17 @@ export default function AiAgentWorkspace({
       onClearLaunch?.()
       return
     }
-    setActiveCif(launchPayload.cif ? String(launchPayload.cif) : null)
     const prompt =
       launchPayload.prompt ||
       `Hồ sơ 360 khách hàng CIF ${launchPayload.cif}${launchPayload.full_name ? ` (${launchPayload.full_name})` : ''}: tổng quan tiền gửi, thẻ, tương tác và các lưu ý rủi ro?`
-    sendMessage(prompt, launchPayload.cif ? String(launchPayload.cif) : null, freshSid)
+    askAgent({
+      username,
+      sessionId: freshSid,
+      question: prompt,
+      activeCif: launchPayload.cif ? String(launchPayload.cif) : null,
+      agentId: targetAgentId,
+      enabledTools: targetAgentId === selectedAgentId ? enabledTools : null,
+    })
     onClearLaunch?.()
   }, [launchPayload])
 
@@ -959,9 +962,8 @@ export default function AiAgentWorkspace({
   }
 
   const handleNewChat = () => {
-    setMessages([])
-    setActiveCif(null)
-    setSessionId(`sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`)
+    setDraftCif(null)
+    setSessionId(newSessionId())
     setSelectedTraceIdx(null)
     setExpandedSteps({})
   }
@@ -985,43 +987,20 @@ export default function AiAgentWorkspace({
 
   const [rail, setRail] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true))
   const [picker, pick] = useState(false)
+  const pickerRef = useRef(null)
+  // Not onBlur: Safari gives a clicked button no focus, so the menu closed before the choice was made
+  useEffect(() => {
+    if (!picker) return
+    const onDown = (e) => !pickerRef.current?.contains(e.target) && pick(false)
+    document.addEventListener('pointerdown', onDown, true)
+    return () => document.removeEventListener('pointerdown', onDown, true)
+  }, [picker])
   const [library, browse] = useState(false)
   const [toolsModal, setToolsModal] = useState(false)
   const [toolSearch, setToolSearch] = useState('')
   const [toolOnlyActive, setToolOnlyActive] = useState(false)
   const [search, query] = useState('')
   const [copiedId, setCopiedId] = useState(null)
-
-  const storageKey = `vab-ai-threads-${username || 'anon'}`
-  const [threads, setThreads] = useState(() => {
-    try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(storageKey) : null
-      const parsed = raw ? JSON.parse(raw) : []
-      return Array.isArray(parsed) ? parsed : []
-    } catch {
-      return []
-    }
-  })
-
-  useEffect(() => {
-    try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(storageKey) : null
-      const parsed = raw ? JSON.parse(raw) : []
-      setThreads(Array.isArray(parsed) ? parsed : [])
-    } catch {
-      setThreads([])
-    }
-  }, [storageKey])
-
-  const persistThreads = (next) => {
-    try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(storageKey, JSON.stringify(next.slice(0, 30)))
-      }
-    } catch {
-      // ignore storage quota errors
-    }
-  }
 
   const prompts = promptGroups.flatMap((g) =>
     (g.prompts || []).map((p, i) => ({
@@ -1046,33 +1025,9 @@ export default function AiAgentWorkspace({
     ? groupPicks.concat(prompts.filter((p) => !groupPicks.includes(p))).slice(0, 3)
     : fallbackQuick
 
-  useEffect(() => {
-    if (!messages.length || loading) return
-    setThreads((old) => {
-      const existing = old.find((x) => x.sessionId === sessionId)
-      const thread = {
-        sessionId,
-        messages,
-        activeCif,
-        selectedAgentId,
-        pin: Boolean(existing?.pin),
-        title: messages.find((m) => m.role === 'user')?.content || 'Hội thoại mới',
-      }
-      const next = [thread, ...old.filter((x) => x.sessionId !== sessionId)].slice(0, 30)
-      next.sort((a, b) => Number(Boolean(b.pin)) - Number(Boolean(a.pin)))
-      persistThreads(next)
-      return next
-    })
-  }, [messages, loading, sessionId, activeCif, selectedAgentId])
-
   function togglePin(sid, ev) {
     ev.stopPropagation()
-    setThreads((old) => {
-      const next = old.map((t) => (t.sessionId === sid ? { ...t, pin: !t.pin } : t))
-      next.sort((a, b) => Number(Boolean(b.pin)) - Number(Boolean(a.pin)))
-      persistThreads(next)
-      return next
-    })
+    patchThread(username, sid, { pin: !threads.find((t) => t.sessionId === sid)?.pin })
   }
 
   function handleCopy(msgId, text) {
@@ -1086,20 +1041,16 @@ export default function AiAgentWorkspace({
   }
 
   function switchChat(thread) {
-    if (loading) return
     setInput('')
     setSelectedTraceIdx(null)
     setExpandedSteps({})
     setMobilePane('chat')
-    setShowAdvanced(false)
     pick(false)
     if (typeof window !== 'undefined' && window.innerWidth < 1024) setRail(false)
     if (!thread) {
       handleNewChat()
       return
     }
-    setMessages(thread.messages || [])
-    setActiveCif(thread.activeCif || null)
     setSessionId(thread.sessionId)
     if (thread.selectedAgentId) setSelectedAgentId(thread.selectedAgentId)
   }
@@ -1129,13 +1080,18 @@ export default function AiAgentWorkspace({
     const agName = agents.find((a) => a.id === t.selectedAgentId)?.short_name || ''
     return (
       <div className={`vab-gpt-hist-item ${isAct ? 'is-active' : ''}`} key={t.sessionId}>
-        <button type="button" disabled={loading} onClick={() => switchChat(t)} className="vab-gpt-hist-main">
+        <button type="button" onClick={() => switchChat(t)} className="vab-gpt-hist-main">
           <div className="vab-gpt-hist-title">{t.title || 'Hội thoại mới'}</div>
           <div className="vab-gpt-hist-meta">
             {agName}
-            {t.activeCif ? ` · CIF ${t.activeCif}` : ` · ${(t.messages || []).length} tin`}
+            {isRunning(t.sessionId) ? ' · Đang trả lời…' : t.activeCif ? ` · CIF ${t.activeCif}` : ` · ${(t.messages || []).length} tin`}
           </div>
         </button>
+        {isRunning(t.sessionId) ? (
+          <span className="vab-gpt-pulse-dot vab-gpt-hist-dot" title="AI đang trả lời" />
+        ) : (
+          t.unread && !isAct && <span className="vab-gpt-hist-dot is-unread" role="img" aria-label="Có câu trả lời mới" title="Có câu trả lời mới" />
+        )}
         <button
           type="button"
           className={`vab-gpt-pin-btn ${t.pin ? 'is-pinned' : ''}`}
@@ -1173,8 +1129,8 @@ export default function AiAgentWorkspace({
           }}
           placeholder={
             activeCif
-              ? `Hỏi tiếp về CIF ${activeCif}, tra tài liệu hoặc yêu cầu tạo Lead…`
-              : 'Hỏi bất kỳ điều gì về khách hàng (CIF / tên), danh mục, quy định hoặc tạo Lead…'
+              ? `Hỏi tiếp về CIF ${activeCif}…`
+              : 'Hỏi về khách hàng, danh mục hoặc quy định…'
           }
         />
         <div className="vab-gpt-composer-bar">
@@ -1277,7 +1233,7 @@ export default function AiAgentWorkspace({
             <PanelLeft size={17} />
           </button>
         </div>
-        <button type="button" className="vab-gpt-newchat-btn" disabled={loading} onClick={() => switchChat(null)}>
+        <button type="button" className="vab-gpt-newchat-btn" onClick={() => switchChat(null)}>
           <SquarePen size={16} />
           <span>Hội thoại mới</span>
         </button>
@@ -1321,7 +1277,6 @@ export default function AiAgentWorkspace({
                 </button>
                 <button
                   type="button"
-                  disabled={loading}
                   className="vab-gpt-icon-btn"
                   aria-label="Hội thoại mới"
                   title="Hội thoại mới"
@@ -1334,9 +1289,7 @@ export default function AiAgentWorkspace({
 
             <div
               className="vab-gpt-model-wrap"
-              onBlur={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget)) pick(false)
-              }}
+              ref={pickerRef}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') pick(false)
               }}
@@ -1419,141 +1372,14 @@ export default function AiAgentWorkspace({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {activeTrace && (
-              <button
-                type="button"
-                onClick={() => setShowTrace((cur) => !cur)}
-                className={`vab-gpt-ghost-btn ${showTrace ? 'is-active' : ''}`}
-                title="Xem / ẩn Vết truy xuất SQL & RAG"
-              >
+            {activeTrace && !showTrace && (
+              <button type="button" onClick={() => setShowTrace(true)} className="vab-gpt-ghost-btn">
                 <Database className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{showTrace ? 'Ẩn Trace' : 'Trace'}</span>
+                <span className="hidden sm:inline">Chi tiết xử lý</span>
               </button>
             )}
-            <button
-              type="button"
-              className={`vab-gpt-ghost-btn ${showAdvanced ? 'is-active' : ''}`}
-              aria-label="Nâng cao"
-              aria-expanded={showAdvanced}
-              title="Phạm vi dữ liệu, công cụ và nhật ký xử lý"
-              onClick={() => setShowAdvanced(!showAdvanced)}
-            >
-              <SlidersHorizontal size={15} />
-              <span className="hidden sm:inline">Nâng cao</span>
-            </button>
           </div>
         </header>
-
-        {showAdvanced && (
-          <div className="vab-gpt-adv-strip space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap text-xs" style={{ color: T.textSecondary }}>
-              <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: T.primaryDark }} />
-                <span className="truncate">
-                  <strong>Phạm vi:</strong>{' '}
-                  <span className="font-semibold" style={{ color: T.textHeading }}>
-                    {catalog?.scope_summary || `${currentUser?.branch_id || 'Toàn hàng'}`}
-                  </span>
-                </span>
-                <span className="text-xs font-semibold shrink-0" style={{ color: T.textMuted }}>
-                  ·{' '}
-                  {currentUser?.role_name === 'HO_ADMIN' &&
-                  !['GEMINI_LIVE', 'OCI_GENAI_LIVE'].includes(catalog?.ai_status?.ai_mode)
-                    ? 'Kho tri thức nội bộ'
-                    : 'Điều phối qua AI Gateway'}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setShowTools((s) => !s)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border bg-white cursor-pointer"
-                  style={{
-                    borderColor: toolsReduced ? T.accent : T.cardBorder,
-                    color: toolsReduced ? T.errorDark : T.textSecondary,
-                  }}
-                >
-                  Công cụ ({toolsOn}/{toolsTotal})
-                  {showTools ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowTrace((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer"
-                  style={{
-                    borderColor: showTrace ? T.primary : T.cardBorder,
-                    backgroundColor: showTrace ? T.primaryLight : T.cardBg,
-                    color: showTrace ? T.primaryDark : T.textSecondary,
-                  }}
-                  title="Bật / tắt nhật ký xử lý của câu trả lời"
-                  aria-label="Bật / tắt nhật ký xử lý của câu trả lời"
-                >
-                  <Database className="w-3.5 h-3.5" />
-                  {showTrace ? 'Ẩn nhật ký xử lý' : 'Nhật ký xử lý'}
-                </button>
-              </div>
-            </div>
-
-            {showTools && currentAgent && (
-              <div className="pt-2 space-y-2" style={{ borderTop: `1px solid ${T.divider}` }}>
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-xs font-semibold" style={{ color: T.textSecondary }}>
-                    Công cụ đang dùng ({toolsOn}/{toolsTotal})
-                  </span>
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setEnabledTools([...currentAgent.tools])}
-                      className="px-2 py-0.5 rounded-md font-semibold border bg-white hover:bg-[#e8effa] cursor-pointer"
-                      style={{ borderColor: T.cardBorder, color: T.primary }}
-                    >
-                      Bật tất cả
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEnabledTools([])}
-                      className="px-2 py-0.5 rounded-md font-semibold border bg-white hover:bg-[#fdecec] cursor-pointer"
-                      style={{ borderColor: T.cardBorder, color: T.errorDark }}
-                    >
-                      Tắt tất cả
-                    </button>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {currentAgent.tool_badges?.map((tb) => {
-                    const isOn = (enabledTools ?? currentAgent.tools).includes(tb.id)
-                    return (
-                      <button
-                        key={tb.id}
-                        type="button"
-                        role="switch"
-                        aria-checked={isOn}
-                        onClick={() => toggleTool(tb.id)}
-                        className="inline-flex items-center gap-2 text-xs font-semibold px-2.5 py-1.5 rounded-xl border transition cursor-pointer"
-                        style={{
-                          backgroundColor: isOn ? T.primaryLight : T.warmBg,
-                          borderColor: isOn ? T.primary : T.cardBorder,
-                          color: isOn ? T.textHeading : T.textLight,
-                        }}
-                      >
-                        <span
-                          className="relative inline-flex items-center w-7 h-4 rounded-full transition-colors shrink-0"
-                          style={{ backgroundColor: isOn ? T.primary : T.textLight }}
-                        >
-                          <span
-                            className="inline-block w-3 h-3 rounded-full bg-white shadow-xs transform transition-transform"
-                            style={{ transform: isOn ? 'translateX(14px)' : 'translateX(2px)' }}
-                          />
-                        </span>
-                        <span className={isOn ? '' : 'line-through'}>{tb.label}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
 
         {/* ================= BODY: CENTERED CHATGPT EMPTY STATE OR ACTIVE THREAD ================= */}
         {!messages.length ? (
@@ -1648,10 +1474,14 @@ export default function AiAgentWorkspace({
                               }}
                               className="vab-gpt-thought-btn"
                             >
-                              <CheckCircle2 className="w-3.5 h-3.5" style={{ color: T.success }} />
+                              <StepIcon status={worstStatus(m.steps)} />
                               <span>
-                                Đã dùng {m.trace?.stats?.tool_count || m.steps.length} công cụ ·{' '}
-                                {((m.trace?.stats?.total_ms || 400) / 1000).toFixed(1)}s
+                                {m.trace?.stats?.ai_mode === 'LOCAL_RAG_FALLBACK'
+                                  ? 'Tra cứu trực tiếp, không qua AI'
+                                  : m.trace?.stats?.tool_count
+                                    ? `Đã dùng ${m.trace.stats.tool_count} công cụ`
+                                    : 'Các bước xử lý'}
+                                {m.trace?.stats?.total_ms ? ` · ${seconds(m.trace.stats.total_ms)}` : ''}
                               </span>
                               {expandedSteps[m.id] ? (
                                 <ChevronDown className="w-3.5 h-3.5" />
@@ -1666,20 +1496,16 @@ export default function AiAgentWorkspace({
                                 style={{ borderColor: T.divider, backgroundColor: T.warmBg }}
                               >
                                 {m.steps.map((st, si) => (
-                                  <div key={si} className="flex items-center justify-between text-xs">
-                                    <div className="flex items-center gap-2">
-                                      {st.status === 'blocked' ? (
-                                        <AlertTriangle className="w-3.5 h-3.5" style={{ color: T.error }} />
-                                      ) : (
-                                        <CheckCircle2 className="w-3.5 h-3.5" style={{ color: T.success }} />
-                                      )}
-                                      <span style={{ color: st.status === 'blocked' ? T.errorDark : T.textBody }}>
-                                        {st.label}
-                                      </span>
+                                  <div key={si} className="flex items-center justify-between gap-3 text-xs">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <StepIcon status={st.status} />
+                                      <span style={{ color: T.textBody }}>{st.label}</span>
                                     </div>
-                                    <span className="font-mono text-xs" style={{ color: T.textMuted }}>
-                                      {(st.duration_ms / 1000).toFixed(2)}s
-                                    </span>
+                                    {st.duration_ms >= 50 && (
+                                      <span className="shrink-0 tabular-nums" style={{ color: T.textMuted }}>
+                                        {seconds(st.duration_ms)}
+                                      </span>
+                                    )}
                                   </div>
                                 ))}
                               </div>
@@ -1816,14 +1642,23 @@ export default function AiAgentWorkspace({
                     <div className="vab-gpt-ai-body">
                       <div className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: T.textHeading }}>
                         <span className="vab-gpt-pulse-dot" />
-                        <span>Đang tra cứu hồ sơ & quy định nội bộ...</span>
-                      </div>
-                      <div className="text-xs space-y-1" style={{ color: T.textMuted }}>
-                        <div>
-                          Phạm vi dữ liệu: {currentUser?.branch_id || 'ALL'} · Đang tra cứu dữ liệu & Kho tri thức
-                        </div>
+                        <span>Đang tra cứu…</span>
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {interrupted && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: T.textMuted }}>
+                    <span>Câu hỏi này chưa có câu trả lời vì trang đã được tải lại.</span>
+                    <button
+                      type="button"
+                      onClick={() => sendMessage(messages[messages.length - 1].content)}
+                      className="font-semibold hover:underline cursor-pointer"
+                      style={{ color: T.primary }}
+                    >
+                      Gửi lại
+                    </button>
                   </div>
                 )}
 
@@ -1845,269 +1680,57 @@ export default function AiAgentWorkspace({
 
       {/* ================= RIGHT EXECUTION TRACE PANEL (OPTIONAL) ================= */}
       {showTrace && (
-        <aside className="vab-gpt-trace" aria-label="Vết truy xuất">
+        <aside className="vab-gpt-trace" aria-label="Chi tiết xử lý">
           <div
             className="px-4 py-3 shrink-0"
             style={{ backgroundColor: T.warmBg, borderBottom: `1px solid ${T.divider}` }}
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="text-xs font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
-                  Vết truy xuất
-                </span>
-                {activeTrace && (
-                  <span
-                    className="text-[11px] font-bold px-2 py-0.5 rounded-full"
-                    style={{
-                      backgroundColor: activeTrace.branch_scope === 'ALL' ? T.successBg : T.primaryLight,
-                      color: activeTrace.branch_scope === 'ALL' ? T.successDark : T.primaryDark,
-                    }}
-                  >
-                    {activeTrace.branch_scope === 'ALL' ? 'Toàn hàng' : `RLS: ${activeTrace.branch_scope}`}
-                  </span>
-                )}
-              </div>
+              <strong className="text-sm" style={{ color: T.textHeading }}>
+                Chi tiết xử lý
+              </strong>
               <button
                 type="button"
                 className="vab-gpt-icon-btn"
                 style={{ width: 28, height: 28 }}
                 onClick={() => setShowTrace(false)}
-                title="Đóng Vết truy xuất"
-                aria-label="Đóng Vết truy xuất"
+                title="Đóng"
+                aria-label="Đóng chi tiết xử lý"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-            <div className="text-xs font-bold mt-1" style={{ color: T.textHeading }}>
-              {activeTrace
-                ? `${activeTrace.username} · ${ROLE_LABELS[activeTrace.role_name] || activeTrace.role_name}`
-                : `${currentUser?.username || username} · ${ROLE_LABELS[currentUser?.role_name] || 'Quản trị Hội sở'}`}
-            </div>
+            {activeTrace && (
+              <div className="text-xs mt-0.5" style={{ color: T.textMuted }}>
+                {ROLE_LABELS[activeTrace.role_name] || activeTrace.role_name} ·{' '}
+                {activeTrace.branch_scope === 'ALL' ? 'Toàn hàng' : `Chi nhánh ${activeTrace.branch_scope}`}
+              </div>
+            )}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+          <div className="flex-1 overflow-y-auto px-4 pb-3">
             {!activeTrace ? (
-              <div className="h-full flex flex-col items-center justify-center text-center px-6">
-                <div
-                  className="w-10 h-10 rounded-2xl flex items-center justify-center mb-2.5"
-                  style={{ backgroundColor: T.warmBg, color: T.textMuted }}
-                >
-                  <Search className="w-5 h-5" />
-                </div>
-                <div className="text-xs font-semibold" style={{ color: T.textMuted }}>
-                  Vết truy xuất SQL & RAG sẽ hiện tại đây.
-                </div>
-              </div>
+              <p className="py-6 text-xs" style={{ color: T.textMuted }}>
+                Hội thoại này chưa có câu trả lời.
+              </p>
             ) : (
               <>
                 {activeTrace.events?.map((ev, ei) => (
-                  <div
-                    key={ei}
-                    className="rounded-xl border p-3 space-y-2 bg-white"
-                    style={{
-                      borderColor: ev.blocked ? '#efc2b7' : T.cardBorder,
-                      backgroundColor: ev.blocked ? T.errorBg : T.cardBg,
-                    }}
-                  >
-                    {ev.type === 'llm_decision' && (
-                      <>
-                        <div className="flex items-center justify-between text-xs font-bold" style={{ color: T.textHeading }}>
-                          <span>🧠 LLM — vòng {ev.round}</span>
-                          <span className="font-mono text-xs" style={{ color: T.textMuted }}>
-                            {ev.duration_ms} ms
-                          </span>
-                        </div>
-                        <div className="text-xs" style={{ color: T.textMuted }}>
-                          Quyết định gọi công cụ:
-                        </div>
-                        <div
-                          className="text-xs font-mono px-2.5 py-1.5 rounded-lg border break-all"
-                          style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textHeading }}
-                        >
-                          {ev.decision}
-                        </div>
-                      </>
-                    )}
-
-                    {ev.type === 'tool_sql' && (
-                      <>
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <Database className="w-3.5 h-3.5 shrink-0" style={{ color: ev.blocked ? T.error : T.primaryDark }} />
-                            <span className="text-xs font-extrabold font-mono truncate" style={{ color: T.textHeading }}>
-                              {ev.tool}
-                            </span>
-                          </div>
-                          <span
-                            className="text-xs font-extrabold px-2 py-0.5 rounded-full shrink-0"
-                            style={{
-                              backgroundColor: ev.blocked ? T.errorBg : T.successBg,
-                              color: ev.blocked ? T.errorDark : T.successDark,
-                            }}
-                          >
-                            {ev.row_count} dòng {ev.blocked ? '· Chặn RLS' : ''}
-                          </span>
-                        </div>
-                        <pre
-                          className="text-xs leading-relaxed font-mono p-2.5 rounded-lg overflow-x-auto"
-                          style={{ backgroundColor: '#0e2248', color: '#f3e9d2' }}
-                        >
-                          {ev.sql}
-                        </pre>
-                        <div className="text-xs font-mono text-right" style={{ color: T.textMuted }}>
-                          Thực thi: {ev.duration_ms} ms
-                        </div>
-                      </>
-                    )}
-
-                    {ev.type === 'tool_rag' && (
-                      <>
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <BookOpen className="w-3.5 h-3.5" style={{ color: T.textSecondary }} />
-                            <span className="text-xs font-extrabold font-mono" style={{ color: T.textHeading }}>
-                              {ev.tool}
-                            </span>
-                          </div>
-                          <span
-                            className="text-xs font-bold px-2 py-0.5 rounded-full"
-                            style={{ backgroundColor: T.grayBg, color: T.textSecondary }}
-                          >
-                            {ev.row_count} điều khoản · {ev.duration_ms} ms
-                          </span>
-                        </div>
-                        <div className="space-y-1.5 pt-1">
-                          {ev.rag_stages?.map((st, si) => (
-                            <div
-                              key={si}
-                              className="rounded-lg px-2.5 py-1.5 border text-xs"
-                              style={{ backgroundColor: T.warmBg, borderColor: T.divider }}
-                            >
-                              <div className="flex items-center justify-between font-bold" style={{ color: T.textHeading }}>
-                                <span>{st.name}</span>
-                                <span className="font-mono text-xs" style={{ color: T.textMuted }}>
-                                  {st.ms} ms
-                                </span>
-                              </div>
-                              <div className="text-xs mt-0.5" style={{ color: T.textSecondary }}>
-                                {st.detail}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </>
-                    )}
-
-                    {ev.type === 'tool_disabled' && (
-                      <>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-extrabold font-mono" style={{ color: T.errorDark }}>
-                            🔒 {ev.tool}
-                          </span>
-                          <span
-                            className="text-xs font-extrabold px-2 py-0.5 rounded-full"
-                            style={{ backgroundColor: T.errorBg, color: T.errorDark }}
-                          >
-                            Đã tắt
-                          </span>
-                        </div>
-                        <div className="text-xs" style={{ color: T.errorDark }}>
-                          {ev.label} — {ev.detail}
-                        </div>
-                      </>
-                    )}
-
-                    {ev.type === 'tool_action' && (
-                      <>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-extrabold font-mono" style={{ color: ev.blocked ? T.errorDark : T.textHeading }}>
-                            ⚡ {ev.tool}
-                          </span>
-                          <span className="font-mono text-xs" style={{ color: T.textMuted }}>
-                            {ev.duration_ms} ms
-                          </span>
-                        </div>
-                        <div className="text-xs" style={{ color: ev.blocked ? T.errorDark : T.textSecondary }}>
-                          {ev.detail}
-                        </div>
-                      </>
-                    )}
-
-                    {ev.type === 'llm_final' && (
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold" style={{ color: T.textHeading }}>
-                          ✨ LLM — vòng {ev.round}:{' '}
-                          <span className="font-normal" style={{ color: T.textSecondary }}>
-                            {ev.note}
-                          </span>
-                        </span>
-                        <span className="font-mono text-xs shrink-0" style={{ color: T.textMuted }}>
-                          {ev.duration_ms} ms
-                        </span>
-                      </div>
-                    )}
-                  </div>
+                  <TraceEvent key={ei} ev={ev} />
                 ))}
 
-                {activeTraceMsg?.conversation_state?.active_customer?.cif && (
-                  <div className="rounded-xl border p-2.5 space-y-1 text-xs" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
-                    <div className="font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
-                      Bộ nhớ hội thoại (State)
-                    </div>
-                    <div className="flex items-center justify-between gap-2" style={{ color: T.textBody }}>
-                      <span className="truncate">
-                        KH hiện tại:{' '}
-                        <button
-                          type="button"
-                          onClick={() => setDrawerCif(String(activeTraceMsg.conversation_state.active_customer.cif))}
-                          className="font-mono font-bold underline cursor-pointer"
-                          style={{ color: T.primary }}
-                        >
-                          CIF {activeTraceMsg.conversation_state.active_customer.cif}
-                        </button>
-                        {activeTraceMsg.conversation_state.active_customer.full_name
-                          ? ` · ${activeTraceMsg.conversation_state.active_customer.full_name}`
-                          : ''}
-                      </span>
-                    </div>
-                    {activeTraceMsg.conversation_state.current_goal && (
-                      <div style={{ color: T.textSecondary }}>
-                        Mục tiêu:{' '}
-                        <span className="font-mono font-semibold">{activeTraceMsg.conversation_state.current_goal}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {activeTraceMsg?.citations?.length > 0 && (
-                  <div className="rounded-xl border p-3 space-y-1.5" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder }}>
-                    <div className="text-xs font-extrabold uppercase tracking-wider" style={{ color: T.textMuted }}>
-                      Trích dẫn kèm theo (bấm để đối chiếu)
-                    </div>
-                    <SourceList citations={activeTraceMsg.citations} onOpen={onOpenCitation} />
-                  </div>
-                )}
               </>
             )}
           </div>
 
           {activeTrace?.stats && (
             <div
-              className="px-4 py-2.5 text-xs font-mono space-y-1 shrink-0"
-              style={{ backgroundColor: T.warmBg, borderTop: `1px solid ${T.divider}`, color: T.textSecondary }}
+              className="px-4 py-2.5 text-xs shrink-0"
+              style={{ borderTop: `1px solid ${T.divider}`, color: T.textMuted }}
             >
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span>
-                  ⏱ {(activeTrace.stats.total_ms / 1000).toFixed(2)}s · {activeTrace.stats.llm_rounds} vòng LLM ·{' '}
-                  {activeTrace.stats.sql_count} câu SQL
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2 text-xs" style={{ color: T.textMuted }}>
-                <span className="truncate">{activeTrace.stats.model}</span>
-                <span className="shrink-0">
-                  Token: {activeTrace.stats.tokens_in} in / {activeTrace.stats.tokens_out} out
-                </span>
-              </div>
+              {activeTrace.stats.model} · {seconds(activeTrace.stats.total_ms)}
+              {activeTrace.stats.tokens_in + activeTrace.stats.tokens_out > 0 &&
+                ` · ${(activeTrace.stats.tokens_in + activeTrace.stats.tokens_out).toLocaleString('vi-VN')} token`}
             </div>
           )}
         </aside>
@@ -2185,7 +1808,7 @@ export default function AiAgentWorkspace({
             placeholder="Tìm gợi ý…"
             onChange={(e) => query(e.target.value)}
           />
-          <select
+          <Select
             aria-label="Nhóm gợi ý"
             value={topic || ''}
             onChange={(e) => chooseTopic(e.target.value)}
@@ -2196,7 +1819,7 @@ export default function AiAgentWorkspace({
                 {g.title}
               </option>
             ))}
-          </select>
+          </Select>
           <div className="assist-list">
             {(() => {
               const filtered = prompts.filter(
@@ -2239,7 +1862,6 @@ export default function AiAgentWorkspace({
         onClose={() => setDrawerCif(null)}
         onOpenFull360={onOpenCustomer360}
         onAskAboutCustomer={(p) => {
-          setActiveCif(String(p.cif))
           sendMessage(
             `Phân tích chi tiết hồ sơ 360, cơ cấu sản phẩm, lịch sử tương tác và khuyến nghị chăm sóc cho khách hàng ${p.full_name} (CIF ${p.cif})`,
             String(p.cif)

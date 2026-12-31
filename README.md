@@ -21,7 +21,7 @@ File SQL đầy đủ (18 bảng + 2.013 dòng dữ liệu + index + sequence):
 - `vietabank_poc/data/vietabank_c360_postgres.sql`
 
 ```bash
-psql -h 127.0.0.1 -U vietabank -d vietabank_c360 -f data/vietabank_c360_postgres.sql
+psql -h 127.0.0.1 -U vietabank -d vietabank_c360 -f ../data/vietabank_c360_postgres.sql
 ```
 
 *(Có thể xuất lại file SQL bất cứ lúc nào bằng `python ../scripts/export_sqlite_to_postgres_sql.py`.)*

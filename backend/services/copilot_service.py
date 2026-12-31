@@ -24,6 +24,7 @@ from pypdf import PdfReader
 
 from services.gateway import GatewayBlocked
 from services.kbm_client import kbm_search
+from services.gateway_masking import field
 from services.privacy_gateway import scrub_for_llm
 from services.citation_service import build_citations, source_tag
 from services.prompt_guard import ANTI_INJECTION_SYSTEM_DIRECTIVE, wrap_untrusted_chunks
@@ -254,7 +255,10 @@ class AICopilotService:
         # LLM Egress Privacy Gateway: 0% raw PII leaves server to external Gemini API
         payload, privacy = scrub_for_llm(raw_payload)
         from services.gateway import generate
-        resp = generate(self.gemini_model, self.gemini_api_key, payload, feature)
+        resp = generate(
+            self.gemini_model, self.gemini_api_key, payload, feature,
+            already_masked=privacy.summary(), may_see_personal=allow_pii_restore,
+        )
         resp.raise_for_status()
         data = resp.json()
         candidates = data.get("candidates") or []
@@ -297,7 +301,10 @@ class AICopilotService:
         payload, privacy = scrub_for_llm(raw_payload)
 
         from services.gateway import generate
-        resp = generate(active_model, self.gemini_api_key, payload, "agent")
+        resp = generate(
+            active_model, self.gemini_api_key, payload, "agent",
+            already_masked=privacy.summary(), may_see_personal=allow_pii_restore,
+        )
         resp.raise_for_status()
         data = resp.json()
         dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
@@ -331,6 +338,8 @@ class AICopilotService:
             "text": "".join(text_chunks).strip(),
             "function_calls": fn_calls,
             "raw_model_content": raw_content,
+            "model": str(data.get("modelVersion") or active_model),
+            "truncated": candidates[0].get("finishReason") == "MAX_TOKENS",
             "usage": {
                 "tokens_in": int(usage_raw.get("promptTokenCount") or 0),
                 "tokens_out": int(usage_raw.get("candidatesTokenCount") or 0),
@@ -417,7 +426,7 @@ class AICopilotService:
         interactions = customer_bundle.get("interactions", [])
 
         dep_lines = [
-            f"- {d.get('account_id')}: {d.get('product_name') or d.get('account_type') or 'Tiền gửi'} | Số dư {self._fmt_vnd(float(d.get('balance') or 0))} | Đáo hạn: {d.get('maturity_date') or 'Không kỳ hạn'}"
+            f"- {field('account_id', d.get('account_id'))}: {d.get('product_name') or d.get('account_type') or 'Tiền gửi'} | Số dư {field('balance', self._fmt_vnd(float(d.get('balance') or 0)))} | Đáo hạn: {field('maturity_date', d.get('maturity_date') or 'Không kỳ hạn')}"
             for d in deposits[:5]
         ] or ["- Không có tài khoản tiền gửi"]
 
@@ -430,19 +439,19 @@ class AICopilotService:
         }
         nba_vn = {
             "SERVICE_RECOVERY": "Ưu tiên xử lý sự cố và chăm sóc khôi phục (Dừng bán hàng)",
-            "POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO": "Gọi hỏi thăm sau 48h hạ nhiệt và mở lại tư vấn",
+            "POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO": "Gọi hỏi thăm sau thời gian hạ nhiệt và mở lại tư vấn",
             "PROACTIVE_RETENTION_CALL": "Chủ động gọi giữ chân sổ tiết kiệm sắp đáo hạn và bán chéo",
             "STANDARD_SALES_OUTREACH": "Liên hệ tư vấn bán chéo sản phẩm",
         }
 
         card_lines = [
-            f"- {c.get('card_type')} ({card_status_vn.get(c.get('status'), c.get('status'))}) | Hạn mức: {self._fmt_vnd(float(c.get('credit_limit') or 0))}"
+            f"- {c.get('card_type')} ({card_status_vn.get(c.get('status'), c.get('status'))}) | Hạn mức: {field('credit_limit', self._fmt_vnd(float(c.get('credit_limit') or 0)))}"
             for c in cards[:5]
         ] or ["- Chưa có thẻ"]
 
         tag_pat = re.compile(r"^\s*\[[^\]]+\]\s*")
         int_lines = [
-            f"- [{it.get('interaction_date')}] ({it.get('channel')} - {it.get('purpose')}): {tag_pat.sub('', str(it.get('notes') or ''))}"
+            f"- [{it.get('interaction_date')}] ({it.get('channel')} - {it.get('purpose')}): {field('notes', tag_pat.sub('', str(it.get('notes') or '')))}"
             for it in interactions[:5]
         ] or ["- Chưa có lịch sử tương tác"]
 
@@ -458,16 +467,16 @@ class AICopilotService:
             f"{ANTI_INJECTION_SYSTEM_DIRECTIVE}"
         )
 
-        suppressed_txt = "ĐANG BỊ CHẶN BÁN HÀNG (có sự cố chưa xử lý xong)" if p.get("sales_suppressed") == 1 else "Đủ điều kiện tư vấn bình thường"
-        cooling_txt = "Đã xử lý xong sự cố và qua 48 giờ hạ nhiệt" if p.get("post_incident_ready", 0) > 0 else "Chưa qua 48 giờ hạ nhiệt (hoặc không có sự cố cũ)"
+        suppressed_txt = f"ĐANG BỊ CHẶN BÁN HÀNG ({p.get('sales_block_reason') or 'có sự cố chưa xử lý xong'})" if p.get("sales_suppressed") == 1 else "Đủ điều kiện tư vấn bình thường"
+        cooling_txt = "Đã xử lý xong sự cố và qua thời gian hạ nhiệt" if p.get("post_incident_ready", 0) > 0 and p.get("sales_suppressed") != 1 else "Chưa qua thời gian hạ nhiệt (hoặc không có sự cố cũ)"
         nba_label = nba_vn.get(p.get("next_best_action"), p.get("next_best_action") or "")
 
         user_prompt = (
             f"=== HỒ SƠ KHÁCH HÀNG VIETABANK ===\n"
-            f"- CIF: {p.get('cif')} | Họ tên: {p.get('full_name')} | Phân khúc: {p.get('segment')} ({p.get('tier_name') or 'Chuẩn'})\n"
-            f"- Chi nhánh: {p.get('branch_id')} ({p.get('branch_name')}) | RM phụ trách: {p.get('rm_name')}\n"
-            f"- Tổng tài sản: {self._fmt_vnd(float(p.get('total_assets') or 0))} | Xếp hạng tín dụng: {p.get('credit_rating')}\n"
-            f"- Trạng thái bán hàng: {suppressed_txt} | Số sự cố đang mở: {p.get('open_incident_count')} (Mã phiếu: {p.get('open_ticket_id') or 'Không'}, Lý do: {p.get('open_incident_purpose') or 'Không'})\n"
+            f"- CIF: {field('cif', p.get('cif'))} | Họ tên: {p.get('full_name')} | Phân khúc: {field('segment', p.get('segment'))} ({p.get('tier_name') or 'Chuẩn'})\n"
+            f"- Chi nhánh: {p.get('branch_id')} ({field('branch_name', p.get('branch_name'))}) | RM phụ trách: {p.get('rm_name')}\n"
+            f"- Tổng tài sản: {field('total_assets', self._fmt_vnd(float(p.get('total_assets') or 0)))} | Xếp hạng tín dụng: {field('credit_rating', p.get('credit_rating'))}\n"
+            f"- Trạng thái bán hàng: {suppressed_txt} | Số sự cố đang mở: {p.get('open_incident_count')} (Mã phiếu: {field('open_ticket_id', p.get('open_ticket_id') or 'Không')}, Lý do: {p.get('open_incident_purpose') or 'Không'})\n"
             f"- Tình trạng hạ nhiệt sau sự cố: {cooling_txt}\n"
             f"- Số ngày đến đáo hạn tiết kiệm gần nhất: {p.get('days_to_next_maturity')} (Ngày: {p.get('next_maturity_date') or 'Không'})\n"
             f"- Sản phẩm khuyến nghị (NBO): {p.get('next_best_offer')} | Ưu đãi phụ: {p.get('secondary_offer') or 'Không'}\n"
@@ -550,7 +559,7 @@ class AICopilotService:
             trace_id=trace_id,
         )
         kbm_hits = (kbm_res.get("hits") or []) if kbm_res and kbm_res.get("status") == "OK" else []
-        can_create_lead = p["sales_suppressed"] == 0
+        can_create_lead = p["sales_suppressed"] == 0 and p.get("has_offer") is True
 
         suggested_lead = (
             {
@@ -579,9 +588,17 @@ class AICopilotService:
             for c in kbm_hits
         ]
 
+        # Never let generated advice override a non-commercial decision.
+        if p.get("has_offer") is False and not p["sales_suppressed"]:
+            return {
+                "answer": p.get("rm_action_guidance") or "Chưa có đề xuất bán hàng phù hợp.",
+                "can_create_lead": False, "suggested_lead": None, "citations": [],
+                "engine": "C360 Decision Engine", "ai_mode": "DECISION_ENGINE", "latency_ms": 0,
+            }
+
         # Try LIVE Gemini AI first (with Gold + KBM RAG grounding)
         t0 = time.perf_counter()
-        if self.ai_mode == "GEMINI_LIVE" and self.gemini_api_key:
+        if not p["sales_suppressed"] and self.ai_mode == "GEMINI_LIVE" and self.gemini_api_key:
             try:
                 live_answer = self._call_oci_genai(question, customer_bundle, kbm_hits)
                 if live_answer:
@@ -628,8 +645,9 @@ class AICopilotService:
             )
             lines.append(
                 f"- **Tình trạng hiện tại (`{p['cif']} — {p['full_name']}`):** Khách hàng phân khúc **{p['segment']}** "
-                f"(tổng tài sản **{self._fmt_vnd(p['total_assets'])}**) đang có **{p['open_incident_count']} sự cố đang mở** "
-                f"— mã phiếu **`{p.get('open_ticket_id') or 'N/A'}`** ({p.get('open_incident_purpose') or 'Sự cố cần xử lý'})."
+                f"(tổng tài sản **{self._fmt_vnd(p['total_assets'])}**) đang bị tạm dừng chào bán: "
+                f"**{p.get('sales_block_reason') or 'Có sự cố chưa xử lý xong'}**"
+                f"{' (' + p['open_incident_purpose'] + ')' if p.get('open_incident_purpose') else ''}."
             )
             lines.append(
                 f"- **Hành động ưu tiên:** Tạm dừng chào bán, ưu tiên xử lý sự cố và chăm sóc khôi phục cho khách hàng "
@@ -737,8 +755,8 @@ class AICopilotService:
                     "- expected_value là số nguyên VND (0 nếu không đề cập số tiền)."
                 )
                 usr_prompt = (
-                    f"Khách hàng: {p.get('full_name')} (CIF {p.get('cif')}, Phân khúc {p.get('segment')}, "
-                    f"Tài sản {self._fmt_vnd(float(p.get('total_assets') or 0))}, NBO hiện tại: {p.get('next_best_offer')}).\n"
+                    f"Khách hàng: {p.get('full_name')} (CIF {field('cif', p.get('cif'))}, Phân khúc {field('segment', p.get('segment'))}, "
+                    f"Tài sản {field('total_assets', self._fmt_vnd(float(p.get('total_assets') or 0)))}, NBO hiện tại: {p.get('next_best_offer')}).\n"
                     f"Nội dung ghi chú của RM:\n{text}"
                 )
                 raw_out = self.call_gemini(
@@ -819,7 +837,7 @@ class AICopilotService:
             actions = [
                 "Gọi xin lỗi khách hàng và xác nhận tiếp nhận phiếu tra soát ngay trong 2 giờ",
                 "Phối hợp Trung tâm Thẻ / Vận hành xử lý khẩn (miễn phí cấp lại nếu lỗi kỹ thuật theo Điều 8)",
-                "Bật cờ Chặn bán hàng (Điều 11) — chỉ nối lại tư vấn sau khi đóng sự cố và qua 48h hạ nhiệt (Điều 12)",
+                "Bật cờ Chặn bán hàng (Điều 11) — chỉ nối lại tư vấn sau khi đóng sự cố và qua thời gian hạ nhiệt (Điều 12)",
             ]
             rec_products = [{"icon": "🛡️", "title": "TẠM DỪNG CHÀO BÁN (Ưu tiên CSKH theo Điều 11)"}]
             sentiment = "Tiêu cực"

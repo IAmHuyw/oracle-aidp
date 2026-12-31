@@ -22,6 +22,7 @@ import {
   stepDuration,
   stepLabel,
 } from './kbmHelpers'
+import { Select } from '../VabSelect'
 
 function renderAiText(text) {
   if (!text) return null
@@ -916,8 +917,7 @@ export function KbmDrawer({
           <label className="kbm-label" style={{ marginBottom: 4 }}>
             Phạm vi
           </label>
-          <select
-            className="kbm-select"
+          <Select
             style={{ width: '100%' }}
             value={curScopeVal}
             onChange={(e) => handleScopeChange(e.target.value)}
@@ -927,7 +927,7 @@ export function KbmDrawer({
                 {o.label}
               </option>
             ))}
-          </select>
+          </Select>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 6, fontSize: 12, color: 'var(--kbm-text-muted)' }}>
             <span>
               <strong style={{ color: 'var(--kbm-text)' }}>{scopeInfo.eligibleCount}</strong> tài liệu khả dụng
@@ -1369,8 +1369,7 @@ export function KbmModal({
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 }}>
               <div>
                 <label className="kbm-label">Kho đích</label>
-                <select
-                  className="kbm-select"
+                <Select
                   style={{ width: '100%' }}
                   value={uploadSpace}
                   onChange={(e) => {
@@ -1379,13 +1378,13 @@ export function KbmModal({
                   }}
                 >
                   <SpaceSelectOptions ws={ws} />
-                </select>
+                </Select>
               </div>
               <div>
                 <label className="kbm-label">Thư mục đích</label>
-                <select className="kbm-select" style={{ width: '100%' }} value={uploadFolder} onChange={(e) => setUploadFolder(e.target.value)}>
+                <Select style={{ width: '100%' }} value={uploadFolder} onChange={(e) => setUploadFolder(e.target.value)}>
                   <FolderSelectOptions ws={ws} spaceId={uploadSpace} />
-                </select>
+                </Select>
               </div>
             </div>
 
@@ -1439,8 +1438,7 @@ export function KbmModal({
                                   <div style={{ fontSize: 12, color: 'var(--kbm-warn-text)', marginBottom: 4 }}>
                                     Đã có &quot;{existing.name}&quot; (v{getLatestVersion(existing)?.versionNo})
                                   </div>
-                                  <select
-                                    className="kbm-select"
+                                  <Select
                                     style={{ height: 28, fontSize: 12 }}
                                     value={f.dupAction}
                                     onChange={(e) =>
@@ -1450,7 +1448,7 @@ export function KbmModal({
                                     <option value="">— Chọn cách xử lý —</option>
                                     <option value="version">Cập nhật phiên bản v{(getLatestVersion(existing)?.versionNo || 1) + 1}</option>
                                     <option value="new">Tạo tài liệu mới (giữ cả hai)</option>
-                                  </select>
+                                  </Select>
                                 </>
                               ) : (
                                 <span style={{ fontSize: 12, color: 'var(--kbm-text-muted)' }}>Tạo tài liệu mới</span>
@@ -1561,8 +1559,7 @@ export function KbmModal({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }} className="kbm-field">
                 <div>
                   <label className="kbm-label">Kho lưu trữ</label>
-                  <select
-                    className="kbm-select"
+                  <Select
                     style={{ width: '100%' }}
                     value={uploadSpace}
                     onChange={(e) => {
@@ -1571,13 +1568,13 @@ export function KbmModal({
                     }}
                   >
                     <SpaceSelectOptions ws={ws} />
-                  </select>
+                  </Select>
                 </div>
                 <div>
                   <label className="kbm-label">Thư mục đích</label>
-                  <select className="kbm-select" style={{ width: '100%' }} value={uploadFolder} onChange={(e) => setUploadFolder(e.target.value)}>
+                  <Select style={{ width: '100%' }} value={uploadFolder} onChange={(e) => setUploadFolder(e.target.value)}>
                     <FolderSelectOptions ws={ws} spaceId={uploadSpace} />
-                  </select>
+                  </Select>
                 </div>
               </div>
               {isOrg && <DomainField value={domainCodes} onChange={setDomainCodes} />}
@@ -1743,7 +1740,15 @@ export function KbmModal({
             )}
 
             <form onSubmit={handleAddShares} style={{ display: 'flex', gap: 8, marginBottom: 14, alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-              <div className="kbm-multi-picker" onClick={(e) => e.stopPropagation()}>
+              <div
+                className="kbm-multi-picker"
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Escape' || !sharePickerOpen) return
+                  e.stopPropagation() // only the list closes, not the dialog
+                  setSharePickerOpen(false)
+                }}
+              >
                 <div className="kbm-multi-box" onClick={() => setSharePickerOpen(true)}>
                   {shareTargets.map((t) => (
                     <span key={`${t.targetType}:${t.targetId}`} className="kbm-chip">
@@ -1823,10 +1828,10 @@ export function KbmModal({
                 )}
               </div>
 
-              <select className="kbm-select" style={{ height: 34, flexShrink: 0 }} value={shareRole} onChange={(e) => setShareRole(e.target.value)}>
+              <Select style={{ height: 34, flexShrink: 0 }} value={shareRole} onChange={(e) => setShareRole(e.target.value)}>
                 <option value="view">Có thể xem</option>
                 <option value="edit">Có thể chỉnh sửa</option>
-              </select>
+              </Select>
               <button type="submit" className="kbm-btn primary" style={{ height: 34, flexShrink: 0 }} disabled={busy || !shareTargets.length}>
                 {shareTargets.length > 1 ? `Chia sẻ (${shareTargets.length})` : 'Chia sẻ'}
               </button>
@@ -1849,15 +1854,14 @@ export function KbmModal({
                   <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '7px 12px', borderBottom: '1px solid var(--kbm-border)', fontSize: 12.4 }}>
                     <strong style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{who}</strong>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                      <select
-                        className="kbm-select"
+                      <Select
                         style={{ height: 26, fontSize: 12 }}
                         value={s.role}
                         onChange={(e) => handleChangeRole(s.targetType, s.targetId, e.target.value)}
                       >
                         <option value="view">Xem</option>
                         <option value="edit">Chỉnh sửa</option>
-                      </select>
+                      </Select>
                       <button type="button" className="kbm-btn danger xs" onClick={() => handleRevoke(s.targetType, s.targetId)}>
                         Gỡ
                       </button>
@@ -1943,8 +1947,7 @@ export function KbmModal({
             <div className="kbm-modal-body">
               <div className="kbm-field">
                 <label className="kbm-label">Kho đích</label>
-                <select
-                  className="kbm-select"
+                <Select
                   style={{ width: '100%' }}
                   value={moveSpace}
                   onChange={(e) => {
@@ -1953,13 +1956,13 @@ export function KbmModal({
                   }}
                 >
                   <SpaceSelectOptions ws={ws} orgOnly={isSubmit} />
-                </select>
+                </Select>
               </div>
               <div className="kbm-field">
                 <label className="kbm-label">Thư mục đích</label>
-                <select className="kbm-select" style={{ width: '100%' }} value={moveFolder} onChange={(e) => setMoveFolder(e.target.value)}>
+                <Select style={{ width: '100%' }} value={moveFolder} onChange={(e) => setMoveFolder(e.target.value)}>
                   <FolderSelectOptions ws={ws} spaceId={moveSpace} />
-                </select>
+                </Select>
               </div>
               {isSubmit && (
                 <div className="kbm-field">
@@ -2002,7 +2005,7 @@ export function KbmModal({
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              <select className="kbm-select" style={{ height: 29 }} value={ver?.id || ''} onChange={(e) => setPreviewVerId(e.target.value)}>
+              <Select style={{ height: 29 }} value={ver?.id || ''} onChange={(e) => setPreviewVerId(e.target.value)}>
                 {doc.versions
                   .slice()
                   .reverse()
@@ -2012,7 +2015,7 @@ export function KbmModal({
                       {activeVer?.id === v.id ? ' (Hiệu lực)' : ''}
                     </option>
                   ))}
-              </select>
+              </Select>
               <button type="button" className="kbm-btn ghost sm icon-only" onClick={onClose} aria-label="Đóng">
                 ✕
               </button>
@@ -2189,24 +2192,24 @@ export function KbmModal({
                 <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
                   <div>
                     <label className="kbm-label">Phiên bản gốc (Trái)</label>
-                    <select className="kbm-select" value={cmpA} onChange={(e) => setCmpA(e.target.value)}>
+                    <Select value={cmpA} onChange={(e) => setCmpA(e.target.value)}>
                       {doc.versions.map((v) => (
                         <option key={v.id} value={v.id}>
                           v{v.versionNo} · {fmtDate(v.effectiveDate)} · {publishLabel(v.publishStatus)}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   </div>
                   <div style={{ paddingBottom: 7, color: 'var(--kbm-text-muted)' }}>→</div>
                   <div>
                     <label className="kbm-label">Phiên bản đối chiếu (Phải)</label>
-                    <select className="kbm-select" value={cmpB} onChange={(e) => setCmpB(e.target.value)}>
+                    <Select value={cmpB} onChange={(e) => setCmpB(e.target.value)}>
                       {doc.versions.map((v) => (
                         <option key={v.id} value={v.id}>
                           v{v.versionNo} · {fmtDate(v.effectiveDate)} · {publishLabel(v.publishStatus)}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   </div>
                 </div>
                 <SideBySideDiffView docId={doc.id} verAId={cmpA} verBId={cmpB} />
@@ -2428,20 +2431,20 @@ export function KbmModal({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }} className="kbm-field">
                 <div>
                   <label className="kbm-label">Loại kết nối</label>
-                  <select className="kbm-select" style={{ width: '100%' }} value={connForm.type} onChange={(e) => setConnForm({ ...connForm, type: e.target.value })}>
+                  <Select style={{ width: '100%' }} value={connForm.type} onChange={(e) => setConnForm({ ...connForm, type: e.target.value })}>
                     <option value="SharePoint">SharePoint</option>
                     <option value="File Server">Máy chủ tệp nội bộ</option>
                     <option value="Google Drive">Google Drive</option>
                     <option value="REST API / Portal">Cổng thông tin nội bộ</option>
-                  </select>
+                  </Select>
                 </div>
                 <div>
                   <label className="kbm-label">Lịch đồng bộ</label>
-                  <select className="kbm-select" style={{ width: '100%' }} value={connForm.schedule} onChange={(e) => setConnForm({ ...connForm, schedule: e.target.value })}>
+                  <Select style={{ width: '100%' }} value={connForm.schedule} onChange={(e) => setConnForm({ ...connForm, schedule: e.target.value })}>
                     <option value="Mỗi 6 giờ">Mỗi 6 giờ</option>
                     <option value="Hàng ngày lúc 22:00">Hàng ngày lúc 22:00</option>
                     <option value="Theo sự kiện (Event Bus)">Khi có thay đổi</option>
-                  </select>
+                  </Select>
                 </div>
               </div>
               <div className="kbm-field">
@@ -2450,9 +2453,9 @@ export function KbmModal({
               </div>
               <div className="kbm-field">
                 <label className="kbm-label">Kho đích</label>
-                <select className="kbm-select" style={{ width: '100%' }} value={connForm.targetSpaceId} onChange={(e) => setConnForm({ ...connForm, targetSpaceId: e.target.value })}>
+                <Select style={{ width: '100%' }} value={connForm.targetSpaceId} onChange={(e) => setConnForm({ ...connForm, targetSpaceId: e.target.value })}>
                   <SpaceSelectOptions ws={ws} orgOnly />
-                </select>
+                </Select>
               </div>
             </div>
             <div className="kbm-modal-foot">

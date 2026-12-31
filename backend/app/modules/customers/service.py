@@ -4,22 +4,28 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from app.modules.customers.interactions import add_interaction
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.modules.audit.service import AuditService
 from app.modules.customers.aidp import AidpSource
+from app.modules.customers.contact_policy import load_contact_policies, record_consent
 from app.modules.customers.gold import GoldRepository
+from app.modules.customers.event_reeval import schedule_view
+from app.modules.customers.decision_history import history, replay_decision, resolve_decision
 from app.modules.identity.grants import GrantService
+from app.modules.identity.pii import can_view_pii, for_viewer
 from services.c360_enrichment import build_customer_360_extras, make_csv_bytes
 from services.db import pg_connect
 
 
 class CustomerService:
-    def __init__(self, grants: GrantService, audit: AuditService, aidp: AidpSource, gold: GoldRepository) -> None:
+    def __init__(self, grants: GrantService, audit: AuditService, aidp: AidpSource, gold: GoldRepository, events: Any = None) -> None:
         self.grants = grants
         self.audit = audit
         self.aidp = aidp
         self.gold = gold
+        self.events = events
 
     @staticmethod
     def mask_id_card(val: Optional[str]) -> str:
@@ -35,6 +41,14 @@ class CustomerService:
 
     def apply_security(self, row: Dict[str, Any], grant: Dict[str, Any]) -> Dict[str, Any]:
         out = dict(row)
+        out.pop("open_lead_by_need", None)
+        if isinstance(out.get("contact_policy"), dict):
+            cp = dict(out["contact_policy"])
+            if isinstance(cp.get("rm_dismissed_decisions"), set):
+                cp["rm_dismissed_decisions"] = sorted(
+                    f"{d}:{p}" for d, p in cp["rm_dismissed_decisions"]
+                )
+            out["contact_policy"] = cp
         raw_cccd = out.get("id_card") or f"001088{str(out.get('cif', '000000'))[-6:].zfill(6)}"
         if int(grant.get("can_view_pii", 0)) == 0:
             out["id_card"] = "*** đã che theo phạm vi"
@@ -153,9 +167,9 @@ class CustomerService:
                 or q in str(r["full_name"]).lower()
                 or q in str(r["branch_name"]).lower()
                 or q in str(r["next_best_offer"]).lower()
-                or q in str(r.get("phone") or "").lower()
-                or q in str(r.get("email") or "").lower()
                 or q in str(r.get("rm_name") or "").lower()
+                # Matching hidden data would let the user guess it digit by digit
+                or can_view_pii(grant) and (q in str(r.get("phone") or "").lower() or q in str(r.get("email") or "").lower())
             ):
                 continue
             filtered.append(self.apply_security(r, grant))
@@ -192,9 +206,79 @@ class CustomerService:
             "customers": paged_customers,
         }
 
-    def get_customer_detail(self, cif: str, username: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    def decision_history(self, cif: str, username: str, limit: int) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
+        grant, customer, err = self.assert_visible(cif, username)
+        if err:
+            return None, err
+        with pg_connect() as conn:
+            return for_viewer(history(conn, cif, customer["branch_id"], limit), grant), None
+
+    def replay_decision(self, cif: str, decision_id: str, username: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        grant, customer, err = self.assert_visible(cif, username)
+        if err:
+            return None, err
+        with pg_connect() as conn:
+            replayed = replay_decision(conn, decision_id, str(cif), customer["branch_id"])
+        if not replayed:
+            return None, "NOT_FOUND"
+        return for_viewer(replayed, grant), None
+
+    def get_consent(self, cif: str, username: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        grant, customer, err = self.assert_visible(cif, username)
+        if err:
+            return None, err
+        with pg_connect() as conn:
+            records = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM customer_consent WHERE cif = %s ORDER BY updated_at DESC, consent_id DESC LIMIT 30",
+                    (str(cif),),
+                ).fetchall()
+            ]
+            cp = load_contact_policies(conn, cif).get(str(cif)) or {}
+            cp = dict(cp)
+            if isinstance(cp.get("rm_dismissed_decisions"), set):
+                cp["rm_dismissed_decisions"] = sorted(f"{d}:{p}" for d, p in cp["rm_dismissed_decisions"])
+        return {"cif": str(cif), "branch_id": customer["branch_id"], "contact_policy": cp, "records": records}, None
+
+    def update_consent(
+        self, cif: str, payload: Dict[str, Any], username: str,
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        _, customer, err = self.assert_visible(cif, username)
+        if err:
+            return None, err
+        try:
+            with pg_connect() as conn:
+                conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (str(cif),))
+                rec = record_consent(
+                    conn,
+                    cif=str(cif),
+                    branch_id=customer["branch_id"],
+                    purpose=payload.get("purpose", "MARKETING"),
+                    channel=payload.get("channel", "ALL"),
+                    status=payload.get("status", "UNKNOWN"),
+                    source=payload.get("source", "CRM_CONSENT"),
+                    updated_by=username,
+                    effective_to=payload.get("effective_to"),
+                )
+                conn.commit()
+        except ValueError as exc:
+            return None, str(exc)
+        self.audit.log_audit(
+            username,
+            "CONSENT_UPDATED",
+            str(cif),
+            f"Cập nhật consent {rec['purpose']}/{rec['channel']} -> {rec['status']} ({rec['source']})",
+        )
+        if self.events:
+            self.events.dispatch_event(str(cif), "CONSENT_CHANGED", f"consent:{rec['consent_id']}")
+        return rec, None
+
+    def get_customer_detail(self, cif: str, username: str, *, record_decision: bool = False, inputs: Optional[dict] = None) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         grant = self.grants.get_grant(username)
-        match = self.gold.row(str(cif))
+        if record_decision:
+            inputs = {}
+        match = self.gold.row(str(cif), inputs=inputs)
         if not match:
             return None, "NOT_FOUND"
         if grant["branch_id"] != "ALL" and match["branch_id"] != grant["branch_id"]:
@@ -242,7 +326,15 @@ class CustomerService:
             "reconciled_at": self.aidp.last_sync_at or datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
 
-        return {
+        trace = {}
+        # Only the HTTP detail view records a recommendation. Internal reads and lists stay read-only.
+        if record_decision:
+            with pg_connect() as conn:
+                trace["decision_id"] = resolve_decision(conn, match, match["next_best_offer_code"], inputs=inputs)
+                schedule_view(conn, match, trace["decision_id"])
+                trace["decision_history"] = history(conn, str(cif), match["branch_id"])
+        return for_viewer({
+            **trace,
             "user": grant,
             "profile": profile,
             "reconciliation": reconciliation,
@@ -254,31 +346,24 @@ class CustomerService:
             "offers": offers,
             "leads": cust_leads,
             **extras,
-        }, None
+        }, grant), None
 
     def bulk_note(self, cifs: List[str], note: str, username: str) -> Dict[str, Any]:
         grant = self.grants.get_grant(username)
         today = datetime.now().strftime("%Y-%m-%d")
+        if note.lstrip().startswith("["):
+            note = f"Ghi chú: {note}"  # a leading "[...]" is a ticket header, which only the system writes
         count = 0
         with pg_connect() as conn:
-            next_id = int(conn.execute("SELECT COALESCE(MAX(interaction_id), 90000) + 1 AS next_id FROM interaction_history").fetchone()["next_id"])
             for cif in cifs:
                 row = conn.execute("SELECT branch_id, department_id, portfolio_id FROM customer_master WHERE cif = %s", (str(cif),)).fetchone()
                 if not row:
                     continue
                 if grant["branch_id"] != "ALL" and row["branch_id"] != grant["branch_id"]:
                     continue
-                conn.execute(
-                    """
-                    INSERT INTO interaction_history (
-                        interaction_id, cif, interaction_date, channel, purpose, notes,
-                        branch_id, department_id, portfolio_id, source_system
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    (next_id, str(cif), today, "CRM Bulk", "Ghi chú hàng loạt", note, row["branch_id"], row["department_id"], row["portfolio_id"], "BULK_ACTION"),
+                count += add_interaction(
+                    conn, cif, day=today, channel="CRM Bulk", purpose="Ghi chú hàng loạt", notes=note, source="BULK_ACTION",
                 )
-                next_id += 1
-                count += 1
             conn.commit()
         self.audit.log_audit(username, "BULK_NOTE", ",".join(cifs[:5]), f"Ghi chú hàng loạt cho {count} KH: {note[:80]}")
         return {"updated": count}
@@ -322,14 +407,15 @@ class CustomerService:
         self.audit.log_audit(username, "EXPORT_CUSTOMERS", None, f"Xuất danh sách {len(custs)} khách hàng (CSV/Excel)")
         headers = [
             "CIF", "Họ tên", "Phân khúc", "Chi nhánh", "RM phụ trách",
-            "AUM (VND)", "CASA (VND)", "Dư nợ (VND)", "Bảo hiểm (tr)",
-            "Chăm sóc", "Sự kiện", "AI Match (%)", "Next Best Offer", "Next Best Action",
+            "AUM (VND)", "CASA ước tính (VND)", "Dư nợ (VND)", "Bảo hiểm (tr)",
+            "Chăm sóc", "Sự kiện", "Điểm ưu tiên (/100)", "Next Best Offer", "Next Best Action",
         ]
         rows = [
             [
                 c["cif"], c["full_name"], c["segment"], c["branch_id"], c["rm_name"],
-                c["total_assets"], c["casa_balance"], c["loan_remaining_balance"], c.get("insurance_million", 0),
-                c.get("care_label", ""), c.get("event_label", ""), c.get("propensity_score", 0),
+                c["total_assets"], c["casa_balance"], c["loan_remaining_balance"], c.get("insurance_million") if c.get("insurance_known") else "",
+                c.get("care_label", ""), c.get("event_label", ""),
+                "" if (c["sales_suppressed"] or not c.get("has_offer") or c["next_best_action"] == "FOLLOW_EXISTING_LEAD" or c.get("propensity_score") is None) else c.get("propensity_score", ""),
                 c["next_best_offer"], c["next_best_action"],
             ]
             for c in custs

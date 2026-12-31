@@ -123,8 +123,25 @@ export const api = {
 
   getCustomer: (cif, username) =>
     req(`/customers/${encodeURIComponent(cif)}?username=${encodeURIComponent(username)}`),
+  getCustomerConsent: (cif) =>
+    req(`/customers/${encodeURIComponent(cif)}/consent`),
+  updateCustomerConsent: (cif, payload) =>
+    req(`/customers/${encodeURIComponent(cif)}/consent`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  replayCustomerDecision: (cif, decisionId) =>
+    req(`/customers/${encodeURIComponent(cif)}/decisions/${encodeURIComponent(decisionId)}/replay`),
+  getActionCatalog: () => req('/catalog/actions'),
+  getOfferCatalog: () => req('/catalog/offers'),
+  reevaluateDueCustomers: () => req('/customers/reevaluate-due', { method: 'POST' }),
   createCarePlan: (cif, payload) =>
     req(`/customers/${encodeURIComponent(cif)}/care-plan`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  recordIncidentFollowup: (cif, payload) =>
+    req(`/customers/${encodeURIComponent(cif)}/follow-up`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

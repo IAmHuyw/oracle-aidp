@@ -232,7 +232,7 @@ def create_workspace_router(data_svc: Any, ai_svc: Any) -> APIRouter:
     def update_alert_status(
         alert_id: str,
         req: AlertStatusUpdateRequest,
-        user: CurrentUserDTO = Depends(get_current_user),
+        user: CurrentUserDTO = Depends(require_capability("create_smart_note", "Không có quyền ghi cảnh báo.")),
     ):
         alert, err = data_svc.update_rm_alert_status(alert_id, req.status, user.username)
         if err:
@@ -243,7 +243,7 @@ def create_workspace_router(data_svc: Any, ai_svc: Any) -> APIRouter:
     @router.post("/alerts/simulate", response_model=RmAlertSingleResponseDTO)
     def simulate_alert(
         req: SimulateAlertRequest,
-        user: CurrentUserDTO = Depends(get_current_user),
+        user: CurrentUserDTO = Depends(require_capability("create_smart_note", "Không có quyền ghi cảnh báo.")),
     ):
         alert, err = data_svc.simulate_rm_alert(user.username, event_type=req.event_type, cif=req.cif)
         if err:
@@ -286,9 +286,11 @@ def create_workspace_router(data_svc: Any, ai_svc: Any) -> APIRouter:
             cif=req.cif,
             username=user.username,
             request_id=req.request_id,
+            decision_id=req.decision_id,
             product_code=req.product_code,
             product_name=req.product_name,
             notes=req.notes,
+            origin=req.origin,
         )
         if err:
             if err.startswith("FORBIDDEN"):

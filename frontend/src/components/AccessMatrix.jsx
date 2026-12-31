@@ -3,6 +3,7 @@ import { Check, X, Plus, Pencil, Users } from 'lucide-react'
 import { Modal } from './OverlayPrimitives'
 import { ROLE_LABELS } from '../lib/theme'
 import { Table, form } from './Operations'
+import { Select } from './VabSelect'
 const actions = {
   VIEW: 'Xem',
   RETRIEVE: 'Hỏi AI',
@@ -77,7 +78,7 @@ export default function AccessMatrix({ initialSubject, resource: r, docs, groups
   return (
     <section className="ops matrix">
       <aside>
-        <select
+        <Select
           value={type}
           onChange={(e) => {
             setType(e.target.value)
@@ -92,7 +93,7 @@ export default function AccessMatrix({ initialSubject, resource: r, docs, groups
               {v}
             </option>
           ))}
-        </select>
+        </Select>
         <input
           type="search"
           placeholder="Tìm đối tượng…"
@@ -159,7 +160,7 @@ export default function AccessMatrix({ initialSubject, resource: r, docs, groups
             </div>
             <header>
               <h3>Quyền truy cập tài liệu</h3>
-              <select
+              <Select
                 aria-label="Lĩnh vực và chủ đề"
                 value={scopes.includes(scope) ? scope : ''}
                 onChange={(e) => filterScope(e.target.value)}
@@ -168,7 +169,7 @@ export default function AccessMatrix({ initialSubject, resource: r, docs, groups
                 {scopes.map((x) => (
                   <option key={x}>{x}</option>
                 ))}
-              </select>
+              </Select>
             </header>
             <Table
               rows={[...new Set(visible.map(category))].flatMap((name) => {
@@ -290,7 +291,7 @@ export default function AccessMatrix({ initialSubject, resource: r, docs, groups
               >
                 <label style={{ flexBasis: '100%' }}>
                   Tài liệu
-                  <select required name="doc_id" defaultValue={dialog.doc_id || ''}>
+                  <Select required name="doc_id" defaultValue={dialog.doc_id || ''}>
                     <option disabled value="">
                       Chọn tài liệu
                     </option>
@@ -299,24 +300,24 @@ export default function AccessMatrix({ initialSubject, resource: r, docs, groups
                         {d.doc_code} · {d.title}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </label>
                 <label>
                   Hành động
-                  <select name="action" defaultValue={dialog.action || 'VIEW'}>
+                  <Select name="action" defaultValue={dialog.action || 'VIEW'}>
                     {Object.entries(actions).map(([k, v]) => (
                       <option key={k} value={k}>
                         {v}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </label>
                 <label>
                   Quyền
-                  <select name="effect" defaultValue={dialog.effect || 'DENY'}>
+                  <Select name="effect" defaultValue={dialog.effect || 'DENY'}>
                     <option value="DENY">Từ chối</option>
                     <option value="ALLOW">Cho phép</option>
-                  </select>
+                  </Select>
                 </label>
                 {r.error && <p role="alert">{r.error}</p>}
                 <button className="save" disabled={r.busy}>

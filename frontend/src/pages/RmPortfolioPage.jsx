@@ -29,6 +29,7 @@ import { EmptyState, ErrorState, PaginationBar, TableSkeleton } from '../compone
 import RecommendationFeedbackModal from '../components/RecommendationFeedbackModal'
 import LeadDetailDrawer, { slaBadgeStyle } from '../components/LeadDetailDrawer'
 import { avatarColor, fmtVnd, getInitials, PageTabs, SectionCard, SegmentPill, T } from '../lib/theme'
+import { useRefresh } from '../lib/refresh'
 
 export default function RmPortfolioView({
   username,
@@ -57,6 +58,7 @@ export default function RmPortfolioView({
   const [feedbackTarget, setFeedbackTarget] = useState(null)
   const [activeLeadId, setActiveLeadId] = useState(null)
 
+  useRefresh(() => loadPortfolio())
   const loadPortfolio = async () => {
     setError(null)
     try {
@@ -315,7 +317,7 @@ export default function RmPortfolioView({
                     <th className="py-2.5 px-3 lbl">Phân khúc</th>
                     <th className="py-2.5 px-3 lbl">Nhóm SP</th>
                     <th className="py-2.5 px-3 lbl">Gợi ý sản phẩm</th>
-                    <th className="py-2.5 px-3 lbl text-right">Độ phù hợp</th>
+                    <th className="py-2.5 px-3 lbl text-right">Điểm ưu tiên</th>
                     <th className="py-2.5 px-3 lbl">Lý do chính</th>
                     <th className="py-2.5 px-3 lbl">Ưu tiên</th>
                     <th className="py-2.5 px-4 lbl text-right">Thao tác</th>
@@ -397,7 +399,7 @@ export default function RmPortfolioView({
                             color: T.textHeading,
                           }}
                         >
-                          {row.score}%
+                          {row.can_create_lead === false || row.score == null ? '—' : `${row.score}/100`}
                         </span>
                       </td>
                       <td className="py-3 px-3 min-w-[135px] max-w-[260px]" style={{ color: T.textSecondary }}>
@@ -427,7 +429,7 @@ export default function RmPortfolioView({
                               className="px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer"
                               style={{ backgroundColor: T.errorBg, borderColor: '#eab7aa', color: T.errorDark }}
                             >
-                              Xử lý sự cố
+                              {row.product_code === 'SUPPRESSED_NO_OFFER' ? 'Xem việc chăm sóc' : 'Theo dõi Lead'}
                             </button>
                           ) : (
                             <button
@@ -448,6 +450,7 @@ export default function RmPortfolioView({
                             </button>
                           )}
                           <button
+                            hidden={row.can_create_lead === false}
                             type="button"
                             onClick={() =>
                               setFeedbackTarget({
@@ -466,6 +469,7 @@ export default function RmPortfolioView({
                             <CalendarClock className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            hidden={row.can_create_lead === false}
                             type="button"
                             onClick={() =>
                               setFeedbackTarget({
@@ -590,7 +594,7 @@ export default function RmPortfolioView({
                   { key: 'service', label: 'Vấn đề DV', count: data.today.counts.service },
                   { key: 'callback', label: 'Lịch hẹn Lead', count: data.today.counts.callback ?? 0 },
                   { key: 'maturity', label: 'Đáo hạn', count: data.today.counts.maturity },
-                  { key: 'followup', label: 'Sau 48h hạ nhiệt', count: data.today.counts.followup },
+                  { key: 'followup', label: 'Sau thời gian hạ nhiệt', count: data.today.counts.followup },
                   { key: 'opportunity', label: 'Cơ hội NBO', count: data.today.counts.opportunity },
                   { key: 'alert', label: 'Cảnh báo', count: data.today.counts.alert },
                 ].map((f) => {

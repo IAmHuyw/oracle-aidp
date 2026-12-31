@@ -1,0 +1,31 @@
+/* The one dropdown of the app: VabSelect, and Select for <option> children */
+.vsel{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid var(--vab-card-border);background:var(--vab-card-bg);color:var(--vab-text-heading);white-space:nowrap;cursor:pointer;max-width:100%;text-align:left}
+.vsel:disabled{opacity:.5;cursor:not-allowed}
+.vsel[aria-expanded=true]{border-color:var(--vab-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--vab-primary) 14%,transparent)}
+.vsel>svg{flex-shrink:0;color:var(--vab-text-muted);transition:transform .15s}
+.vsel[aria-expanded=true]>svg:last-child{transform:rotate(180deg)}
+/* Form size; repeated class so that page rules for plain buttons do not win */
+.vsel.vsel-field.vsel-field.vsel-field{display:inline-flex;min-height:34px;padding:6px 10px;border:1px solid var(--vab-card-border);border-radius:8px;background:var(--vab-card-bg);color:var(--vab-text-heading);font-size:13px;font-weight:400;line-height:1.4;width:auto;margin:0}
+.vsel.vsel-field.vsel-field.vsel-field[aria-expanded=true]{border-color:var(--vab-primary)}
+.vsel.vsel-field.vsel-field.vsel-field.vsel-full,:is(.gwx,.tr-form,.ing-form,.ops-fields,.assist-library):not(.gwx-head) .vsel.vsel-field.vsel-field.vsel-field{display:flex;width:100%}
+.tr-form label>.vsel-wrap{display:block;margin-top:5px}
+.vsel-wrap{position:relative;display:inline-block;max-width:100%;min-width:0;vertical-align:middle}
+.vsel-wrap.full,:is(.gwx,.tr-form,.ing-form,.ops-fields,.assist-library):not(.gwx-head) .vsel-wrap{display:block;width:100%;contain:inline-size}
+/* Carries the value in forms and shows the browser's "required" message; not reachable otherwise */
+.vsel-wrap>select{position:absolute;left:0;bottom:0;width:100%;height:1px;min-height:0;padding:0;border:0;opacity:0;pointer-events:none}
+.vsel-menu{position:fixed;z-index:1200;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--vab-card-border);border-radius:12px;background:var(--vab-card-bg);color:var(--vab-text-heading);box-shadow:0 16px 40px -12px rgba(14,34,72,.28);font-size:13px;font-weight:400}
+html.dark .vsel-menu{box-shadow:0 18px 44px -10px rgba(0,0,0,.75)}
+.vsel-search{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--vab-divider);color:var(--vab-text-muted);flex-shrink:0}
+.vsel-search input,html.dark .vsel-search input{flex:1;min-width:0;border:0!important;background:none!important;outline:none;padding:3px 0;font-size:13px;color:var(--vab-text-heading)}
+.vsel-list{overflow-y:auto;overscroll-behavior:contain;padding:5px;min-height:0}
+.vsel-group{padding:8px 10px 4px;font-size:12px;font-weight:600;color:var(--vab-text-muted)}
+.vsel-opt{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;cursor:pointer;line-height:1.35}
+.vsel-opt>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.vsel-opt small{display:block;margin-top:2px;font-size:12px;color:var(--vab-text-muted)}
+.vsel-opt em{font-style:normal;font-size:12px;color:var(--vab-text-muted);white-space:nowrap}
+.vsel-opt svg{flex-shrink:0;color:var(--vab-primary)}
+.vsel-opt.on{background:var(--vab-warm-bg)}
+.vsel-opt[aria-selected=true]{font-weight:600}
+.vsel-opt[aria-disabled=true]{opacity:.45;cursor:not-allowed}
+.vsel-none{padding:18px 12px;text-align:center;color:var(--vab-text-muted)}
+@media(pointer:coarse){.vsel-opt{padding:11px 10px}}

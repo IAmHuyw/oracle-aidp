@@ -277,7 +277,7 @@ export default function LeadDetailDrawer({
                   style={{ backgroundColor: T.errorBg, borderColor: '#eab7aa', color: T.errorDark }}
                 >
                   <Lock className="w-3.5 h-3.5 shrink-0" />
-                  Khách hàng đang có sự cố mở — tạm dừng bán hàng & tạm dừng SLA.
+                  Khách hàng có sự cố chưa xử lý xong hoặc đang trong thời gian hạ nhiệt. Tạm dừng bán hàng và SLA.
                 </div>
               )}
             </div>

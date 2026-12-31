@@ -114,12 +114,15 @@ def test_incident_between_proposal_and_confirmation(monkeypatch):
     svc = leads.LeadService(Mock(), Mock(), Mock(), Mock())
     db = Mock()
     monkeypatch.setattr(leads, "pg_connect", lambda: nullcontext(db))
-    svc.customers.get_customer_detail = lambda *_: ({"profile": {}}, None)
+    svc.customers.get_customer_detail = lambda *_, inputs=None: ({"profile": {}}, None)
     svc.check_lead_eligibility = lambda *_: {"eligible": True}
     monkeypatch.setattr(operations, "validate_proposal", lambda *_: None)
-    db.execute.return_value.fetchone.return_value = {"open": True}
+    # Rule selection, ticket lookup and retained-card lookup have distinct result schemas.
+    db.execute.return_value.fetchall.side_effect = [
+        [], [{"cif": "1", "purpose": "Nuốt thẻ", "notes": "[TICKET:TS-1 | STATUS:OPEN]"}], [],
+    ]
     lead, error = svc.create_lead("1", "rm", "p", "Product", "", "req")
-    assert not lead and "sự cố" in error
+    assert not lead and "Sự cố đang mở TS-1" in error
     db.rollback.assert_called_once()
     assert all(
         "INSERT INTO leads" not in str(call) for call in db.execute.call_args_list
@@ -181,7 +184,7 @@ def test_gateway_records_three_attempts_one_request(monkeypatch, saved):
 
     with pg_connect() as db:
         db.execute("""CREATE TEMP TABLE gateway_attempts(id bigserial,request_id text,trace_id text, feature text,model text,
-                    attempt int,status int,latency_ms int,tokens int,created_at timestamptz default now()) ON COMMIT DROP""")
+                    attempt int,status int,latency_ms int,tokens int,created_at timestamptz default now(),reason text,masked jsonb) ON COMMIT DROP""")
         monkeypatch.setattr(api, "pg_connect", lambda: nullcontext(db))
         monkeypatch.setattr(gateway, "pg_connect", lambda: nullcontext(db))
         monkeypatch.setattr(
@@ -208,21 +211,15 @@ def test_gateway_records_three_attempts_one_request(monkeypatch, saved):
                 json={"usageMetadata": {"totalTokenCount": 11}},
             )
 
-        monkeypatch.setattr(gateway.httpx, "post", send)
+        monkeypatch.setattr(gateway, "_post", send)
         gateway.generate("primary", "fixture", {"text": "never_log"}, "agent")
         rows = api.logs()
         assert len({r["request_id"] for r in rows}) == 1 and "never_log" not in str(
             rows
         )
         assert [r["status"] for r in rows] == [200, 503, 503]
-        assert api.metrics() == dict(
-            attempts=3,
-            requests=1,
-            successes=1,
-            blocked=0,
-            tokens=11,
-            estimated_cost=None,
-        )
+        expected = dict(attempts=3, requests=1, successes=1, blocked=0, errors=0, tokens=11, estimated_cost=None)
+        assert expected.items() <= api.metrics().items()
 
 
 def test_agent_feature_overrides_and_disabled_switch(monkeypatch):
@@ -254,7 +251,7 @@ def test_gateway_enforces_monthly_and_feature_token_limits(monkeypatch):
 
     with pg_connect() as db:
         db.execute("""CREATE TEMP TABLE gateway_attempts(id bigserial,request_id text,trace_id text, feature text,model text,
-                    attempt int,status int,latency_ms int,tokens int,created_at timestamptz default now()) ON COMMIT DROP""")
+                    attempt int,status int,latency_ms int,tokens int,created_at timestamptz default now(),reason text,masked jsonb) ON COMMIT DROP""")
         db.execute(
             "INSERT INTO gateway_attempts(request_id,trace_id,feature,model,attempt,status,latency_ms,tokens) VALUES ('r1','t1','agent','m1',1,200,100,1000)"
         )

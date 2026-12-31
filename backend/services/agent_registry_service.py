@@ -60,7 +60,7 @@ DEFAULT_SYSTEM_AGENTS: List[Dict[str, Any]] = [
         "agent_id": "credit_nbo",
         "name": "Trợ lý Tín dụng & Bán chéo NBO",
         "short_name": "Tín dụng & NBO",
-        "description": "Chuyên sâu đánh giá tài sản, điểm Propensity MLflow, sản phẩm bán chéo phù hợp, biểu phí và tạo Lead.",
+        "description": "Chuyên sâu đánh giá tài sản, điểm ưu tiên, sản phẩm bán chéo phù hợp, biểu phí và tạo Lead.",
         "badge": "Kinh doanh",
         "system_prompt": "Tập trung đánh giá năng lực tài chính, cơ cấu tiền gửi/thẻ và đề xuất cơ hội bán chéo NBO/NBA kèm lời mở lời thuyết phục cho RM.",
         "tools": [
@@ -81,7 +81,7 @@ DEFAULT_SYSTEM_AGENTS: List[Dict[str, Any]] = [
         "agent_id": "service_recovery",
         "name": "Trợ lý CSKH & Xử lý Sự cố",
         "short_name": "CSKH & Sự cố",
-        "description": "Tra nhanh lịch sử khiếu nại, sự cố thẻ ATM, quy định dừng bán Điều 11 và 48h hạ nhiệt (không cấp quyền tạo Lead).",
+        "description": "Tra nhanh lịch sử khiếu nại, sự cố thẻ ATM, quy định dừng bán Điều 11 và thời gian hạ nhiệt (không cấp quyền tạo Lead).",
         "badge": "Chỉ đọc",
         "system_prompt": "Ưu tiên kiểm tra lịch sử sự cố, thẻ bị nuốt ATM, mã tra soát đang mở và tư vấn kịch bản xin lỗi/chăm sóc khôi phục chuẩn Điều 11 & 12.",
         "tools": [

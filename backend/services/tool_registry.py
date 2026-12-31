@@ -12,21 +12,40 @@ from __future__ import annotations
 
 import re
 import time
+from datetime import date
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from app.modules.customers.decision import action_for_offer
+from app.modules.customers.policy_basis import citation
+from app.modules.customers.product_rules import PRODUCTS
 from services.citation_service import source_tag
 from services.prompt_guard import fit_to_budget
-from services.kbm_client import kbm_list_documents, kbm_search
+from services.kbm_client import _fold, kbm_list_documents, kbm_search
 
 
 PRODUCT_CATALOG: List[Dict[str, str]] = [
     {"code": "VAB_VISA_PLATINUM", "name": "Thẻ tín dụng quốc tế VietABank Visa Platinum"},
-    {"code": "VAB_TD_RENEWAL_VIP", "name": "Gói Tái tục Tiết kiệm Priority (+0.3%/năm)"},
+    {"code": "VAB_TD_RENEWAL_VIP", "name": PRODUCTS["VAB_TD_RENEWAL_VIP"]},
     {"code": "VAB_CREDIT_LIMIT_UP", "name": "Nâng hạn mức Thẻ tín dụng VietABank"},
     {"code": "VAB_TD_ONLINE", "name": "Tiết kiệm Online VietABank lãi suất ưu đãi"},
     {"code": "VAB_VISA_CLASSIC", "name": "Thẻ tín dụng VietABank Visa Classic"},
     {"code": "VAB_LOAN_SECURED", "name": "Cho vay có TSBĐ bằng Sổ tiết kiệm / GTCG"},
 ]
+
+_CATALOG_NAMES = {p["code"]: p["name"] for p in PRODUCT_CATALOG}
+# Words that identify each product in a name written by the model or the user
+_PRODUCT_WORDS = {
+    "VAB_VISA_PLATINUM": ("platinum",),
+    "VAB_VISA_CLASSIC": ("classic",),
+    "VAB_TD_RENEWAL_VIP": ("tai tuc",),
+    "VAB_CREDIT_LIMIT_UP": ("nang han muc",),
+    "VAB_TD_ONLINE": ("tiet kiem online", "tiet kiem truc tuyen"),
+    "VAB_LOAN_SECURED": ("tsbd", "cam co", "cho vay", "vay von"),
+}
+PORTFOLIO_FILTERS = ("top_assets", "maturing_15d", "suppressed")
+SEGMENTS = ("ALL", "Priority", "Affluent", "Mass", "SME")
+# Tools an agent also gets when it has the tool on the right
+IMPLIED_BY = {"kb_list_documents": "policy_rag_search"}
 
 TOOL_LABELS: Dict[str, str] = {
     "customer_profile_search": "Tra hồ sơ khách hàng",
@@ -38,6 +57,48 @@ TOOL_LABELS: Dict[str, str] = {
     "portfolio_analytics_query": "Thống kê & lọc danh mục",
     "lead_create_propose": "Đề xuất tạo Lead (HITL)",
 }
+
+
+def with_implied_tools(tools: Any) -> Set[str]:
+    """Tools an agent can really call, including the ones that come with another tool."""
+    out = set(tools)
+    return out | {code for code, source in IMPLIED_BY.items() if source in out}
+
+
+def resolve_product(code: Any, name: Any, nbo: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """Product of a Lead proposal as one matching code and name. None when it is not in the catalog."""
+    code, name = str(code or "").strip().upper(), str(name or "").strip()
+    if code:
+        return {"code": code, "name": _CATALOG_NAMES[code]} if code in _CATALOG_NAMES else None
+    if name:
+        text = _fold(name)
+        found = [c for c, words in _PRODUCT_WORDS.items() if any(w in text for w in words)]
+        return {"code": found[0], "name": _CATALOG_NAMES[found[0]]} if len(found) == 1 else None
+    code = str(nbo.get("next_best_offer_code") or "")
+    return {"code": code, "name": _CATALOG_NAMES[code]} if code in _CATALOG_NAMES else None
+
+
+class InvalidArgument(ValueError):
+    """The model sent an argument the tool cannot use."""
+
+
+def _int_arg(args: Dict[str, Any], key: str, default: int, high: int) -> int:
+    """Whole number from the model, kept between 1 and high."""
+    raw = args.get(key)
+    if raw is None or raw == "":
+        return default
+    try:
+        return max(1, min(high, int(float(raw))))
+    except (TypeError, ValueError, OverflowError):
+        raise InvalidArgument(f"Tham số {key} phải là số nguyên từ 1 đến {high}") from None
+
+
+def _choice_arg(args: Dict[str, Any], key: str, choices: tuple) -> str:
+    raw = str(args.get(key) or choices[0]).strip()
+    for choice in choices:
+        if raw.lower() == choice.lower():
+            return choice
+    raise InvalidArgument(f"Tham số {key} phải là một trong: {', '.join(choices)}")
 
 
 def get_gemini_function_declarations(allowed_tools: Set[str]) -> List[Dict[str, Any]]:
@@ -103,8 +164,8 @@ def get_gemini_function_declarations(allowed_tools: Set[str]) -> List[Dict[str, 
         "nbo_nba_recommend": {
             "name": "nbo_nba_recommend",
             "description": (
-                "Lấy gợi ý sản phẩm bán chéo tiếp theo (NBO), điểm propensity, hành động ưu tiên (NBA), "
-                "và kiểm tra sống cổng tuân thủ Điều 11 (chặn bán hàng nếu có sự cố chưa xử lý) cho 1 khách hàng."
+                "Lấy gợi ý sản phẩm bán chéo tiếp theo (NBO), điểm ưu tiên trên 100 (không phải xác suất), hành động ưu tiên (NBA), "
+                "và kiểm tra trạng thái chặn bán hiện tại. FOLLOW_EXISTING_LEAD nghĩa là theo dõi Lead đang mở, không tạo mới."
             ),
             "parameters": {
                 "type": "OBJECT",
@@ -175,22 +236,24 @@ def get_gemini_function_declarations(allowed_tools: Set[str]) -> List[Dict[str, 
             "description": (
                 "Thống kê, lọc và xếp hạng nhiều khách hàng trong phạm vi chi nhánh được cấp quyền (RLS): "
                 "top N tài sản cao nhất/thấp nhất, danh sách khách hàng sắp đáo hạn 15 ngày, "
-                "danh sách khách hàng đang bị chặn bán theo Điều 11, hoặc lọc theo phân khúc Priority/Affluent/Mass."
+                "danh sách khách hàng đang bị chặn bán theo Điều 11, hoặc lọc theo phân khúc Priority/Affluent/Mass/SME."
             ),
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "filter_type": {
                         "type": "STRING",
+                        "enum": list(PORTFOLIO_FILTERS),
                         "description": "Loại bộ lọc: 'top_assets' (mặc định), 'maturing_15d', hoặc 'suppressed'.",
                     },
                     "segment": {
                         "type": "STRING",
-                        "description": "Lọc phân khúc tùy chọn: 'ALL', 'Priority', 'Affluent', 'Mass'.",
+                        "enum": list(SEGMENTS),
+                        "description": "Lọc phân khúc tùy chọn. 'ALL' là tất cả, 'SME' là khách hàng doanh nghiệp nhỏ và vừa.",
                     },
                     "branch_filter": {
                         "type": "STRING",
-                        "description": "Mã chi nhánh tùy chọn (ví dụ 'HN01', 'HCM02', 'DN01') nếu user có quyền ALL.",
+                        "description": "Mã chi nhánh tùy chọn (ví dụ 'HN01', 'HCM01') nếu user có quyền ALL.",
                     },
                     "ascending": {
                         "type": "BOOLEAN",
@@ -208,7 +271,7 @@ def get_gemini_function_declarations(allowed_tools: Set[str]) -> List[Dict[str, 
             "description": (
                 "Đề xuất tạo Lead bán hàng trên CRM theo cơ chế Human-in-the-Loop (HITL) — sinh thẻ xác nhận "
                 "chờ RM bấm Đồng ý, KHÔNG tự ghi vào DB. Hệ thống tự kiểm tra sống Điều 11 và sẽ chặn nếu khách hàng "
-                "đang có sự cố mở hoặc chưa qua 48 giờ hạ nhiệt."
+                "đang có sự cố mở hoặc chưa qua thời gian hạ nhiệt."
             ),
             "parameters": {
                 "type": "OBJECT",
@@ -219,11 +282,14 @@ def get_gemini_function_declarations(allowed_tools: Set[str]) -> List[Dict[str, 
                     },
                     "product_code": {
                         "type": "STRING",
-                        "description": "Mã sản phẩm (ví dụ 'VAB_VISA_PLATINUM', 'VAB_TD_RENEWAL_VIP'). Có thể để trống để lấy theo NBO.",
+                        "enum": list(_CATALOG_NAMES),
+                        "description": "Mã sản phẩm: "
+                        + "; ".join(f"{c} = {n}" for c, n in _CATALOG_NAMES.items())
+                        + ". Để trống để lấy theo NBO.",
                     },
                     "product_name": {
                         "type": "STRING",
-                        "description": "Tên sản phẩm tiếng Việt cần tư vấn/tạo Lead.",
+                        "description": "Tên sản phẩm, chỉ dùng khi chưa biết mã. Khi có product_code, hệ thống lấy tên theo mã.",
                     },
                     "notes": {
                         "type": "STRING",
@@ -291,7 +357,23 @@ class ToolPolicyGate:
         manually_disabled: Set[str],
         agent: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Execute a single tool call with strict backend security & real telemetry."""
+        """Run one tool call. Bad arguments come back as a result, so the model can correct them."""
+        try:
+            return self._execute(tool_name, args or {}, username, grant, allowed_tools, manually_disabled, agent)
+        except InvalidArgument as exc:
+            return self._param_error(tool_name, TOOL_LABELS.get(tool_name, tool_name), str(exc))
+
+    def _execute(
+        self,
+        tool_name: str,
+        args: Dict[str, Any],
+        username: str,
+        grant: Dict[str, Any],
+        allowed_tools: Set[str],
+        manually_disabled: Set[str],
+        agent: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Strict backend security & real telemetry for one tool call."""
         t0 = time.perf_counter()
         label = TOOL_LABELS.get(tool_name, tool_name)
         branch_scope = grant.get("branch_id", "ALL")
@@ -434,16 +516,16 @@ class ToolPolicyGate:
 
         if tool_name == "interaction_history_lookup":
             cif = str(args.get("cif") or "").strip()
-            limit = int(args.get("limit") or 8)
             if not cif:
                 return self._param_error(tool_name, label, "Thiếu tham số cif")
+            limit = _int_arg(args, "limit", 8, 20)
             data, err = self.data_svc.tool_get_interaction_history(cif, username, limit=limit)
             dur = max(1, int((time.perf_counter() - t0) * 1000))
             sql_q = (
                 f"-- RLS verified on customer_master ({rls_pred})\n"
-                f"SELECT interaction_date, channel, purpose, notes, sentiment\n"
+                f"SELECT interaction_id, interaction_date, channel, purpose, notes\n"
                 f"FROM interaction_history WHERE cif = '{cif}'\n"
-                f"ORDER BY interaction_date DESC LIMIT {max(1, min(20, limit))};"
+                f"ORDER BY interaction_date DESC, interaction_id DESC LIMIT {limit};"
             )
             if err:
                 return self._rls_or_not_found(tool_name, label, cif, err, dur, sql_q, username, branch_scope)
@@ -491,21 +573,28 @@ class ToolPolicyGate:
                     "is_sql": False,
                 }
             sup = int(data.get("sales_suppressed") or 0) == 1
-            detail_txt = (
-                f"CHẶN BÁN LIVE (Điều 11) · Phiếu {data.get('open_ticket_id') or 'Đang mở'}"
-                if sup
-                else f"NBO: {data.get('next_best_offer')} | Propensity: {data.get('propensity_score')}% | NBA: {data.get('next_best_action')}"
-            )
+            following = data.get("next_best_action") == "FOLLOW_EXISTING_LEAD"
+            verify = data.get("next_best_action") == "VERIFY_POLICY"
+            no_offer = not data.get("has_offer", True) or data.get("next_best_offer_code") in ("NO_OFFER", "SUPPRESSED_NO_OFFER")
+            if verify:
+                detail_txt = data["rm_action_guidance"]
+            elif sup:
+                detail_txt = f"Tạm dừng chào bán · {data.get('sales_block_reason') or 'Cần xử lý sự cố'}"
+            elif following or no_offer:
+                detail_txt = data.get("rm_action_guidance")
+            else:
+                detail_txt = (f"NBO: {data.get('next_best_offer')} | Điểm ưu tiên: {data.get('propensity_score')}/100"
+                              f" | NBA: {data.get('next_best_action')}")
             return {
                 "ok": True,
-                "blocked": sup,
+                "blocked": sup or data.get("next_best_action") == "RESPECT_CONTACT_POLICY",
                 "tool": tool_name,
                 "result": data,
-                "recommended_product": None if sup else {
+                "recommended_product": None if sup or following or verify or no_offer else {
                     "code": str(data.get("next_best_offer_code") or ""),
                     "name": str(data.get("next_best_offer") or ""),
                 },
-                "step": {"label": f"{label} ({'Chặn Điều 11' if sup else 'OK'})", "duration_ms": dur, "status": "blocked" if sup else "done"},
+                "step": {"label": f"{label} ({'Chặn bán' if sup else 'OK'})", "duration_ms": dur, "status": "blocked" if sup else "done"},
                 "trace_event": {
                     "type": "tool_action",
                     "tool": tool_name,
@@ -562,7 +651,8 @@ class ToolPolicyGate:
                     "status": "OK",
                     "total": len(docs),
                     "documents": docs[:25],
-                    "note": "Đây là danh mục văn bản chính thức (OFFICIAL) người dùng được phép xem trong KBM.",
+                    "note": "Đây là danh mục văn bản chính thức (OFFICIAL) người dùng được phép xem trong KBM."
+                    + (f" Chỉ liệt kê 25 trên {len(docs)} văn bản, hãy nói rõ điều này." if len(docs) > 25 else ""),
                 },
                 "step": {"label": f"Liệt kê Kho tri thức KBM ({len(docs)} văn bản)", "duration_ms": dur, "status": "done"},
                 "trace_event": {
@@ -577,9 +667,9 @@ class ToolPolicyGate:
 
         if tool_name == "policy_rag_search":
             query = str(args.get("query") or "").strip()
-            top_k = max(1, min(6, int(args.get("top_k") or 4)))
             if not query:
                 return self._param_error(tool_name, label, "Thiếu tham số query")
+            top_k = _int_arg(args, "top_k", 4, 6)
 
             kb_scope = str(agent.get("kb_scope") or "ALL").upper()
             agent_id = str(agent.get("agent_id") or agent.get("id") or "")
@@ -775,11 +865,11 @@ class ToolPolicyGate:
             }
 
         if tool_name == "portfolio_analytics_query":
-            filter_type = str(args.get("filter_type") or "top_assets")
-            segment = args.get("segment")
+            filter_type = _choice_arg(args, "filter_type", PORTFOLIO_FILTERS)
+            segment = _choice_arg(args, "segment", SEGMENTS)
             branch_filter = args.get("branch_filter")
-            ascending = bool(args.get("ascending", False))
-            limit = max(1, min(25, int(args.get("limit") or 10)))
+            ascending = str(args.get("ascending") or "").lower() == "true"
+            limit = _int_arg(args, "limit", 10, 25)
             data = self.data_svc.tool_query_portfolio(
                 username=username,
                 filter_type=filter_type,
@@ -792,23 +882,24 @@ class ToolPolicyGate:
             where_parts = [rls_pred]
             if data["applied_branch_filter"] != "ALL" and branch_scope == "ALL":
                 where_parts.append(f"m.branch_id = '{data['applied_branch_filter']}'")
-            if segment and str(segment).upper() != "ALL":
+            if segment != "ALL":
                 where_parts.append(f"m.segment = '{segment}'")
             if filter_type == "maturing_15d":
-                where_parts.append("days_to_next_maturity BETWEEN 0 AND 15")
+                where_parts.append(f"d.next_maturity_date <= DATE '{date.today()}' + 15")
             elif filter_type == "suppressed":
-                where_parts.append("sales_suppressed = 1")
+                cifs = ", ".join(f"'{r['cif']}'" for r in data["rows"]) or "NULL"
+                where_parts.append(f"m.cif IN ({cifs})  /* Điều 11 và thời gian hạ nhiệt */")
             order_sql = (
-                f"ORDER BY days_to_next_maturity ASC LIMIT {limit}"
+                f"ORDER BY d.next_maturity_date LIMIT {limit}"
                 if filter_type == "maturing_15d"
                 else f"ORDER BY m.total_assets {'ASC' if ascending else 'DESC'} LIMIT {limit}"
             )
             sql_q = (
-                "SELECT m.cif, m.full_name, m.segment, m.branch_id,\n"
-                f"  {pii_expr},\n"
-                "  m.total_assets, g.next_best_offer, g.sales_suppressed\n"
+                "-- Gợi ý bán chéo và trạng thái chặn bán do hệ thống tính thêm, không nằm trong câu này\n"
+                "SELECT m.cif, m.full_name, m.segment, m.branch_id, m.rm_name, m.total_assets, d.next_maturity_date\n"
                 "FROM customer_master m\n"
-                "JOIN gold_nbo_view g ON g.cif = m.cif\n"
+                "LEFT JOIN (SELECT cif, MIN(maturity_date) AS next_maturity_date FROM deposit_account\n"
+                f"  WHERE status = 'ACTIVE' AND maturity_date >= DATE '{date.today()}' GROUP BY cif) d ON d.cif = m.cif\n"
                 f"WHERE {' AND '.join(where_parts)}\n"
                 f"{order_sql};"
             )
@@ -858,84 +949,64 @@ class ToolPolicyGate:
                 }
 
             if int(comp["sales_suppressed"]) == 1:
-                kbm_user = {**(grant if isinstance(grant, dict) else {}), "username": username}
-                kbm_comp_res = kbm_search(
-                    user=kbm_user,
-                    query="Điều 11 dừng bán hàng 48 giờ hạ nhiệt sự cố",
-                    top_k=2,
-                    agent_id=str(agent.get("agent_id") or agent.get("id") or ""),
-                    agent_kb_scope=agent.get("kb_scope") or "ALL",
-                    trace_id=grant.get("_trace_id", ""),
-                ) if "policy_rag_search" in allowed_tools - paused - denied else None
-                cites = (
-                    [
-                        {
-                            "chunk_id": h.get("chunk_id"),
-                            "doc_id": h.get("doc_id"),
-                            "version_id": h.get("version_id"),
-                            "doc_code": h.get("doc_code", ""),
-                            "title": f"{h.get('doc_code', '')} — {h.get('section_title') or h.get('title', '')}",
-                            "page": h.get("page", 1),
-                            "score": h.get("score", 0.0),
-                            "chip": h.get("chip") or f"{h.get('doc_code', '')} · Tr.{h.get('page', 1)}",
-                            "snippet": h.get("snippet", ""),
-                            "full_content": h.get("full_content", ""),
-                            "preview_url": h.get("preview_url", ""),
-                        }
-                        for h in (kbm_comp_res.get("hits") or [])
-                    ]
-                    if kbm_comp_res and kbm_comp_res.get("status") == "OK"
-                    else []
-                )
-                self.data_svc.log_audit(
-                    username,
-                    "AI_LEAD_BLOCKED_ARTICLE_11",
-                    cif,
-                    f"ToolPolicyGate chặn tạo Lead CIF {cif} do sự cố đang mở ({comp.get('open_ticket_id')})",
-                )
+                block_reason = comp.get("sales_block_reason") or "Sự cố chưa xử lý xong"
+                # Use the exact basis that produced the block. A semantic search may
+                # return an unrelated document with the same article number.
+                kind = comp.get("sales_block_kind")
+                basis = comp.get("policy_basis")
+                rule = citation(kind, basis) if basis and kind else "Tạm dừng chào bán"
+                message = f"Khách hàng {comp['full_name']} (CIF {cif}) chưa được chào bán. {block_reason}. {rule}"
+                self.data_svc.log_audit(username, "AI_LEAD_BLOCKED_ARTICLE_11", cif, f"{block_reason}. {rule}")
                 blocked_card = {
                     "type": "LEAD_BLOCKED",
-                    "rule": "Điều 11 · Tr.5",
+                    "rule": rule,
                     "cif": cif,
                     "full_name": comp["full_name"],
-                    "ticket_id": comp.get("open_ticket_id") or "INC-OPEN",
-                    "reason": comp.get("open_incident_purpose") or "Sự cố đang mở chưa xử lý xong",
+                    "ticket_id": comp.get("open_ticket_id") or "",
+                    "reason": comp.get("open_incident_purpose") or block_reason,
+                    "custom_message": message,
                 }
                 return {
                     "ok": False,
                     "blocked": True,
                     "tool": tool_name,
                     "action_card": blocked_card,
-                    "citations": cites,
+                    "citations": [],
                     "result": {
-                        "status": "BLOCKED_ARTICLE_11",
+                        "status": "BLOCKED_ARTICLE_11",  # legacy API code for all blocks
                         "cif": cif,
                         "full_name": comp["full_name"],
                         "open_ticket_id": comp.get("open_ticket_id"),
                         "open_incident_purpose": comp.get("open_incident_purpose"),
-                        "message": (
-                            f"CHẶN TẠO LEAD THEO ĐIỀU 11: Khách hàng {comp['full_name']} (CIF {cif}) "
-                            f"đang có sự cố mở ({comp.get('open_ticket_id') or 'chưa xử lý xong'}). "
-                            "Tuyệt đối không chào bán cho đến khi xử lý xong và qua 48 giờ hạ nhiệt [Điều 11 · Tr.5] [Điều 12 · Tr.5]."
-                        ),
+                        "sales_block_reason": block_reason,
+                        "sales_block_kind": kind,
+                        "policy_basis": basis,
+                        "message": message,
                     },
-                    "step": {"label": "Kiểm tra tuân thủ Điều 11 — CHẶN TẠO LEAD", "duration_ms": dur, "status": "blocked"},
+                    "step": {"label": "Tạm dừng tạo Lead", "duration_ms": dur, "status": "blocked"},
                     "trace_event": {
                         "type": "tool_action",
                         "tool": tool_name,
                         "label": label,
                         "blocked": True,
                         "duration_ms": dur,
-                        "detail": f"CHẶN BÁN LIVE (Điều 11): CIF {cif} có sự cố mở ({comp.get('open_ticket_id')})",
+                        "detail": f"Tạm dừng chào bán · CIF {cif} · {block_reason}",
                     },
                     "is_sql": False,
                 }
 
             # Clean compliance -> resolve NBO default & verify Lead Governance (dedup / owned card / contact policy)
             nbo_data, _ = self.data_svc.tool_get_nbo_nba(cif, username)
-            prod_code = str(args.get("product_code") or (nbo_data or {}).get("next_best_offer_code") or "VAB_VISA_PLATINUM")
-            prod_name = str(args.get("product_name") or (nbo_data or {}).get("next_best_offer") or "Thẻ tín dụng quốc tế VietABank Visa Platinum")
-            notes = str(args.get("notes") or (nbo_data or {}).get("rm_action_guidance") or f"Lead do AI Agent đề xuất cho {comp['full_name']}")
+            product = resolve_product(args.get("product_code"), args.get("product_name"), nbo_data or {})
+            if not product:
+                return self._param_error(
+                    tool_name,
+                    label,
+                    "Sản phẩm không có trong danh mục. Chọn một product_code: "
+                    + "; ".join(f"{c} ({n})" for c, n in _CATALOG_NAMES.items()),
+                )
+            prod_code, prod_name = product["code"], product["name"]
+            notes = str(args.get("notes") or action_for_offer(nbo_data or {}, prod_code)["rm_action_guidance"])
 
             elig = self.data_svc.check_lead_eligibility(cif, prod_code, username)
             dur = max(1, int((time.perf_counter() - t0) * 1000))
@@ -1032,7 +1103,7 @@ class ToolPolicyGate:
             "blocked": False,
             "tool": tool_name,
             "result": {"error": "INVALID_PARAMETERS", "message": msg},
-            "step": {"label": f"{label} (Thiếu tham số)", "duration_ms": 1, "status": "blocked"},
+            "step": {"label": f"{label} (Tham số chưa hợp lệ)", "duration_ms": 1, "status": "blocked"},
             "trace_event": {
                 "type": "tool_action",
                 "tool": tool_name,

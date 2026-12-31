@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../lib/api'
-import { fmtDate } from '../lib/format'
+import { fmtDate, branchLabel } from '../lib/format'
 import VabSelect from '../components/VabSelect'
 import { Modal } from '../components/OverlayPrimitives'
 import { EmptyState, ErrorState, PaginationBar, TableSkeleton } from '../components/StatePrimitives'
@@ -301,7 +301,7 @@ export default function CustomerListView({
             options={[
               { value: 'ALL', label: 'Trạng thái: Tất cả' },
               { value: 'NEED_CARE', label: 'Cần chăm sóc / Sự cố' },
-              { value: 'FOLLOW_UP', label: 'Hỏi thăm sau 48h' },
+              { value: 'FOLLOW_UP', label: 'Hỏi thăm sau hạ nhiệt' },
               { value: 'STABLE', label: 'Ổn định' },
             ]}
           />
@@ -319,7 +319,7 @@ export default function CustomerListView({
                 { value: 'ALL', label: 'Chi nhánh: Tất cả' },
                 ...(filterOptions.branches || []).map((b) => ({
                   value: b.id,
-                  label: `${b.id} · ${b.name}`,
+                  label: branchLabel(b),
                 })),
               ]}
             />
@@ -411,7 +411,7 @@ export default function CustomerListView({
                 className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border font-semibold bg-white cursor-pointer hover:opacity-85"
                 style={{ borderColor: T.cardBorder, color: T.textHeading }}
               >
-                Chăm sóc: {careFilter === 'NEED_CARE' ? 'Cần chăm sóc' : careFilter === 'FOLLOW_UP' ? 'Hỏi thăm 48h' : 'Ổn định'}{' '}
+                Chăm sóc: {careFilter === 'NEED_CARE' ? 'Cần chăm sóc' : careFilter === 'FOLLOW_UP' ? 'Hỏi thăm sau hạ nhiệt' : 'Ổn định'}{' '}
                 <X className="w-3 h-3" />
               </button>
             )}

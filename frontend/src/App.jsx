@@ -48,6 +48,7 @@ import { AidpShareModal, LeadConfirmationModal } from './components/SharedModals
 import { AiCopilotDrawer, CommandPaletteModal, SmartNoteDrawer } from './components/WorkspaceDrawers'
 
 import {allNavGroups,pageTitles,VALID_TABS} from './navigation'
+import { refreshPage } from './lib/refresh'
 import ToolRegistryPage from './pages/ToolRegistryPage'
 import AiGatewayPage from './pages/AiGatewayPage'
 import DataIngestionPage from './pages/DataIngestionPage'
@@ -286,7 +287,8 @@ export default function App() {
     if (tab === 'list') await loadCustomers(username, listPage, listPageSize)
     if (tab === 'c360' && selectedCif) await loadCustomer(selectedCif, username)
     if (tab === 'leads' || tab === 'governance') await loadLeads(username)
-    showToast('Đã đồng bộ dữ liệu mới nhất')
+    await refreshPage()
+    showToast('Đã tải lại dữ liệu')
   }
 
   // Bootstrap authentication session via HttpOnly Cookie on mount
@@ -471,6 +473,7 @@ export default function App() {
         username,
         product_code: leadModal.product_code || '',
         product_name: leadModal.product_name || '',
+        decision_id: leadModal.decision_id,
         notes: leadModal.notes || '',
       })
       showToast(`Đã tạo Lead ${res.lead.lead_id} cho ${leadModal.full_name}`)
@@ -927,16 +930,18 @@ export default function App() {
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={refreshActiveTab}
-              className="p-2 rounded-lg bg-white border hover:bg-[#f5f8fd] transition cursor-pointer"
-              style={{ borderColor: T.cardBorder, color: T.textSecondary }}
-              title="Làm mới dữ liệu"
-              aria-label="Làm mới dữ liệu"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
+            {!['agent', 'smart-note', 'tools'].includes(tab) && (
+              <button
+                type="button"
+                onClick={refreshActiveTab}
+                className="p-2 rounded-lg bg-white border hover:bg-[#f5f8fd] transition cursor-pointer"
+                style={{ borderColor: T.cardBorder, color: T.textSecondary }}
+                title="Làm mới dữ liệu"
+                aria-label="Làm mới dữ liệu"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </header>
 

@@ -5,11 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List
 
+from fastapi import HTTPException
+
 from app.modules.audit.service import AuditService
 from app.modules.customers.gold import GoldRepository
+from app.modules.customers.product_rules import INACTIVE_LEAD_STATUSES, PRODUCTS, product_need
 from app.modules.identity.grants import GrantService
 from app.modules.sales.leads import LeadService
-from app.modules.sales.opportunities import aggregate_opportunity_groups
+from app.modules.sales.opportunities import aggregate_opportunity_groups, has_open_lead
 from services.c360_enrichment import make_csv_bytes
 from services.db import pg_connect
 
@@ -37,7 +40,6 @@ class PortfolioService:
         casa_bn = round(sum(float(r["casa_balance"] or 0) for r in rows) / 1e9, 1)
         loan_bn = round(sum(float(r["loan_remaining_balance"] or 0) for r in rows) / 1e9, 1)
         card_cnt = sum(int(r["card_count"] or 0) for r in rows)
-        ins_m = round(sum(float(r.get("insurance_million") or 0) for r in rows), 1)
 
         def _pct(cur: float, tgt: float) -> int:
             return max(5, min(100, int(round((cur / max(tgt, 0.1)) * 100))))
@@ -47,7 +49,6 @@ class PortfolioService:
         t_casa = round(max(casa_bn * 1.32, 5.0), 1)
         t_card = max(card_cnt + 14, 20)
         t_loan = round(max(loan_bn * 1.38, 8.0), 1)
-        t_ins = round(max(ins_m * 1.22, 100.0), 0)
 
         kpi_targets = [
             {"key": "account", "label": "Mở mới tài khoản", "color": "#1e4485", "bg": "#e8effa", "progress": _pct(total_kh, t_acc), "current": f"{total_kh} / {t_acc} TK", "target": f"Mục tiêu: {t_acc} TK"},
@@ -55,10 +56,18 @@ class PortfolioService:
             {"key": "casa", "label": "CASA", "color": "#6d48c7", "bg": "#efeafc", "progress": _pct(casa_bn, t_casa), "current": f"{casa_bn} / {t_casa} tỷ", "target": f"Mục tiêu: {t_casa} tỷ"},
             {"key": "card", "label": "Thẻ", "color": "#1e4485", "bg": "#e8effa", "progress": _pct(card_cnt, t_card), "current": f"{card_cnt} / {t_card} Thẻ", "target": f"Mục tiêu: {t_card} Thẻ"},
             {"key": "loan", "label": "Vay", "color": "#ec2227", "bg": "#fdecec", "progress": _pct(loan_bn, t_loan), "current": f"{loan_bn} / {t_loan} tỷ", "target": f"Mục tiêu: {t_loan} tỷ"},
-            {"key": "insurance", "label": "Bảo hiểm", "color": "#0d9488", "bg": "#dff5f2", "progress": _pct(ins_m, t_ins), "current": f"{ins_m:,.0f} / {t_ins:,.0f} tr", "target": f"Mục tiêu: {t_ins:,.0f} tr"},
         ]
+        # A partial sum or placeholder zero cannot represent the portfolio.
+        if rows and all(r.get("insurance_known") is True and r.get("insurance_million") is not None for r in rows):
+            ins_m = round(sum(float(r["insurance_million"]) for r in rows), 1)
+            t_ins = round(max(ins_m * 1.22, 100.0), 0)
+            kpi_targets.append({
+                "key": "insurance", "label": "Bảo hiểm", "color": "#0d9488", "bg": "#dff5f2",
+                "progress": _pct(ins_m, t_ins) if ins_m else 0, "current": f"{ins_m:,.0f} / {t_ins:,.0f} tr",
+                "target": f"Mục tiêu: {t_ins:,.0f} tr",
+            })
 
-        all_opps, opp_groups = aggregate_opportunity_groups(rows)
+        all_opps, opp_groups = aggregate_opportunity_groups(rows, include_aliases=True)
 
         business_opportunities = [
             {"key": "ALL", "label": "Tổng KH quản lý", "value": total_kh, "sub": "Trong phạm vi quyền", "color": "#1e4485", "bg": "#e8effa"},
@@ -75,15 +84,23 @@ class PortfolioService:
             ],
         ]
 
+        rows_by_cif = {str(r["cif"]): r for r in rows}
+        service_order = {"incident": 0, "card": 1, "followup": 2, "cooling": 3}
         opp_queue = sorted(
             all_opps,
-            key=lambda x: (not x.get("can_create_lead", True), -x["score"], -float(x["total_assets"] or 0)),
+            key=lambda x: (
+                x["can_create_lead"],
+                service_order.get(rows_by_cif[str(x["cif"])].get("sales_block_kind"), 4),
+                -x["score"],
+                -float(x["total_assets"] or 0),
+            ),
         )
 
         q_low = search.strip().lower()
         filtered_opp = [
-            it for it in opp_queue
-            if (product_filter == "ALL" or it["product_kpi"] == product_filter)
+            (it if product_filter == "ALL" else {**it, "product_kpi": product_filter})
+            for it in opp_queue
+            if (product_filter == "ALL" or product_filter in it["product_groups"])
             and (priority_filter == "ALL" or it["priority"] == priority_filter)
             and (not q_low or q_low in it["full_name"].lower() or q_low in str(it["cif"]).lower() or q_low in it["recommendation"].lower())
         ]
@@ -96,11 +113,11 @@ class PortfolioService:
             open_leads_rows = [
                 dict(l)
                 for l in conn.execute(
-                    "SELECT * FROM leads WHERE status NOT IN ('CLOSED','CANCELLED','REJECTED','CONVERTED','REVERSED') ORDER BY created_at DESC"
+                    "SELECT * FROM leads WHERE status <> ALL(%s) ORDER BY created_at DESC, lead_id DESC",
+                    (list(INACTIVE_LEAD_STATUSES),),
                 ).fetchall()
             ]
 
-        rows_by_cif = {str(r["cif"]): r for r in rows}
         suppressed_cifs = {str(r["cif"]) for r in rows if r["sales_suppressed"] == 1}
 
         work_items: List[Dict[str, Any]] = []
@@ -112,7 +129,11 @@ class PortfolioService:
             cust = rows_by_cif[c_cif]
             sla_st, sla_lbl = self.leads.compute_sla(ld, suppressed_cifs)
             has_cb = bool(ld.get("callback_at"))
-            if has_cb or sla_st in ("OVERDUE", "DUE_SOON", "PAUSED"):
+            primary_need = product_need(cust["next_best_offer_code"])
+            follows_lead = ld["lead_id"] == (cust.get("open_lead_by_need") or {}).get(primary_need)
+            if cust.get("next_best_action") == "VERIFY_POLICY":
+                continue
+            if has_cb or sla_st in ("OVERDUE", "DUE_SOON", "PAUSED") or follows_lead:
                 key = f"today:lead:{ld['lead_id']}"
                 is_paused = sla_st == "PAUSED"
                 work_items.append({
@@ -123,17 +144,19 @@ class PortfolioService:
                     "segment": cust["segment"],
                     "branch_id": cust["branch_id"],
                     "reason": (
-                        f"Lead {ld['lead_id']} · Tạm dừng do sự cố mở"
+                        f"Lead {ld['lead_id']} · {cust['sales_block_reason'] or 'Tạm dừng do sự cố'}"
                         if is_paused
                         else f"Lịch gọi lại {str(ld['callback_at'])[:16]} · Lead {ld['lead_id']}"
                         if has_cb
-                        else f"Lead {ld['lead_id']} ({ld['status']}) sắp đến hạn SLA"
+                        else f"Lead {ld['lead_id']} ({ld['status']}) · {sla_lbl}"
                     ),
                     "type": "callback",
                     "type_label": "Lịch hẹn Lead",
                     "priority": "High" if (sla_st in ("OVERDUE", "DUE_SOON") or has_cb) else "Medium",
                     "nba": (
-                        "Tạm dừng gọi bán — Xử lý sự cố trước"
+                        "Tạm dừng gọi bán — Gọi hỏi thăm trước"
+                        if cust["sales_block_kind"] == "followup"
+                        else "Tạm dừng gọi bán — Xử lý sự cố trước"
                         if is_paused
                         else f"Theo dõi {ld['product_name']}"
                     ),
@@ -145,7 +168,25 @@ class PortfolioService:
 
         for r in rows:
             item = None
-            if r["sales_suppressed"] == 1:
+            if r["sales_block_kind"] == "followup":
+                key = f"today:followup:{r['cif']}"
+                item = {
+                    "item_key": key,
+                    "cif": r["cif"],
+                    "full_name": r["full_name"],
+                    "segment": r["segment"],
+                    "branch_id": r["branch_id"],
+                    "reason": r["sales_block_reason"],
+                    "type": "followup",
+                    "type_label": "Follow-up",
+                    "priority": "High",
+                    "nba": "Gọi hỏi thăm, khách hài lòng thì mới mở lại tư vấn",
+                    "deadline": "Hôm nay 16:30",
+                    "sla_status": "DUE_SOON",
+                    "sla_label": "Gọi trong hôm nay",
+                    "status": saved_statuses.get(key, "Chưa liên hệ"),
+                }
+            elif r["sales_suppressed"] == 1:
                 key = f"today:service:{r['cif']}"
                 item = {
                     "item_key": key,
@@ -153,17 +194,24 @@ class PortfolioService:
                     "full_name": r["full_name"],
                     "segment": r["segment"],
                     "branch_id": r["branch_id"],
-                    "reason": f"Sự cố mở {r.get('open_ticket_id') or ''}".strip(),
+                    "reason": r.get("sales_block_reason") or "Tạm dừng chào bán",
                     "type": "service",
                     "type_label": "Vấn đề DV",
                     "priority": "High",
-                    "nba": "Gọi xin lỗi & cập nhật tra soát (Dừng bán)",
+                    "nba": r.get("rm_action_guidance") or (
+                        "Gọi xin lỗi & cập nhật tra soát (Dừng bán)"
+                        if r["open_incident_count"]
+                        else "Chỉ chăm sóc, chưa chào bán"
+                    ),
                     "deadline": "Hôm nay 15:00",
                     "sla_status": "OVERDUE",
                     "sla_label": "Khẩn · Ưu tiên #1",
                     "status": saved_statuses.get(key, "Cần xử lý gấp"),
                 }
-            elif r["days_to_next_maturity"] is not None and 0 <= r["days_to_next_maturity"] <= 15:
+            elif has_open_lead(r, r["next_best_offer_code"]):
+                # The existing Lead already owns the next interaction.
+                continue
+            elif r.get("next_best_action") == "PROACTIVE_RETENTION_CALL" and r.get("next_best_offer_code") in PRODUCTS:
                 key = f"today:maturity:{r['cif']}"
                 item = {
                     "item_key": key,
@@ -181,25 +229,14 @@ class PortfolioService:
                     "sla_label": f"Còn {r['days_to_next_maturity']} ngày",
                     "status": saved_statuses.get(key, "Chưa liên hệ"),
                 }
-            elif int(r.get("post_incident_ready") or 0) > 0:
-                key = f"today:followup:{r['cif']}"
-                item = {
-                    "item_key": key,
-                    "cif": r["cif"],
-                    "full_name": r["full_name"],
-                    "segment": r["segment"],
-                    "branch_id": r["branch_id"],
-                    "reason": "Đã qua 48h hạ nhiệt sau sự cố",
-                    "type": "followup",
-                    "type_label": "Follow-up",
-                    "priority": "High",
-                    "nba": f"Hỏi thăm & mở lại {r['next_best_offer']}",
-                    "deadline": "Hôm nay 16:30",
-                    "sla_status": "DUE_SOON",
-                    "sla_label": "Gọi trong hôm nay",
-                    "status": saved_statuses.get(key, "Chưa liên hệ"),
-                }
-            elif int(r.get("propensity_score") or 0) >= 88:
+            elif (
+                r.get("next_best_action") == "STANDARD_SALES_OUTREACH"
+                and r.get("next_best_offer_code") in PRODUCTS
+                and r.get("has_offer", True)
+                and str(r.get("contact_policy_status") or "ALLOWED") == "ALLOWED"
+                and r.get("propensity_score") is not None
+                and int(r.get("propensity_score") or 0) >= 88
+            ):
                 key = f"today:opp:{r['cif']}"
                 item = {
                     "item_key": key,
@@ -207,7 +244,7 @@ class PortfolioService:
                     "full_name": r["full_name"],
                     "segment": r["segment"],
                     "branch_id": r["branch_id"],
-                    "reason": f"AI Score {r['propensity_score']}% · {r['segment']}",
+                    "reason": f"Điểm ưu tiên {r['propensity_score']}/100 · {r['segment']}",
                     "type": "opportunity",
                     "type_label": "Cơ hội NBO",
                     "priority": "Medium",
@@ -216,6 +253,24 @@ class PortfolioService:
                     "sla_status": "ON_TRACK",
                     "sla_label": "Còn 24h",
                     "status": saved_statuses.get(key, "Chờ gọi"),
+                }
+            elif r.get("next_best_action") == "COLLECT_INFORMATION":
+                key = f"today:alert:{r['cif']}"
+                item = {
+                    "item_key": key,
+                    "cif": r["cif"],
+                    "full_name": r["full_name"],
+                    "segment": r["segment"],
+                    "branch_id": r["branch_id"],
+                    "reason": "Thiếu dữ liệu bắt buộc để đánh giá sản phẩm",
+                    "type": "alert",
+                    "type_label": "Bổ sung hồ sơ",
+                    "priority": "Medium",
+                    "nba": r.get("rm_action_guidance") or "Cập nhật hồ sơ khách hàng",
+                    "deadline": "Trong tuần",
+                    "sla_status": "ON_TRACK",
+                    "sla_label": "Nội bộ",
+                    "status": saved_statuses.get(key, "Cần kiểm tra"),
                 }
             elif r.get("recon_status") != "OK":
                 key = f"today:alert:{r['cif']}"
@@ -239,7 +294,7 @@ class PortfolioService:
                 work_items.append(item)
 
         prio_order = {"High": 0, "Medium": 1, "Low": 2}
-        type_order = {"service": 0, "callback": 1, "maturity": 2, "followup": 3, "opportunity": 4, "alert": 5}
+        type_order = {"service": 0, "followup": 1, "callback": 2, "maturity": 3, "opportunity": 4, "alert": 5}
         work_items.sort(key=lambda x: (x["status"] == "Hoàn thành", type_order.get(x["type"], 9), prio_order.get(x["priority"], 9)))
 
         done_cnt = sum(1 for w in work_items if w["status"] == "Hoàn thành")
@@ -256,17 +311,17 @@ class PortfolioService:
         today_kpis = [
             {"key": "customers", "label": "KH cần xử lý", "value": str(len(work_items)), "sub": f"Trong đó: {high_cnt} ưu tiên cao", "color": "#1e4485", "bg": "#e8effa"},
             {"key": "priority", "label": "Cơ hội ưu tiên", "value": str(opp_w_cnt + mat_cnt), "sub": f"Tiềm năng: {round(dep_bn * 0.18, 1)} tỷ", "color": "#1f9d6b", "bg": "#e3f3ea"},
-            {"key": "followup", "label": "Lịch gọi / 48h", "value": str(fup_cnt + cb_cnt), "sub": f"{cb_cnt} lịch Lead · {fup_cnt} sau 48h", "color": "#1e4485", "bg": "#e8effa"},
+            {"key": "followup", "label": "Lịch gọi / Hạ nhiệt", "value": str(fup_cnt + cb_cnt), "sub": f"{cb_cnt} lịch Lead · {fup_cnt} sau hạ nhiệt", "color": "#1e4485", "bg": "#e8effa"},
             {"key": "alert", "label": "Cảnh báo RM", "value": str(alt_cnt), "sub": "Lệch Core–CRM", "color": "#ec2227", "bg": "#fdecec"},
             {"key": "service", "label": "Vấn đề DV", "value": str(svc_cnt), "sub": "Xử lý trước khi bán", "color": "#ec2227", "bg": "#fdecec"},
             {"key": "progress", "label": "Tiến độ hôm nay", "value": f"{progress_pct}%", "sub": f"Xong {done_cnt}/{len(work_items)} việc", "color": "#0d9488", "bg": "#d9f1ee", "progress": progress_pct},
         ]
 
         suggested_focus = [
-            {"title": f"Ưu tiên {mat_cnt} KH có sổ tiết kiệm sắp đáo hạn trong 15 ngày tới", "filter_type": "maturity", "color": "#1f9d6b", "bg": "#e3f3ea"},
+            {"title": f"Ưu tiên {mat_cnt} KH có sổ tiết kiệm sắp đáo hạn trong cửa sổ chăm sóc", "filter_type": "maturity", "color": "#1f9d6b", "bg": "#e3f3ea"},
             {"title": f"Có {svc_cnt} KH đang có sự cố mở — cần xử lý trước khi chào bán", "filter_type": "service", "color": "#ec2227", "bg": "#fdecec"},
             {"title": f"Có {cb_cnt} lịch hẹn / Lead cần bám sát SLA hôm nay", "filter_type": "callback", "color": "#1e4485", "bg": "#e8effa"},
-            {"title": f"Có {fup_cnt} KH đã qua 48h hạ nhiệt cần gọi hỏi thăm & mở lại tư vấn", "filter_type": "followup", "color": "#1e4485", "bg": "#e8effa"},
+            {"title": f"Có {fup_cnt} KH đã qua thời gian hạ nhiệt cần gọi hỏi thăm & mở lại tư vấn", "filter_type": "followup", "color": "#1e4485", "bg": "#e8effa"},
         ]
 
         return {
@@ -295,14 +350,28 @@ class PortfolioService:
     def update_work_queue_status(self, item_key: str, cif: str, status: str, username: str) -> Dict[str, Any]:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with pg_connect() as conn:
-            conn.execute(
+            branch = self.grants.get_grant(username)["branch_id"]
+            customer = conn.execute("SELECT branch_id FROM customer_master WHERE cif=%s", (cif,)).fetchone()
+            if not customer or branch not in ("ALL", customer["branch_id"]):
+                raise HTTPException(403, "Khách hàng ngoài phạm vi được cấp quyền.")
+            if item_key.startswith("today:lead:"):
+                valid = conn.execute("SELECT 1 FROM leads WHERE lead_id=%s AND cif=%s",
+                                     (item_key.removeprefix("today:lead:"), cif)).fetchone()
+            else:
+                valid = item_key in {f"today:{kind}:{cif}" for kind in ("followup", "service", "maturity", "opp", "alert")}
+            if not valid:
+                raise HTTPException(403, "Công việc không thuộc khách hàng này.")
+            updated = conn.execute(
                 """
                 INSERT INTO rm_work_queue_status (item_key, cif, status, updated_by, updated_at)
                 VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT(item_key) DO UPDATE SET status=excluded.status, updated_by=excluded.updated_by, updated_at=excluded.updated_at
+                WHERE rm_work_queue_status.cif=excluded.cif
                 """,
                 (item_key, str(cif), status, username, now),
             )
+            if not updated.rowcount:
+                raise HTTPException(403, "Công việc không thuộc khách hàng này.")
             conn.commit()
         self.audit.log_audit(username, "UPDATE_WORK_QUEUE", cif, f"Cập nhật công việc {item_key} -> {status}")
         return {"item_key": item_key, "status": status, "updated_at": now}
@@ -332,7 +401,7 @@ class PortfolioService:
                 for w in (pf.get("today") or {}).get("work_queue") or []
             ]
             return make_csv_bytes(headers, rows)
-        headers = ["CIF", "Khách hàng", "Phân khúc", "Chi nhánh", "Nhóm SP", "Gợi ý (NBO)", "Điểm AI (%)", "Lý do chính", "Ưu tiên"]
+        headers = ["CIF", "Khách hàng", "Phân khúc", "Chi nhánh", "Nhóm SP", "Gợi ý (NBO)", "Điểm ưu tiên /100", "Lý do chính", "Ưu tiên"]
         rows = [
             [
                 o["cif"], o["full_name"], o["segment"], o["branch_id"],

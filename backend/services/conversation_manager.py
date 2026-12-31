@@ -8,7 +8,7 @@ Implements:
 
 Security & Compliance invariant:
 - Sessions are strictly isolated by (session_id, username).
-- Compliance states (sales_suppressed, open_incident_count, 48h cooling) are NEVER cached
+- Compliance states (sales_suppressed, open_incident_count, cooling period) are NEVER cached
   as authoritative truth in memory; tools always re-verify live from the business database.
 """
 
@@ -324,7 +324,7 @@ class ConversationManager:
             lines.append("3) Tin nhắn gần nhất: (Lượt đầu tiên)")
 
         lines.append(
-            "LƯU Ý BẮT BUỘC VỀ BỘ NHỚ: Mọi thông tin tuân thủ (chặn bán Điều 11, sự cố đang mở, 48 giờ hạ nhiệt) "
+            "LƯU Ý BẮT BUỘC VỀ BỘ NHỚ: Mọi thông tin tuân thủ (chặn bán Điều 11, sự cố đang mở, thời gian hạ nhiệt) "
             "KHÔNG BAO GIỜ lấy từ bộ nhớ cũ — luôn phải gọi công cụ dữ liệu sống để kiểm tra lại."
         )
         return "\n\n".join(lines)

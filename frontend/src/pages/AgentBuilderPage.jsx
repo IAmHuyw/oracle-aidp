@@ -13,7 +13,6 @@ import {
   Pencil,
   Play,
   Plus,
-  RefreshCw,
   Shield,
   Sparkles,
   Trash2,
@@ -26,6 +25,7 @@ import VabSelect from "../components/VabSelect";
 import { Modal } from "../components/OverlayPrimitives";
 import { EmptyState, ErrorState, TableSkeleton } from "../components/StatePrimitives";
 import { ConfirmModal, T } from "../lib/theme";
+import { useRefresh } from '../lib/refresh'
 
 const READ_ONLY_TOOLS = [
   "customer_profile_search",
@@ -596,6 +596,8 @@ export default function AgentBuilderPage({
   const [modalAgent, setModalAgent] = useState(null); // null = closed, {} = create, {...} = edit
   const [confirmDelete, setConfirmDelete] = useState(null);
 
+  useRefresh(() => loadAgents())
+
   const loadAgents = async () => {
     setLoading(true);
     try {
@@ -727,15 +729,6 @@ export default function AgentBuilderPage({
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            className="vab-ah-ghost-btn"
-            onClick={loadAgents}
-            aria-label="Tải lại"
-          >
-            <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-            <span>Tải lại</span>
-          </button>
           <button
             type="button"
             className="vab-ah-chat-btn"

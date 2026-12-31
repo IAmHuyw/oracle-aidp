@@ -5,6 +5,7 @@ import { ROLE_LABELS } from '../lib/theme'
 import { Modal } from '../components/OverlayPrimitives'
 import React, { useState } from 'react'
 import { Panel, Table, Tabs, useResource, form, date } from '../components/Operations'
+import { Select } from '../components/VabSelect'
 
 const ACTION_LABELS = {
   VIEW: 'Xem tài liệu',
@@ -165,7 +166,7 @@ export default function KnowledgeAdminPage() {
   const docSelect = (
     <label>
       Tài liệu
-      <select required name="doc_id" defaultValue="">
+      <Select required name="doc_id" defaultValue="">
         <option value="" disabled>
           Chọn tài liệu
         </option>
@@ -174,7 +175,7 @@ export default function KnowledgeAdminPage() {
             {d.doc_code} · {d.title}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   )
   const r = useResource(
@@ -350,7 +351,7 @@ export default function KnowledgeAdminPage() {
               )}
               {tab === 3 && (
                 <>
-                  <select
+                  <Select
                     aria-label="Lọc theo người thực hiện"
                     value={auditActor}
                     onChange={(e) => setAuditActor(e.target.value)}
@@ -361,8 +362,8 @@ export default function KnowledgeAdminPage() {
                         {a}
                       </option>
                     ))}
-                  </select>
-                  <select
+                  </Select>
+                  <Select
                     aria-label="Lọc theo hành động"
                     value={auditAction}
                     onChange={(e) => setAuditAction(e.target.value)}
@@ -373,7 +374,7 @@ export default function KnowledgeAdminPage() {
                         {AUDIT_LABELS[a] || a}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                   <input
                     type="search"
                     placeholder="Tìm tài khoản, thao tác, mã TL…"
@@ -407,14 +408,14 @@ export default function KnowledgeAdminPage() {
                   value={groupQuery}
                   onChange={(e) => findGroup(e.target.value)}
                 />
-                <select aria-label="Chi nhánh" value={branch} onChange={(e) => selectBranch(e.target.value)}>
+                <Select aria-label="Chi nhánh" value={branch} onChange={(e) => selectBranch(e.target.value)}>
                   <option value="">Chi nhánh / Đơn vị</option>
                   {[...new Set(directory.map((u) => u.branch_id).filter(Boolean))].map((b) => (
                     <option key={b} value={b}>
                       {b === 'ALL' ? 'Toàn hàng' : b}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               {group && (
                 <GroupEditorModal
@@ -486,14 +487,14 @@ export default function KnowledgeAdminPage() {
                 </label>
                 <label>
                   Agent
-                  <select name="agent_id">
+                  <Select name="agent_id">
                     <option value="">Không dùng Agent</option>
                     {agents.data?.agents?.map((a) => (
                       <option key={a.agent_id || a.id} value={a.agent_id || a.id}>
                         {a.name}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </label>
                 {docSelect}
                 <button type="submit" className="save">

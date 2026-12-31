@@ -169,6 +169,15 @@ html.dark .vab-gpt-sidebar {
   text-overflow: ellipsis;
   margin-top: 1px;
 }
+.vab-gpt-hist-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+.vab-gpt-hist-dot.is-unread {
+  background: var(--vab-primary);
+}
 .vab-gpt-pin-btn {
   display: inline-flex;
   align-items: center;
@@ -327,14 +336,6 @@ html.dark .vab-gpt-model-menu {
   background: var(--vab-primary-light);
   color: var(--vab-primary-dark);
   border-color: rgba(30, 68, 133, 0.18);
-}
-
-/* Collapsible Advanced Drawer Strip */
-.vab-gpt-adv-strip {
-  padding: 10px 16px;
-  background: var(--vab-warm-bg);
-  border-bottom: 1px solid var(--vab-divider);
-  flex-shrink: 0;
 }
 
 /* Centered Empty Hero (Signature ChatGPT Landing) */
@@ -626,8 +627,6 @@ html.dark .vab-gpt-user-bubble {
 }
 .vab-gpt-ai-row.is-trace-selected {
   background: rgba(30, 68, 133, 0.035);
-  box-shadow: inset 2.5px 0 0 var(--vab-primary);
-  padding-left: 12px;
 }
 html.dark .vab-gpt-ai-row.is-trace-selected {
   background: rgba(59, 130, 246, 0.08);
@@ -773,4 +772,4 @@ html.dark .vab-gpt-ai-row.is-trace-selected {
 .vab-gpt-shell .vab-gpt-prompt-card span{min-width:0}
 .vab-gpt-shell .vab-gpt-hist-main{text-align:left;cursor:pointer}
 .vab-gpt-shell .vab-gpt-topbar{position:relative}
-@media(max-width:720px){.vab-gpt-shell{height:calc(100dvh - 90px)}.vab-gpt-empty-wrap{padding:12px}.assist-picks{grid-template-columns:100%}.vab-gpt-topbar{padding:0 7px;gap:3px}.vab-gpt-model-badge{display:none}.vab-gpt-adv-strip{max-height:38vh;overflow:auto}}
+@media(max-width:720px){.vab-gpt-shell{height:calc(100dvh - 90px)}.vab-gpt-empty-wrap{padding:12px}.assist-picks{grid-template-columns:100%}.vab-gpt-topbar{padding:0 7px;gap:3px}.vab-gpt-model-badge{display:none}}

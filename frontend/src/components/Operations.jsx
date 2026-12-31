@@ -1,6 +1,7 @@
-import { LayoutDashboard,FolderOpen,ListChecks,UploadCloud,Database,ListOrdered,Settings2,History,Users,ShieldCheck,ScanSearch,ChartNoAxesCombined,Server,FlaskConical,Network,RefreshCw,Inbox } from 'lucide-react'
+import { LayoutDashboard,FolderOpen,ListChecks,UploadCloud,Database,ListOrdered,Settings2,History,Users,ShieldCheck,ScanSearch,ChartNoAxesCombined,Server,FlaskConical,Network,Inbox } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import { req } from '../lib/api'
+import { useRefresh } from '../lib/refresh'
 import './operations.css'
 
 export function useResource(path) {
@@ -47,14 +48,10 @@ export function useResource(path) {
   return { data, reload, act, busy, notice, error }
 }
 export function Panel({ resource: r, children, tools }) {
+  useRefresh(r.reload)
   return (
     <section className="ops">
-      <div className="ops-bar">
-        {tools}
-        <button className="ml-auto" onClick={r.reload}>
-          <RefreshCw size={14}/> Tải lại
-        </button>
-      </div>
+      {tools && <div className="ops-bar">{tools}</div>}
       {r.error ? (
         <p role="alert">
           {r.error} <button onClick={r.reload}>Thử lại</button>

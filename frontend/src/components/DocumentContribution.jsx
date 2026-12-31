@@ -2,6 +2,7 @@ import Zip from 'jszip'
 import React, { useEffect, useState } from 'react'
 import { Modal } from './OverlayPrimitives'
 import { api } from '../lib/api'
+import { Select } from './VabSelect'
 
 const UNIT_OPTIONS = [
   ['TOAN_HANG', 'Toàn hàng (TOAN_HANG)'],
@@ -199,35 +200,35 @@ export default function DocumentContribution({
           </label>
           <label>
             Đơn vị sở hữu
-            <select name="owner_unit_code" defaultValue="NHBL">
+            <Select name="owner_unit_code" defaultValue="NHBL">
               {UNIT_OPTIONS.map(([code, label]) => (
                 <option key={code} value={code}>
                   {label}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <label>
             Phân loại bảo mật
-            <select name="security_code" defaultValue="RESTRICTED">
+            <Select name="security_code" defaultValue="RESTRICTED">
               {SECURITY_OPTIONS.map(([code, label]) => (
                 <option key={code} value={code}>
                   {label}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           {domains.length > 0 && (
             <label>
               Lĩnh vực nghiệp vụ
-              <select name="domain_codes" defaultValue="">
+              <Select name="domain_codes" defaultValue="">
                 <option value="">Tự phân loại / Chung</option>
                 {domains.map((d) => (
                   <option key={d.code} value={d.code}>
                     {d.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
           )}
           <label>

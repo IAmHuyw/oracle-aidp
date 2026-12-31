@@ -21,6 +21,7 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import { T, useTheme } from '../lib/theme'
+import { kbmApi } from '../lib/kbmApi'
 import { api } from '../lib/api'
 import { clearDomHighlight, highlightInDom, matchingRows, quoteParts, scrollToPlace } from '../lib/quoteLocator'
 import { WeakNotice } from './Citations'
@@ -131,7 +132,9 @@ function useWideScreen() {
  * - Left collapsible outline sidebar jumps straight to the matching page or section.
  * - Opened from a citation, it docks beside the chat and highlights the citation's exact quote.
  */
-export default function SourceDocDrawer({ docState: opened, policies = [], onClose }) {
+const emptyPolicies = []
+
+export default function SourceDocDrawer({ docState: opened, policies = emptyPolicies, onClose, embedded = false, hub = false }) {
   const { isDark } = useTheme()
   // Stepping through citations replaces what was opened, until something else is opened
   const [stepped, setStepped] = useState(null)
@@ -200,7 +203,7 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
       setDocxRenderTick(0)
       setPdfNumPages(0)
       setPdfUnreadable(false)
-      setShowSidebar(!docState.index)
+      setShowSidebar(!embedded && !docState.index)
     }
 
     const hasCitationTarget = Boolean(docState.full_content || docState.excerpt || pno > 1)
@@ -222,6 +225,26 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
       setActiveContent(docState.index ? '' : docState.full_content || docState.excerpt || '')
       if (sameDoc) return
       setKbmChunks([])
+      if (hub) {
+        let cancelled = false
+        let blobUrl
+        kbmApi.fetchFileBlob(docState.doc_id, docState.version_id).then(file => {
+          blobUrl = file.blobUrl
+          if (cancelled) return URL.revokeObjectURL(blobUrl)
+          setLoadedDoc({
+            key: docKey, blobUrl, mime_type: file.contentType,
+            file_name: file.fileName || docState.title,
+          })
+        }).catch(err => {
+          if (cancelled) return
+          setLoadedDoc({ key: docKey, unavailable: true })
+          setFileError(err.message)
+        })
+        return () => {
+          cancelled = true
+          if (blobUrl) URL.revokeObjectURL(blobUrl)
+        }
+      }
       setKbmOutlineLoading(true)
       const current = () => loadedKeyRef.current === docKey
       api
@@ -249,7 +272,7 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
       policies.find((a) => Number(a.page) === pno)
     setActiveTitle(docState.title || matched?.title || `Quy định VietABank · Trang ${pno}`)
     setActiveContent(docState.full_content || docState.excerpt || matched?.content || '')
-  }, [docState, docKey, policies])
+  }, [docState, docKey, policies, hub])
 
   useEffect(() => {
     if (!opened) loadedKeyRef.current = null
@@ -269,7 +292,7 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
   }, [docked])
 
   useEffect(() => {
-    if (!docState) return
+    if (!docState || embedded) return
     const onKey = (e) => {
       if (e.key === 'Escape') onClose?.()
     }
@@ -278,12 +301,12 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
       window.removeEventListener('keydown', onKey)
       if (lastHighlightRef.current.timer) clearTimeout(lastHighlightRef.current.timer)
     }
-  }, [docState, onClose])
+  }, [docState, onClose, embedded])
 
   const fileName = useMemo(() => {
     if (!isKbm) return 'Quy_Dinh_San_Pham_va_CSKH_VietABank.pdf'
-    return docState?.file_name || kbmDoc?.file_name || `${docState?.doc_code || 'van-ban'}.pdf`
-  }, [isKbm, docState, kbmDoc])
+    return docState?.file_name || kbmDoc?.file_name || (hub ? docState.title : `${docState?.doc_code || 'van-ban'}.pdf`)
+  }, [isKbm, docState, kbmDoc, hub])
 
   const mimeType = useMemo(() => {
     if (!isKbm) return 'application/pdf'
@@ -292,10 +315,12 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
 
   const fileKind = useMemo(() => {
     if (!isKbm) return 'PDF'
+    if (hub && !kbmDoc) return null
     // Citations carry no file name; wait for the metadata instead of guessing PDF
     if (!docState?.file_name && !docState?.mime_type && !kbmDoc) return null
     if (kbmDoc?.unavailable) return 'ERROR'
     if (pdfUnreadable) return 'TEXT'
+    if (hub && mimeType.startsWith('text/')) return 'TXT'
     const lower = String(fileName || '').toLowerCase()
     if (lower.endsWith('.pdf') || mimeType.includes('pdf')) return 'PDF'
     if (lower.endsWith('.docx') || mimeType.includes('wordprocessingml')) return 'DOCX'
@@ -304,12 +329,13 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
     }
     if (lower.endsWith('.txt') || mimeType.includes('text/plain')) return 'TXT'
     return 'PDF'
-  }, [isKbm, fileName, mimeType, docState, kbmDoc, pdfUnreadable])
+  }, [isKbm, fileName, mimeType, docState, kbmDoc, pdfUnreadable, hub])
 
   const downloadUrl = useMemo(() => {
     if (!docState) return ''
+    if (hub) return kbmDoc?.blobUrl || ''
     return isKbm ? api.kbFileDownloadUrl(docState.doc_id, docState.version_id) : '/Quy_Dinh_San_Pham_va_CSKH_VietABank.pdf'
-  }, [docState, isKbm])
+  }, [docState, isKbm, hub, kbmDoc])
 
   // Build deduplicated, clean heading outline from KBM chunks (merging "(Phần 2..N)" sub-chunks)
   const kbmOutline = useMemo(() => {
@@ -598,7 +624,7 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
     ? Math.max(1, pdfNumPages || Number(docState.page_count) || Number(kbmDoc?.page_count) || page)
     : Math.max(1, pdfNumPages || 1, ...policies.map((a) => Number(a.page) || 1), page)
 
-  const pdfUrl = isKbm
+  const pdfUrl = hub ? `${downloadUrl}#page=${page}` : isKbm
     ? api.kbFileUrl(docState.doc_id, page, docState.version_id)
     : `/Quy_Dinh_San_Pham_va_CSKH_VietABank.pdf#page=${page}&navpanes=0&view=FitH`
 
@@ -647,10 +673,10 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
   const activeSheet = xlsxSheets[activeSheetIdx] || null
   const isQuoteRow = (i) => activeSheetIdx === quoteSheet && quoteRows.includes(i)
 
-  return createPortal(
+  const viewer = (
     <div
       className={
-        docked
+        embedded ? 'h-full min-w-0' : docked
           ? 'fixed inset-y-0 right-0 z-50 w-[46vw]'
           : 'fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4'
       }
@@ -680,10 +706,10 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
       `}</style>
 
       <div
-        role="dialog"
-        aria-modal={!docked}
+        role={embedded ? 'region' : 'dialog'}
+        aria-modal={embedded ? undefined : !docked}
         aria-label={activeTitle || 'Trình xem tài liệu nguồn'}
-        className={`shadow-2xl border flex flex-col overflow-hidden ${docked ? 'w-full h-full' : 'rounded-2xl fade-up transition-all duration-200'} ${
+        className={embedded ? 'flex flex-col overflow-hidden w-full h-full' : `shadow-2xl border flex flex-col overflow-hidden ${docked ? 'w-full h-full' : 'rounded-2xl fade-up transition-all duration-200'} ${
           docked
             ? ''
             : expanded
@@ -710,7 +736,7 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
                 {activeTitle}
               </div>
               <div className="text-xs truncate" style={{ color: T.textMuted }}>
-                {fileName}
+                {fileName !== activeTitle && fileName}
                 {fileKind === 'PDF'
                   ? ` · PDF gốc · Trang ${page} / ${maxPage}`
                   : fileKind === 'DOCX'
@@ -719,13 +745,15 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
                       ? ` · Bảng tính Excel gốc (${xlsxSheets.length} trang tính)`
                       : fileKind === 'TEXT'
                         ? ' · Nội dung chữ đã trích xuất'
-                        : ' · Tệp văn bản gốc'}
+                        : fileKind === 'TXT' && hub
+                          ? ' · Nội dung văn bản'
+                          : fileKind === 'TXT' ? ' · Tệp văn bản gốc' : ''}
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
+            {!embedded && <button
               type="button"
               onClick={() => setShowSidebar((s) => !s)}
               title={showSidebar ? 'Ẩn mục lục để xem rộng hơn' : 'Hiện mục lục & trích dẫn'}
@@ -734,9 +762,9 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
             >
               {showSidebar ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
               <span>{showSidebar ? 'Ẩn mục lục' : 'Hiện mục lục'}</span>
-            </button>
+            </button>}
 
-            <button
+            {!embedded && <button
               type="button"
               onClick={() => setExpanded((e) => !e)}
               title={expanded ? 'Thu gọn khung xem' : 'Phóng to toàn màn hình'}
@@ -745,7 +773,7 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
               style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.textSecondary }}
             >
               {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            </button>
+            </button>}
 
             {fileKind === 'PDF' && (
               <a
@@ -760,7 +788,7 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
               </a>
             )}
 
-            <a
+            {downloadUrl && <a
               href={downloadUrl}
               download={fileName}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white transition hover:opacity-90"
@@ -768,10 +796,10 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
               title={`Tải tệp gốc (${fileName})`}
             >
               <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Tải tệp gốc</span>
-            </a>
+              <span className="hidden sm:inline">{hub && fileKind === 'TXT' ? 'Tải văn bản' : 'Tải tệp gốc'}</span>
+            </a>}
 
-            <button
+            {!embedded && <button
               type="button"
               aria-label="Đóng tài liệu"
               title="Đóng (Esc)"
@@ -780,7 +808,7 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
               style={{ backgroundColor: T.warmBg, color: T.textMuted }}
             >
               <X className="w-4 h-4" />
-            </button>
+            </button>}
           </div>
         </div>
 
@@ -1149,7 +1177,7 @@ export default function SourceDocDrawer({ docState: opened, policies = [], onClo
           </div>
         </div>
       </div>
-    </div>,
-    document.body
+    </div>
   )
+  return embedded ? viewer : createPortal(viewer, document.body)
 }

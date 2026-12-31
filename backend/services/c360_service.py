@@ -13,6 +13,7 @@ from app.modules.assistant.customer_tools import CustomerTools
 from app.modules.audit.service import AuditService
 from app.modules.care.service import CareService
 from app.modules.customers.aidp import AidpSource
+from app.modules.customers.event_reeval import EventReevaluationService
 from app.modules.customers.gold import GoldRepository
 from app.modules.customers.service import CustomerService
 from app.modules.identity.grants import GrantService
@@ -29,11 +30,12 @@ class DataService:
         self.audit = AuditService(self.grants)
         self.aidp = AidpSource()
         self.gold = GoldRepository(self.aidp)
-        self.customers = CustomerService(self.grants, self.audit, self.aidp, self.gold)
-        self.care = CareService(self.grants, self.audit, self.customers)
-        self.leads = LeadService(self.grants, self.audit, self.customers, self.care)
+        self.events = EventReevaluationService(self.gold)
+        self.customers = CustomerService(self.grants, self.audit, self.aidp, self.gold, self.events)
+        self.care = CareService(self.grants, self.audit, self.customers, self.events)
+        self.leads = LeadService(self.grants, self.audit, self.customers, self.care, self.events)
         self.portfolio = PortfolioService(self.grants, self.audit, self.gold, self.leads)
-        self.alerts = AlertFeedbackService(self.grants, self.audit, self.gold, self.customers)
+        self.alerts = AlertFeedbackService(self.grants, self.audit, self.gold, self.customers, self.events)
         self.dashboard = DashboardService(self.grants, self.audit, self.aidp, self.gold, self.customers)
         self.ai_performance = AiPerformanceService(self.grants, self.audit, self.gold)
         self.tools = CustomerTools(self.grants, self.gold, self.customers, self.care)
@@ -53,6 +55,8 @@ class DataService:
 
         self.list_customers = self.customers.list_customers
         self.get_customer_detail = self.customers.get_customer_detail
+        self.get_consent = self.customers.get_consent
+        self.update_consent = self.customers.update_consent
         self.list_visible_customer_index = self.customers.list_visible_customer_index
         self.bulk_note = self.customers.bulk_note
         self.bulk_assign_rm = self.customers.bulk_assign_rm
@@ -62,6 +66,8 @@ class DataService:
         self.save_smart_note = self.care.save_smart_note
         self.list_smart_notes = self.care.list_smart_notes
         self.close_incident = self.care.close_incident
+        self.resolve_retained = self.care.resolve_retained
+        self.record_followup = self.care.record_followup
         self.create_care_plan = self.care.create_care_plan
 
         self.list_leads = self.leads.list_leads

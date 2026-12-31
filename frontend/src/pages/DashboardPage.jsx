@@ -24,7 +24,7 @@ import {
   YAxis,
 } from 'recharts'
 import { api } from '../lib/api'
-import { fmtBnVal, fmtPct } from '../lib/format'
+import { fmtBnVal, fmtPct, branchLabel } from '../lib/format'
 import VabSelect from '../components/VabSelect'
 import { DashboardSkeleton, ErrorState } from '../components/StatePrimitives'
 import {
@@ -165,7 +165,7 @@ export default function ExecutiveDashboardView({
                     : availableBranches
                   ).map((b) => ({
                     value: b.id,
-                    label: `${b.id} · ${b.name}`,
+                    label: branchLabel(b),
                   })),
                 ]}
               />

@@ -1,6 +1,6 @@
 """
 Customer 360 enrichment & analytics helpers for VietABank C360.
-Computes ML-calibrated propensity scores, C360 overview/AI/timeline models, and CSV exports.
+Formats decision outputs, overview data, timelines and CSV exports.
 """
 
 from __future__ import annotations
@@ -8,10 +8,11 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-import json
-import uuid
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
+
+from app.modules.customers.decision import is_high_utilization, is_maturing
+from app.modules.customers.product_rules import CREDIT_PRODUCTS, known_rating
+from app.modules.customers.sales_block import is_open_note
 
 
 def _seed_float(key: str, low: float, high: float) -> float:
@@ -20,113 +21,85 @@ def _seed_float(key: str, low: float, high: float) -> float:
     return low + ratio * (high - low)
 
 
-def compute_propensity_score(row: Dict[str, Any], offer_stats: Dict[str, float]) -> int:
-    """Compute ML-style propensity score (0-100) calibrated from 12_offer_history priors + customer signals."""
-    if int(row.get("sales_suppressed") or 0) == 1:
-        return 0
-    if row.get("propensity_score") is not None:
-        try:
-            return max(0, min(100, int(round(float(row["propensity_score"])))))
-        except Exception:
-            pass
-
-    code = str(row.get("next_best_offer_code") or "")
-    base_rate = offer_stats.get(code, 0.35)
-    score = 52.0 + base_rate * 45.0
-
-    seg = str(row.get("segment") or "Mass")
-    if seg == "Priority":
-        score += 12.0
-    elif seg == "Affluent":
-        score += 8.0
-    elif seg == "SME":
-        score += 5.0
-
-    rating = str(row.get("credit_rating") or "")
-    if rating == "AA":
-        score += 7.0
-    elif rating == "A":
-        score += 4.0
-
-    days_mat = row.get("days_to_next_maturity")
-    if days_mat is not None and 0 <= int(days_mat) <= 15:
-        score += 9.0
-    if int(row.get("post_incident_ready") or 0) > 0:
-        score += 4.0
-
-    jitter = _seed_float(f"prop:{row.get('cif')}:{code}", -4.5, 4.5)
-    return max(42, min(97, int(round(score + jitter))))
-
-
-def load_offer_conversion_priors(conn: Any) -> Dict[str, float]:
-    priors: Dict[str, float] = {}
-    try:
-        rows = conn.execute(
-            """
-            SELECT product_code,
-                   COUNT(*) AS total,
-                   SUM(CASE WHEN UPPER(response_status) IN ('ACCEPTED','CONVERTED','INTERESTED') THEN 1 ELSE 0 END) AS pos
-            FROM offer_history
-            GROUP BY product_code
-            """
-        ).fetchall()
-        for r in rows:
-            tot = int(r["total"] or 1)
-            priors[str(r["product_code"])] = round(int(r["pos"] or 0) / tot, 4)
-    except Exception:
-        pass
-    return priors
-
-
-def enrich_customer_list_fields(row: Dict[str, Any], propensity: int) -> Dict[str, Any]:
+def enrich_customer_list_fields(row: Dict[str, Any], propensity: Any) -> Dict[str, Any]:
     out = dict(row)
-    cif = str(out.get("cif") or "")
     assets = float(out.get("total_assets") or 0)
     is_sup = int(out.get("sales_suppressed") or 0) == 1
     days_mat = out.get("days_to_next_maturity")
-    is_mat = days_mat is not None and 0 <= int(days_mat) <= 15
-    post_ready = int(out.get("post_incident_ready") or 0) > 0
+    is_mat = is_maturing(out)
+    to_call = out.get("sales_block_kind") == "followup"  # blocked too, but only a friendly call is missing
 
     out["propensity_score"] = propensity
-    # Insurance fee estimate in million VND (deterministic for Priority/Affluent/SME)
-    seg = str(out.get("segment") or "Mass")
-    if seg in ("Priority", "Affluent") and _seed_float(f"ins:{cif}", 0, 1) > 0.35:
-        out["insurance_million"] = round(_seed_float(f"insval:{cif}", 18, 95), 1)
-    elif seg == "SME" and _seed_float(f"ins:{cif}", 0, 1) > 0.55:
-        out["insurance_million"] = round(_seed_float(f"insval:{cif}", 12, 45), 1)
-    else:
-        out["insurance_million"] = 0.0
+    # Keep the numeric API field for compatibility. Zero is meaningful only with source evidence.
+    out["insurance_known"] = row.get("insurance_known") is True and row.get("insurance_million") is not None
+    out["insurance_million"] = float(row["insurance_million"]) if out["insurance_known"] else 0.0
+    action = str(out.get("next_best_action") or "")
+    following = action == "FOLLOW_EXISTING_LEAD"
+
+    if action == "VERIFY_POLICY":
+        out.update(care_status="NEED_CARE", care_label="Kiểm tra quy định", care_tone="warning",
+                   event_label="Tạm dừng tư vấn", event_tone="warning")
+        return out
+    if action == "RESPECT_CONTACT_POLICY":
+        out.update(care_status="STABLE", care_label="Giới hạn liên hệ", care_tone="warning",
+                   event_label="Tạm ngừng tiếp thị", event_tone="warning")
+        return out
+    if action == "COLLECT_INFORMATION":
+        out.update(care_status="NEED_CARE", care_label="Bổ sung hồ sơ", care_tone="blue",
+                   event_label="Thiếu dữ liệu đánh giá", event_tone="warning")
+        return out
+    if action == "DISCOVERY_CONSULTATION":
+        out.update(care_status="STABLE", care_label="Tìm hiểu nhu cầu", care_tone="blue",
+                   event_label="Chưa có chương trình ưu đãi", event_tone="neutral")
+        return out
+    if action == "CUSTOMER_CARE":
+        out.update(care_status="NEED_CARE", care_label="Chăm sóc & đối soát", care_tone="blue",
+                   event_label="Kiểm tra hồ sơ", event_tone="warning")
+        return out
+    if action == "NO_ACTION":
+        out.update(care_status="STABLE", care_label="Ổn định", care_tone="success",
+                   event_label="Chưa cần hành động", event_tone="neutral")
+        return out
 
     # Care status
-    if is_sup:
+    if to_call:
+        out["care_status"] = "FOLLOW_UP"
+        out["care_label"] = "Hỏi thăm sau hạ nhiệt"
+        out["care_tone"] = "blue"
+    elif is_sup:
         out["care_status"] = "NEED_CARE"
         out["care_label"] = "Cần xử lý gấp"
         out["care_tone"] = "error"
+    elif following:
+        out.update(care_status="NEED_CARE", care_label="Theo dõi Lead", care_tone="blue")
     elif is_mat:
         out["care_status"] = "NEED_CARE"
         out["care_label"] = "Cần chăm sóc"
         out["care_tone"] = "warning"
-    elif post_ready:
-        out["care_status"] = "FOLLOW_UP"
-        out["care_label"] = "Hỏi thăm sau 48h"
-        out["care_tone"] = "blue"
     else:
         out["care_status"] = "STABLE"
         out["care_label"] = "Ổn định"
         out["care_tone"] = "success"
 
     # Event pill
-    if is_sup:
-        out["event_label"] = f"Sự cố {out.get('open_ticket_id') or 'Mở'}"
+    ticket = str(out.get("open_ticket_id") or "")
+    if to_call:
+        out["event_label"] = "Chờ gọi hỏi thăm"
+        out["event_tone"] = "warning"
+    elif is_sup:
+        out["event_label"] = (
+            f"{'Cần xác minh' if ticket.startswith('XM-') else 'Sự cố'} {ticket}" if ticket
+            else f"Chờ {out.get('cooling_hours_used', 48)} giờ sau sự cố" if out.get("cooling_off_until")
+            else out.get("sales_block_reason") or "Tạm dừng chào bán"
+        )
         out["event_tone"] = "error"
+    elif following:
+        out.update(event_label="Đang xử lý Lead", event_tone="blue")
     elif is_mat:
         out["event_label"] = f"Đáo hạn {days_mat} ngày"
         out["event_tone"] = "warning"
-    elif post_ready:
-        out["event_label"] = "Qua 48h hạ nhiệt"
-        out["event_tone"] = "success"
     elif out.get("next_best_offer_code") == "VAB_VISA_PLATINUM":
-        out["event_label"] = "Đủ ĐK Visa Platinum"
+        out["event_label"] = "Phù hợp Visa Platinum"  # not "đủ điều kiện": bad debt is not checked
         out["event_tone"] = "blue"
     elif assets >= 1_500_000_000:
         out["event_label"] = "Tiềm năng tăng CASA"
@@ -156,9 +129,19 @@ def build_customer_360_extras(
     casa_bal = float(profile.get("casa_balance") or 0)
     loan_bal = float(profile.get("loan_remaining_balance") or 0)
     card_bal = sum(float(c.get("current_balance") or 0) for c in cards)
-    ins_val = float(profile.get("insurance_million") or 0) * 1e6
+    ins_val = float(profile["insurance_million"]) * 1e6 if profile.get("insurance_known") and profile.get("insurance_million") is not None else None
     inv_val = round(assets * _seed_float(f"inv:{cif}", 0.05, 0.16), 0) if profile.get("segment") in ("Priority", "Affluent") else 0.0
     is_sup = int(profile.get("sales_suppressed") or 0) == 1
+    to_call = profile.get("sales_block_kind") == "followup"
+    basis = profile.get("policy_basis") or {}
+    following = profile.get("next_best_action") == "FOLLOW_EXISTING_LEAD"
+    verify_policy = profile.get("next_best_action") == "VERIFY_POLICY"
+    no_offer_action = profile.get("next_best_action") in (
+        "NO_ACTION", "COLLECT_INFORMATION", "CUSTOMER_CARE", "RESPECT_CONTACT_POLICY", "DISCOVERY_CONSULTATION",
+    )
+    score = None if is_sup or following or verify_policy or no_offer_action else profile.get("propensity_score")
+    score_label = f"{score:g}/100" if score is not None else "—"
+    score_origin = {"RULES": "Luật nghiệp vụ", "AIDP": "AIDP"}.get(profile.get("score_source"), "Điểm ưu tiên")
     days_mat = profile.get("days_to_next_maturity")
 
     # 1. Portfolio summary cards (2 big + 5 small)
@@ -182,7 +165,7 @@ def build_customer_360_extras(
 
     # 2. Customer Profitability (TOI / NII / NFI in million VND)
     base_nii_m = max(1.8, (dep_bal * 0.018 + loan_bal * 0.032 + casa_bal * 0.025) / 1e6 / 12.0)
-    base_nfi_m = max(0.4, (card_bal * 0.015 + ins_val * 0.04 + assets * 0.002) / 1e6 / 12.0)
+    base_nfi_m = max(0.4, (card_bal * 0.015 + (ins_val or 0) * 0.04 + assets * 0.002) / 1e6 / 12.0)
     base_toi_m = base_nii_m + base_nfi_m
 
     def _row_metrics(cm: float) -> Dict[str, float]:
@@ -243,17 +226,6 @@ def build_customer_360_extras(
             "open_date": c.get("issue_date") or "—",
             "status": c.get("status") or "ACTIVE",
         })
-    if ins_val > 0:
-        unified_products.append({
-            "category": "insurance",
-            "category_label": "Bảo hiểm",
-            "name": "Bảo hiểm Bảo vệ Tài chính VietABank",
-            "code": f"BH-{cif[-4:]}",
-            "currency": "VND",
-            "balance": ins_val,
-            "open_date": "2025-04-12",
-            "status": "ACTIVE",
-        })
     if inv_val > 0:
         unified_products.append({
             "category": "investment",
@@ -268,26 +240,26 @@ def build_customer_360_extras(
 
     # 4. Customer Signals
     signals: List[Dict[str, Any]] = []
-    if is_sup:
+    if to_call:
+        signals.append({
+            "level": "Medium",
+            "code": "COOLING_OFF_DONE",
+            "title": f"{profile['sales_block_reason']} — Khách hài lòng thì mới nối lại tư vấn ({basis['article']})",
+            "time": "Cần gọi hôm nay",
+        })
+    elif is_sup:
         signals.append({
             "level": "High",
             "code": "INCIDENT_OPEN",
-            "title": f"Sự cố đang mở ({profile.get('open_ticket_id') or 'Ticket'}) — Chặn bán hàng theo Điều 11",
+            "title": f"{profile['sales_block_reason']} — Tạm dừng chào bán theo {basis['article']}",
             "time": profile.get("last_interaction_date") or "Hôm nay",
         })
-    if days_mat is not None and 0 <= int(days_mat) <= 15:
+    if is_maturing(profile) and not verify_policy:
         signals.append({
             "level": "High",
             "code": "DEPOSIT_MATURING",
             "title": f"Sổ tiết kiệm sắp đáo hạn sau {days_mat} ngày ({profile.get('next_maturity_date')})",
-            "time": "Cần gọi giữ chân",
-        })
-    if int(profile.get("post_incident_ready") or 0) > 0:
-        signals.append({
-            "level": "Medium",
-            "code": "COOLING_OFF_DONE",
-            "title": "Đã qua 48 giờ hạ nhiệt sau sự cố — Đủ điều kiện hỏi thăm & mở lại NBO (Điều 12)",
-            "time": "Sẵn sàng liên hệ",
+            "time": "Theo dõi ngày đáo hạn",
         })
     if profile.get("recon_status") != "OK":
         signals.append({
@@ -296,19 +268,21 @@ def build_customer_360_extras(
             "title": f"Phát hiện chênh lệch số dư Core–CRM ({profile.get('recon_status')})",
             "time": "Đối soát tự động",
         })
-    if float(profile.get("max_card_utilization") or 0) >= 0.75:
+    if not verify_policy and is_high_utilization(profile):
         signals.append({
             "level": "Medium",
             "code": "HIGH_CARD_UTIL",
-            "title": f"Tỷ lệ sử dụng hạn mức thẻ cao ({round(float(profile['max_card_utilization'])*100)}%) — Cơ hội nâng hạn mức",
-            "time": "30 ngày qua",
+            "title": f"Tỷ lệ sử dụng hạn mức thẻ cao ({round(float(profile['max_card_utilization'])*100)}%)",
+            "time": "Theo dữ liệu thẻ",
         })
+    if following and not is_sup:
+        signals.append({"level": "Medium", "code": "OPEN_LEAD", "title": "Theo dõi Lead hiện có", "time": "Đang xử lý"})
     if not signals:
         signals.append({
             "level": "Low",
-            "code": "CROSS_SELL_READY",
-            "title": f"Hồ sơ sạch sự cố, độ phù hợp AI {profile.get('propensity_score', 85)}% cho {profile.get('next_best_offer')}",
-            "time": "Cập nhật hôm nay",
+            "code": "PROFILE_REVIEW",
+            "title": profile.get("rm_action_guidance") or "Rà soát nhu cầu khách hàng",
+            "time": "Theo hồ sơ hiện tại",
         })
 
     # 5. Relationship Summary
@@ -325,27 +299,28 @@ def build_customer_360_extras(
             "relation": "Vợ / Chồng · Khách hàng liên kết",
         }
     ]
-    relationships = {"companies": companies, "individuals": individuals}
+    relationships = {"is_demo": True, "companies": companies, "individuals": individuals}
 
     # 6. Risk Snapshot (CIC / AML / Fraud)
-    rating = str(profile.get("credit_rating") or "A")
-    cic_score = {"AA": 768, "A": 724, "BB": 672, "B": 625}.get(rating, 690)
-    cic_group = "Nhóm 1 - Đủ tiêu chuẩn" if cic_score >= 650 else "Nhóm 2 - Cần chú ý"
+    rating = known_rating(profile.get("credit_rating"))
+    cic_score = {"AA": 768, "A": 724, "BB": 672, "B": 625}.get(rating)
+    cic_group = "Chưa có dữ liệu" if cic_score is None else ("Nhóm 1" if cic_score >= 650 else "Nhóm 2")
     risk_snapshot = {
+        "is_demo": True,
         "cic": {
             "score": cic_score,
             "group": cic_group,
             "other_bank_debt": round(loan_bal * _seed_float(f"cic:{cif}", 0.1, 0.45), 0),
         },
         "aml": [
-            {"key": "Trạng thái AML", "val": "Clear (Sạch)", "tone": "success"},
-            {"key": "Danh sách PEP / Cấm vận", "val": "Không trùng khớp", "tone": "success"},
+            {"key": "Trạng thái AML", "val": "Chưa xác minh", "tone": "neutral"},
+            {"key": "Danh sách PEP / Cấm vận", "val": "Chưa xác minh", "tone": "neutral"},
             {"key": "Rà soát KYC gần nhất", "val": "15/10/2026", "tone": "neutral"},
         ],
         "fraud": [
-            {"key": "Cảnh báo gian lận", "val": "Có sự cố thẻ ATM" if is_sup else "Không phát sinh", "tone": "error" if is_sup else "success"},
-            {"key": "Xác thực sinh trắc học", "val": "Đã kích hoạt", "tone": "success"},
-            {"key": "Mức rủi ro giao dịch", "val": "Trung bình" if is_sup else "Thấp", "tone": "warning" if is_sup else "success"},
+            {"key": "Cảnh báo gian lận", "val": "Chưa có dữ liệu", "tone": "neutral"},
+            {"key": "Xác thực sinh trắc học", "val": "Chưa xác minh", "tone": "neutral"},
+            {"key": "Mức rủi ro giao dịch", "val": "Chưa có dữ liệu", "tone": "neutral"},
         ],
     }
 
@@ -379,101 +354,102 @@ def build_customer_360_extras(
         {"name": "Grab / Xanh SM", "initials": "GR", "amount": round(spend_scale * 0.05), "percent": 5, "color": "#7c4dc4", "bg": "#f0e8fa"},
     ]
     spending = {
+        "is_demo": True,
         "total_6m": spend_scale,
         "categories": categories,
         "monthly_trend": monthly_trend,
         "top_merchants": top_merchants,
     }
 
-    # 8. AI Analysis 4 Insight Cards + NBO Drivers + Loyalty Perks + 5-step Care Roadmap
+    # 8. Keep explanations tied to observed inputs and the selected action.
+    rated = rating
+    maturing = is_maturing(profile) and not verify_policy
     ai_insights = [
         {
-            "title": "Chi tiêu Du lịch & Thẻ tăng mạnh",
-            "desc": "Chi tiêu quốc tế & hàng không tăng đều 3 tháng liên tiếp, phù hợp dòng thẻ tích điểm/hoàn tiền cao.",
-            "severity": "opportunity",
-            "severity_label": "CƠ HỘI",
-            "metric": "+28%",
-            "metric_label": "Tăng chi tiêu 6T",
-            "bar_width": 78,
-            "accent": "#1f9d6b",
+            "title": "Danh mục tiền gửi",
+            "desc": f"Tổng số dư tiền gửi {dep_bal:,.0f} VND.",
+            "severity": "info", "severity_label": "TIỀN GỬI",
+            "metric": f"{len(deposits)} sổ", "metric_label": "Theo hồ sơ",
+            "bar_width": None, "accent": "#1f9d6b",
         },
         {
-            "title": "Trạng thái Guardrail Điều 11" if is_sup else "Sức khỏe tài sản & CASA",
-            "desc": (
-                f"Đang có sự cố mở ({profile.get('open_ticket_id')}). Bắt buộc dừng bán và ưu tiên xử lý sự cố."
-                if is_sup
-                else f"Tổng tài sản đạt {round(assets/1e9, 2)} tỷ VND, hạng tín dụng {rating}, hồ sơ sạch sự cố."
-            ),
-            "severity": "high" if is_sup else "opportunity",
-            "severity_label": "CHẶN BÁN" if is_sup else "ỔN ĐỊNH",
-            "metric": "BLOCK" if is_sup else f"{rating}",
+            "title": f"Kiểm soát tuân thủ {basis['article']}" if is_sup else "Hồ sơ tín dụng",
+            "desc": profile["sales_block_reason"] if is_sup else (f"Tổng tài sản {assets:,.0f} VND." if rated else "Chưa có xếp hạng tín dụng."),
+            "severity": "high" if is_sup else "info",
+            "severity_label": "CHẶN BÁN" if is_sup else "HỒ SƠ",
+            "metric": "Tạm chặn" if is_sup else rated or "Chưa có",
             "metric_label": "Tuân thủ CSKH" if is_sup else "Xếp hạng tín dụng",
-            "bar_width": 100 if is_sup else 86,
-            "accent": "#ec2227" if is_sup else "#1e4485",
+            "bar_width": None, "accent": "#ec2227" if is_sup else "#1e4485",
         },
         {
-            "title": "Cảnh báo đáo hạn tiết kiệm" if (days_mat is not None and 0 <= int(days_mat) <= 15) else "Tiềm năng bán chéo sản phẩm",
+            "title": "Đáo hạn tiết kiệm" if maturing else "Thẻ và khoản vay",
+            "desc": f"Sổ gần nhất đáo hạn sau {days_mat} ngày." if maturing else f"Hồ sơ ghi nhận {len(cards)} thẻ và {len(loans)} khoản vay.",
+            "severity": "warning" if maturing else "info",
+            "severity_label": "THEO DÕI" if maturing else "HỒ SƠ",
+            "metric": f"{days_mat} ngày" if maturing else f"{len(cards)} thẻ",
+            "metric_label": "Đến ngày đáo hạn" if maturing else "Theo hồ sơ",
+            "bar_width": None, "accent": "#1e4485",
+        },
+        {
+            "title": "Điểm ưu tiên",
             "desc": (
-                f"Sổ tiết kiệm sắp đáo hạn sau {days_mat} ngày — rủi ro rút tiền nếu không gọi giữ chân sớm."
-                if (days_mat is not None and 0 <= int(days_mat) <= 15)
-                else f"Khách hàng hiện đang nắm {len(unified_products)} sản phẩm, còn dư địa mở rộng hệ sinh thái."
+                "Không chấm điểm bán hàng khi đang tạm dừng tư vấn." if is_sup or verify_policy else
+                "Theo dõi Lead đã mở." if following else
+                "Thang điểm sắp xếp công việc cho RM. Điểm này không biểu thị xác suất chốt đơn."
             ),
-            "severity": "warning" if (days_mat is not None and 0 <= int(days_mat) <= 15) else "info",
-            "severity_label": "ƯU TIÊN" if (days_mat is not None and 0 <= int(days_mat) <= 15) else "CROSS-SELL",
-            "metric": f"{days_mat}d" if (days_mat is not None and 0 <= int(days_mat) <= 15) else f"{len(unified_products)} SP",
-            "metric_label": "Đến ngày đáo hạn" if (days_mat is not None and 0 <= int(days_mat) <= 15) else "Độ sâu quan hệ",
-            "bar_width": 88 if (days_mat is not None and 0 <= int(days_mat) <= 15) else 62,
-            "accent": "#1e4485",
-        },
-        {
-            "title": "Xác suất chốt đơn (MLflow)",
-            "desc": "Mô hình Propensity Score huấn luyện từ lịch sử chào bán dự báo mức độ phản hồi tích cực.",
-            "severity": "high" if is_sup else "opportunity",
-            "severity_label": "TẠM DỪNG" if is_sup else "ML SCORE",
-            "metric": f"{profile.get('propensity_score', 0)}%",
-            "metric_label": "Propensity Score",
-            "bar_width": int(profile.get("propensity_score", 0)),
-            "accent": "#ec2227" if is_sup else "#7c4dc4",
+            "severity": "info",
+            "severity_label": "TẠM DỪNG" if is_sup or verify_policy else "THEO DÕI" if following else "ƯU TIÊN",
+            "metric": score_label,
+            "metric_label": score_origin if score is not None else "Không áp dụng",
+            "bar_width": score, "accent": "#7c4dc4",
         },
     ]
 
+    # Do not promise benefits without an applicable program and effective tariff.
+    loyalty_perks = []
     if is_sup:
         nbo_drivers = [
-            f"Phát hiện sự cố mở mã {profile.get('open_ticket_id') or 'N/A'} trên hệ thống",
-            "Áp dụng bắt buộc Điều 11 Quy định VAB-CSKH-C360-2026-01",
+            profile["sales_block_reason"],
+            profile.get("policy_citation") or basis.get("notice") or "Kiểm tra căn cứ KBM",
             "Tạm khóa toàn bộ chiến dịch chào bán & tạo Lead tự động",
-            "Chỉ mở lại NBO sau khi đóng sự cố và qua 48 giờ hạ nhiệt (Điều 12)",
-        ]
-        loyalty_perks = [
-            {"title": "Miễn 100% phí cấp lại thẻ", "desc": "Áp dụng khi do lỗi kỹ thuật ATM (Điều 8)"},
-            {"title": "Ưu tiên xử lý 3–5 ngày", "desc": "Luồng tra soát khẩn Hotline 1900 555 590"},
-            {"title": "Chăm sóc sau 48h", "desc": "Gọi hỏi thăm xác nhận hài lòng trước khi bán"},
+            "Chỉ mở lại NBO khi đã đóng phiếu, hết thời gian hạ nhiệt và khách hài lòng sau cuộc gọi hỏi thăm",
         ]
         care_steps = [
-            {"title": f"Gọi điện xin lỗi & xác nhận khóa thẻ an toàn (Phiếu {profile.get('open_ticket_id') or 'N/A'})", "timing": "Ngay hôm nay", "tone": "urgent"},
-            {"title": "Phối hợp Trung tâm Thẻ đẩy nhanh tiến độ trả/cấp lại thẻ miễn phí", "timing": "Trong 24h", "tone": "urgent"},
-            {"title": "Cập nhật trạng thái xử lý tra soát cho khách hàng qua SMS/Zalo", "timing": "Ngày 2–3", "tone": "primary"},
-            {"title": "Xác nhận khách đã nhận thẻ mới & đóng phiếu sự cố trên hệ thống", "timing": "Ngày 3–5", "tone": "primary"},
-            {"title": "Chờ đủ 48h hạ nhiệt rồi gọi hỏi thăm và nối lại tư vấn NBO (Điều 12)", "timing": "Sau +48h đóng phiếu", "tone": "neutral"},
+            {"title": profile.get("rm_action_guidance") or profile["sales_block_reason"], "timing": "Bước tiếp theo", "tone": "urgent"},
+            {"title": "Ghi kết quả cuộc gọi và phản hồi của khách hàng" if to_call else "Kiểm tra trạng thái các phiếu và thẻ trước khi gọi hỏi thăm", "timing": "Sau khi xử lý", "tone": "primary"},
+            {"title": "Chỉ đánh giá lại đề xuất khi khách hài lòng và đã hết mọi điều kiện chặn bán", "timing": "Sau xác nhận", "tone": "neutral"},
+        ]
+    elif verify_policy:
+        nbo_drivers = [profile["rm_action_guidance"]]
+        care_steps = [{"title": nbo_drivers[0], "timing": "Trước khi tư vấn", "tone": "urgent"}]
+    elif no_offer_action:
+        nbo_drivers = [profile.get("rm_action_guidance") or "Không có đề xuất bán hàng chủ động."]
+        if profile.get("contact_policy_reasons"):
+            nbo_drivers.extend(profile["contact_policy_reasons"])
+        care_steps = [
+            {"title": profile.get("rm_action_guidance") or "Chưa cần liên hệ chủ động", "timing": "Theo dõi hồ sơ", "tone": "neutral"},
+        ]
+    elif following:
+        nbo_drivers = ["Đã có Lead đang xử lý cho nhu cầu này."]
+        care_steps = [
+            {"title": profile.get("rm_action_guidance") or "Theo dõi Lead hiện có", "timing": "Bước tiếp theo", "tone": "primary"},
+            {"title": "Ghi nhận kết quả trên Lead hiện có", "timing": "Sau khi xử lý", "tone": "neutral"},
         ]
     else:
-        nbo_drivers = [
-            f"Phân khúc {profile.get('segment')} với tổng tài sản {round(assets/1e9, 2)} tỷ VND",
-            f"Xếp hạng tín dụng {rating} — đáp ứng đủ điều kiện Điều 3 & Điều 4",
-            f"Chi tiêu danh mục {categories[0]['name']} chiếm {categories[0]['percent']}% tổng chi tiêu 6T",
-            f"Điểm xác suất chuyển đổi MLflow đạt {profile.get('propensity_score', 85)}%",
-        ]
-        loyalty_perks = [
-            {"title": "Miễn phí phát hành", "desc": "Miễn phí thường niên năm đầu (Điều 5)"},
-            {"title": "Ưu đãi phòng chờ & hoàn tiền", "desc": "Đặc quyền dành riêng KH Priority/Affluent"},
-            {"title": "Cộng lãi suất tái tục", "desc": "Áp dụng khi gửi mới hoặc tái tục sổ đúng hạn"},
-        ]
+        nbo_drivers = [f"Phân khúc {profile.get('segment')} với tổng tài sản {assets:,.0f} VND"]
+        if profile.get("next_best_offer_code") in CREDIT_PRODUCTS:
+            nbo_drivers.extend([f"Xếp hạng tín dụng {rated}" if rated else "Chưa có xếp hạng tín dụng",
+                                "Tình trạng nợ xấu chưa có dữ liệu. Cần kiểm tra trước khi nộp hồ sơ."])
+        if maturing and profile.get("next_best_action") == "PROACTIVE_RETENTION_CALL":
+            nbo_drivers.append(f"Sổ gần nhất đáo hạn sau {days_mat} ngày.")
+        if profile.get("policy_citation"):
+            nbo_drivers.append(profile["policy_citation"])
+        if score is not None:
+            nbo_drivers.append(f"Điểm ưu tiên {score_label}")
         care_steps = [
-            {"title": f"Gọi điện tư vấn {profile.get('next_best_offer')} kèm ưu đãi riêng cho KH {profile.get('segment')}", "timing": "Hôm nay", "tone": "urgent"},
-            {"title": "Gửi bảng minh họa biểu phí & đặc quyền (Điều 5) qua Email / Zalo", "timing": "Trong 24h", "tone": "primary"},
-            {"title": "Đặt lịch hẹn ký hồ sơ tại chi nhánh hoặc hỗ trợ mở trực tuyến", "timing": "Trong 3 ngày", "tone": "primary"},
-            {"title": "Tạo Lead trên CRM & theo dõi tiến độ phê duyệt hồ sơ", "timing": "Trong tuần này", "tone": "neutral"},
-            {"title": "Gọi chăm sóc sau kích hoạt & hướng dẫn tận dụng ưu đãi Loyalty", "timing": "Sau 7 ngày", "tone": "neutral"},
+            {"title": "Kiểm tra nhu cầu, quyền liên hệ và điều kiện sản phẩm", "timing": "Trước khi liên hệ", "tone": "primary"},
+            {"title": profile.get("rm_action_guidance") or "Xác minh nhu cầu khách hàng", "timing": "Khi đủ điều kiện", "tone": "primary"},
+            {"title": "Ghi nhận phản hồi và cập nhật tiến độ", "timing": "Sau khi liên hệ", "tone": "neutral"},
         ]
 
     # 9. Unified Customer Timeline
@@ -481,7 +457,7 @@ def build_customer_360_extras(
     for it in interactions:
         dt = str(it.get("interaction_date") or "2026-11-25")
         parts = dt.split("-")
-        is_open = "STATUS:OPEN" in str(it.get("notes") or "")
+        is_open = is_open_note(it.get("notes"))
         timeline.append({
             "id": f"int-{it.get('interaction_id')}",
             "sort_date": dt,

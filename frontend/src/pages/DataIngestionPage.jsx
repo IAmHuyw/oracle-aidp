@@ -2,6 +2,7 @@ import DocumentContribution from '../components/DocumentContribution'
 import { Database, Upload, ChevronRight, RefreshCw, HardDrive, Server } from 'lucide-react'
 import React, { useState } from 'react'
 import { Panel, Table, Tabs, useResource, date } from '../components/Operations'
+import { Select } from '../components/VabSelect'
 
 const base = '/kb/ingestion/'
 const SOURCE_META = {
@@ -197,7 +198,7 @@ export default function DataIngestionPage({ openReview, showToast }) {
                   value={jobQuery}
                   onChange={(e) => setJobQuery(e.target.value)}
                 />
-                <select
+                <Select
                   aria-label="Lọc trạng thái xử lý"
                   value={jobStatus}
                   onChange={(e) => setJobStatus(e.target.value)}
@@ -207,7 +208,7 @@ export default function DataIngestionPage({ openReview, showToast }) {
                   <option value="IN_REVIEW">Chờ kiểm duyệt ({reviewJobs})</option>
                   <option value="DONE">Thành công ({doneJobs})</option>
                   <option value="FAILED">Thất bại ({failedJobs})</option>
-                </select>
+                </Select>
                 <button type="button" className="save" onClick={() => upload(true)}>
                   <Upload size={14} /> Tải tài liệu
                 </button>
@@ -284,10 +285,10 @@ export default function DataIngestionPage({ openReview, showToast }) {
           >
             <label>
               Chiến lược chia đoạn
-              <select value={config.mode} onChange={(e) => setFsDraft({ ...config, mode: e.target.value })}>
+              <Select value={config.mode} onChange={(e) => setFsDraft({ ...config, mode: e.target.value })}>
                 <option value="HYBRID">Theo cấu trúc</option>
                 <option value="FIXED">Độ dài cố định</option>
-              </select>
+              </Select>
             </label>
             <label>
               Chu kỳ đồng bộ (phút)

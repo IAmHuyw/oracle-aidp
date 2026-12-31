@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from app.modules.identity.grants import GrantService
+from app.modules.identity.pii import can_view_pii, for_viewer
 from services.db import pg_connect
 
 
@@ -106,7 +107,7 @@ class AuditService:
                     "SELECT * FROM audit_log WHERE username = %s ORDER BY id DESC LIMIT %s",
                     (username, limit),
                 ).fetchall()
-            return [dict(r) for r in rows]
+            return for_viewer([dict(r) for r in rows], grant)
 
     def list_audit_logs_paginated(
         self,
@@ -144,13 +145,9 @@ class AuditService:
                 where_parts.append("left(a.created_at::text,10)<=%s")
                 params.append(end.isoformat())
             if q:
-                where_parts.append(
-                    "(LOWER(COALESCE(a.username, '')) LIKE LOWER(%s) "
-                    "OR LOWER(COALESCE(a.action, '')) LIKE LOWER(%s) "
-                    "OR LOWER(COALESCE(a.target_cif, '')) LIKE LOWER(%s) "
-                    "OR LOWER(COALESCE(a.details, '')) LIKE LOWER(%s))"
-                )
-                params.extend([like, like, like, like])
+                columns = ["username", "action", "target_cif", *(["details"] if can_view_pii(grant) else [])]
+                where_parts.append(f"({' OR '.join(f'a.{c} ILIKE %s' for c in columns)})")
+                params.extend([like] * len(columns))
 
             where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
             total_row = conn.execute(f"SELECT COUNT(*) AS cnt {from_sql} {where_sql}", tuple(params)).fetchone()
@@ -161,7 +158,7 @@ class AuditService:
             ).fetchall()
             total_pages = max(1, (total + page_size - 1) // page_size)
             return {
-                "logs": [dict(r) for r in rows],
+                "logs": for_viewer([dict(r) for r in rows], grant),
                 "total": total,
                 "page": min(page, total_pages),
                 "page_size": page_size,

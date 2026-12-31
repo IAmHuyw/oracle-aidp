@@ -1,8 +1,11 @@
-"""Centralized Pydantic request schemas for VietABank Customer 360 API."""
+"""Centralized Pydantic request schemas for VietABank Customer 360 API.
+
+Never add a field for the acting user here: it always comes from the session (`Depends(get_current_user)`).
+"""
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -14,12 +17,10 @@ class LoginRequest(BaseModel):
 class ChatRequest(BaseModel):
     cif: str
     question: str
-    username: str = "admin_vietabank"
 
 
 class AgentChatRequest(BaseModel):
     question: str
-    username: str = "admin_vietabank"
     agent_id: str = "general_rm"
     active_cif: Optional[str] = None
     history: List[Dict[str, Any]] = []
@@ -30,13 +31,11 @@ class AgentChatRequest(BaseModel):
 class AgentFeedbackRequest(BaseModel):
     event_id: int
     rating: int  # +1 thumbs up, -1 thumbs down
-    username: str = "admin_vietabank"
 
 
 class AgentUpsertRequest(BaseModel):
     rpm: int = Field(30, ge=1, le=300)
     version: Optional[int] = None
-    username: str = "admin_vietabank"
     name: str
     short_name: str = ""
     description: str = ""
@@ -50,17 +49,25 @@ class AgentUpsertRequest(BaseModel):
 
 
 class AgentPublishRequest(BaseModel):
-    username: str = "admin_vietabank"
     status: str = "PUBLISHED"
 
 
 class CreateLeadRequest(BaseModel):
+    decision_id: Optional[str] = Field(None, min_length=1, max_length=64)
     request_id: Optional[str] = None
     cif: str
-    username: str = "admin_vietabank"
     product_code: str = ""
     product_name: str = ""
     notes: str = ""
+    origin: Literal["PROACTIVE", "CUSTOMER_REQUEST"] = "PROACTIVE"
+
+
+class ConsentUpdateRequest(BaseModel):
+    purpose: Literal["MARKETING", "SERVICE", "ALL"] = "MARKETING"
+    channel: Literal["CALL", "SMS", "EMAIL", "APP", "BRANCH", "ALL"] = "ALL"
+    status: Literal["GRANTED", "REVOKED", "UNKNOWN"]
+    source: str = Field("CRM_CONSENT", min_length=1, max_length=60)
+    effective_to: Optional[str] = None
 
 
 class ShareConfigRequest(BaseModel):
@@ -71,12 +78,10 @@ class ShareConfigRequest(BaseModel):
 class SmartNoteAnalyzeRequest(BaseModel):
     cif: str
     raw_content: str
-    username: str = "admin_vietabank"
 
 
 class SmartNoteSaveRequest(BaseModel):
     cif: str
-    username: str = "admin_vietabank"
     interaction_date: str = ""
     interaction_time: str = ""
     interaction_type: str = "Gặp mặt"
@@ -100,23 +105,19 @@ class WorkQueueUpdateRequest(BaseModel):
     item_key: str
     cif: str
     status: str
-    username: str = "admin_vietabank"
 
 
 class CarePlanRequest(BaseModel):
-    username: str = "admin_vietabank"
     title: str = "Kế hoạch chăm sóc NBO"
     steps: List[str] = []
 
 
 class BulkNoteRequest(BaseModel):
-    username: str = "admin_vietabank"
     cifs: List[str]
     note: str
 
 
 class BulkAssignRmRequest(BaseModel):
-    username: str = "admin_vietabank"
     cifs: List[str]
     rm_name: str
 
@@ -155,7 +156,6 @@ class UserResetPasswordRequest(BaseModel):
 
 class LeadStatusUpdateRequest(BaseModel):
     status: str
-    username: str = "admin_vietabank"
     reason: str = ""
     transaction_ref: str = ""
     expected_version: Optional[int] = None
@@ -164,20 +164,33 @@ class LeadStatusUpdateRequest(BaseModel):
 class LeadCallbackRequest(BaseModel):
     callback_at: str
     note: str = ""
-    username: str = "admin_vietabank"
 
 
 class CloseIncidentRequest(BaseModel):
     ticket_id: str = ""
     resolution_note: str = ""
-    cooling_off_passed: bool = False
-    username: str = "admin_vietabank"
+    cooling_off_passed: Optional[bool] = None  # no longer has any effect; true is refused (Điều 12)
+
+
+class ResolveRetainedRequest(BaseModel):
+    resolution: Literal["RETURNED", "REISSUED"]
+    note: str
+
+
+class FollowUpRequest(BaseModel):
+    satisfied: bool
+    note: str
 
 
 class RecommendationFeedbackRequest(BaseModel):
+    decision_id: Optional[str] = Field(None, min_length=1, max_length=64)
     cif: str
-    username: str = "admin_vietabank"
     action_type: str = "REJECTED"  # ACCEPTED | REJECTED | FOLLOW_UP
+    actor_type: Literal["RM", "CUSTOMER", "UNSPECIFIED"] = "UNSPECIFIED"
+    feedback_scope: Literal[
+        "RECOMMENDATION", "PRODUCT", "MARKETING_ALL", "MARKETING_CHANNEL", "SCHEDULED_CALLBACK"
+    ] = "RECOMMENDATION"
+    channel: str = ""
     product_code: str = ""
     product_name: str = ""
     reject_reason: str = ""
@@ -188,10 +201,8 @@ class RecommendationFeedbackRequest(BaseModel):
 
 class AlertStatusUpdateRequest(BaseModel):
     status: str = "HANDLED"  # READ | HANDLED
-    username: str = "admin_vietabank"
 
 
 class SimulateAlertRequest(BaseModel):
-    username: str = "admin_vietabank"
     event_type: str = "LOGIN_FAIL"  # LOGIN_FAIL | CARD_LOCKED | COMPLAINT | LARGE_INFLOW | CASA_DROP
     cif: Optional[str] = None

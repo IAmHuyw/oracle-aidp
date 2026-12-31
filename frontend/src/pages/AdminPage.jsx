@@ -7,7 +7,6 @@ import {
   Lock,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
   Shield,
   Unlock,
@@ -20,6 +19,7 @@ import VabSelect from '../components/VabSelect'
 import { Modal } from '../components/OverlayPrimitives'
 import { EmptyState, PaginationBar } from '../components/StatePrimitives'
 import { ConfirmModal, fmtVnd, PageTabs, RECON_LABELS, ROLE_LABELS, SectionCard, T } from '../lib/theme'
+import { useRefresh } from '../lib/refresh'
 
 const AUDIT_ACTION_LABELS = {
   USER_LOGIN: 'Đăng nhập',
@@ -447,6 +447,10 @@ export default function AdminPage({
   const [auditPage, setAuditPage] = useState(1)
   const [auditPageSize, setAuditPageSize] = useState(20)
 
+  useRefresh(() =>
+    activeTab === 'users' ? loadUsers() : activeTab === 'audit' ? loadAuditLogs() : null,
+  )
+
   const loadUsers = async () => {
     setLoadingUsers(true)
     try {
@@ -547,15 +551,6 @@ export default function AdminPage({
         right={
           activeTab === 'users' ? (
             <>
-              <button
-                type="button"
-                onClick={loadUsers}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12.5px] font-semibold cursor-pointer"
-                style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.textHeading }}
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? 'animate-spin' : ''}`} />
-                Tải lại
-              </button>
               <button
                 type="button"
                 onClick={() => setModalUser({})}
@@ -835,14 +830,6 @@ export default function AdminPage({
                   style={{ borderColor: T.cardBorder }}
                 />
               </div>
-              <button
-                type="button"
-                onClick={() => loadAuditLogs(auditPage, auditPageSize, auditSearch)}
-                className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg border cursor-pointer"
-                style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${auditLoading ? 'animate-spin' : ''}`} /> Tải lại
-              </button>
             </div>
           }
           bodyClassName="px-4 pb-4 pt-1"

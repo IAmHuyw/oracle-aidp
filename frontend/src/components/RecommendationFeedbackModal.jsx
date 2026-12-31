@@ -13,6 +13,39 @@ const REJECT_REASONS = [
   'Đang có sự cố dịch vụ cần xử lý trước',
 ]
 
+const FEEDBACK_SCOPES = [
+  {
+    key: 'RM_SKIP',
+    actor_type: 'RM',
+    feedback_scope: 'RECOMMENDATION',
+    label: 'RM bỏ qua đề xuất này',
+    desc: 'Chỉ ghi nhận chất lượng đề xuất; không thay đổi quyền liên hệ của khách.',
+  },
+  {
+    key: 'CUST_PRODUCT',
+    actor_type: 'CUSTOMER',
+    feedback_scope: 'PRODUCT',
+    label: 'Khách từ chối sản phẩm này',
+    desc: 'Tạm dừng chào lại sản phẩm này trong thời gian chờ; không chặn sản phẩm khác.',
+  },
+  {
+    key: 'CUST_CHANNEL',
+    actor_type: 'CUSTOMER',
+    feedback_scope: 'MARKETING_CHANNEL',
+    label: 'Khách ngừng tiếp thị qua 1 kênh',
+    desc: 'Thu hồi đồng ý tiếp thị cho kênh đã chọn; vẫn giữ quyền xử lý sự cố/CSKH.',
+  },
+  {
+    key: 'CUST_ALL',
+    actor_type: 'CUSTOMER',
+    feedback_scope: 'MARKETING_ALL',
+    label: 'Khách yêu cầu ngừng mọi tiếp thị',
+    desc: 'Thu hồi đồng ý tiếp thị trên toàn bộ kênh; chỉ giữ liên hệ dịch vụ khi cần.',
+  },
+]
+
+const CHANNELS = ['CALL', 'SMS', 'EMAIL', 'APP']
+
 // YYYY-MM-DD in local time (toISOString would give yesterday early in the morning)
 const localDay = (offset = 0) => {
   const d = new Date()
@@ -23,24 +56,22 @@ const localDay = (offset = 0) => {
 const labelClass = 'block text-[12.5px] font-semibold'
 const fieldClass = 'w-full px-3 py-2 rounded-xl border text-[13px] focus:outline-none focus:border-[#1e4485]'
 
-// Mounted per target, so every customer starts from the requested tab with empty fields
 export default function RecommendationFeedbackModal(props) {
   return props.target ? <FeedbackForm {...props} /> : null
 }
 
-function FeedbackForm({
-  target, // { cif, full_name, product_code, product_name, item_key, initialMode: 'REJECTED' | 'FOLLOW_UP' }
-  username,
-  onClose,
-  onSaved,
-  showToast,
-}) {
+function FeedbackForm({ target, username, onClose, onSaved, showToast }) {
   const [mode, setMode] = useState(target.initialMode || 'REJECTED')
+  const [scopeKey, setScopeKey] = useState('CUST_PRODUCT')
+  const [channel, setChannel] = useState('CALL')
   const [reason, setReason] = useState('')
   const [followupDate, setFollowupDate] = useState(() => localDay(3))
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
   const rejecting = mode === 'REJECTED'
+
+  const chosenScope = FEEDBACK_SCOPES.find((s) => s.key === scopeKey) || FEEDBACK_SCOPES[1]
+  const isOptOut = rejecting && (chosenScope.feedback_scope === 'MARKETING_ALL' || chosenScope.feedback_scope === 'MARKETING_CHANNEL')
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -50,17 +81,23 @@ function FeedbackForm({
         cif: String(target.cif),
         username,
         action_type: mode,
+        actor_type: rejecting ? chosenScope.actor_type : 'CUSTOMER',
+        feedback_scope: rejecting ? chosenScope.feedback_scope : 'SCHEDULED_CALLBACK',
+        channel: chosenScope.feedback_scope === 'MARKETING_CHANNEL' ? channel : '',
+        decision_id: target.decision_id,
         product_code: target.product_code || '',
         product_name: target.product_name || 'Khuyến nghị NBO',
-        reject_reason: rejecting ? reason : '',
+        reject_reason: rejecting ? (reason || (isOptOut ? chosenScope.label : '')) : '',
         followup_date: rejecting ? '' : followupDate,
         note: note.trim(),
         item_key: target.item_key || '',
       })
       showToast?.(
-        rejecting
-          ? `Đã ghi nhận từ chối đề xuất cho ${target.full_name}`
-          : `Đã hẹn liên hệ lại ${target.full_name} ngày ${fmtDate(followupDate)}`
+        isOptOut
+          ? `Đã cập nhật ngừng tiếp thị cho ${target.full_name}`
+          : rejecting
+            ? `Đã ghi nhận phản hồi (${chosenScope.label}) cho ${target.full_name}`
+            : `Đã hẹn liên hệ lại ${target.full_name} ngày ${fmtDate(followupDate)}`,
       )
       onSaved?.(res.feedback)
       onClose?.()
@@ -71,7 +108,7 @@ function FeedbackForm({
   }
 
   const tabs = [
-    { key: 'REJECTED', label: 'Từ chối đề xuất', icon: ThumbsDown, color: T.errorDark },
+    { key: 'REJECTED', label: 'Từ chối / Ngừng tiếp thị', icon: ThumbsDown, color: T.errorDark },
     { key: 'FOLLOW_UP', label: 'Hẹn liên hệ lại', icon: CalendarClock, color: T.primary },
   ]
 
@@ -79,7 +116,7 @@ function FeedbackForm({
     <Modal
       open
       onClose={onClose}
-      title="Phản hồi đề xuất AI"
+      title="Phản hồi đề xuất AI & Quyền liên hệ"
       subtitle={`${target.full_name} · CIF ${target.cif}`}
       maxWidthClass="max-w-md"
       contentClassName="px-5 pb-5"
@@ -114,32 +151,84 @@ function FeedbackForm({
         </div>
 
         {rejecting ? (
-          <fieldset className="space-y-1.5">
-            <legend className={`${labelClass} mb-1.5`} style={{ color: T.textHeading }}>
-              Lý do từ chối *
-            </legend>
-            {REJECT_REASONS.map((r) => (
-              <label
-                key={r}
-                className="w-full px-3 py-2 rounded-xl border text-[13px] cursor-pointer transition flex items-center gap-2.5"
-                style={{
-                  borderColor: reason === r ? T.primary : T.cardBorder,
-                  backgroundColor: reason === r ? T.primaryLight : T.cardBg,
-                  color: T.textBody,
-                }}
-              >
-                <input
-                  type="radio"
-                  name="reject-reason"
-                  required
-                  checked={reason === r}
-                  onChange={() => setReason(r)}
-                  className="accent-[#1e4485]"
-                />
-                {r}
-              </label>
-            ))}
-          </fieldset>
+          <>
+            <fieldset className="space-y-1.5">
+              <legend className={`${labelClass} mb-1.5`} style={{ color: T.textHeading }}>
+                Chủ thể & phạm vi phản hồi *
+              </legend>
+              {FEEDBACK_SCOPES.map((s) => (
+                <label
+                  key={s.key}
+                  className="w-full px-3 py-2 rounded-xl border text-[12.5px] cursor-pointer transition flex items-start gap-2.5"
+                  style={{
+                    borderColor: scopeKey === s.key ? T.primary : T.cardBorder,
+                    backgroundColor: scopeKey === s.key ? T.primaryLight : T.cardBg,
+                    color: T.textBody,
+                  }}
+                >
+                  <input
+                    type="radio"
+                    name="feedback-scope"
+                    checked={scopeKey === s.key}
+                    onChange={() => setScopeKey(s.key)}
+                    className="accent-[#1e4485] mt-0.5"
+                  />
+                  <span>
+                    <strong className="block" style={{ color: T.textHeading }}>{s.label}</strong>
+                    <span className="text-[11.5px]" style={{ color: T.textSecondary }}>{s.desc}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+
+            {chosenScope.feedback_scope === 'MARKETING_CHANNEL' && (
+              <div className="space-y-1.5">
+                <label htmlFor="feedback-channel" className={labelClass} style={{ color: T.textHeading }}>
+                  Kênh ngừng tiếp thị *
+                </label>
+                <select
+                  id="feedback-channel"
+                  value={channel}
+                  onChange={(e) => setChannel(e.target.value)}
+                  className={fieldClass}
+                  style={{ borderColor: T.cardBorder, color: T.textHeading, backgroundColor: T.cardBg }}
+                >
+                  {CHANNELS.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {!isOptOut && (
+              <fieldset className="space-y-1.5">
+                <legend className={`${labelClass} mb-1.5`} style={{ color: T.textHeading }}>
+                  Lý do từ chối *
+                </legend>
+                {REJECT_REASONS.map((r) => (
+                  <label
+                    key={r}
+                    className="w-full px-3 py-2 rounded-xl border text-[13px] cursor-pointer transition flex items-center gap-2.5"
+                    style={{
+                      borderColor: reason === r ? T.primary : T.cardBorder,
+                      backgroundColor: reason === r ? T.primaryLight : T.cardBg,
+                      color: T.textBody,
+                    }}
+                  >
+                    <input
+                      type="radio"
+                      name="reject-reason"
+                      required
+                      checked={reason === r}
+                      onChange={() => setReason(r)}
+                      className="accent-[#1e4485]"
+                    />
+                    {r}
+                  </label>
+                ))}
+              </fieldset>
+            )}
+          </>
         ) : (
           <div className="space-y-1.5">
             <label htmlFor="feedback-date" className={labelClass} style={{ color: T.textHeading }}>
@@ -184,11 +273,11 @@ function FeedbackForm({
           </button>
           <button
             type="submit"
-            disabled={saving || (rejecting && !reason)}
+            disabled={saving || (rejecting && !isOptOut && !reason)}
             className="px-4 py-2 rounded-xl text-[13px] font-bold text-white cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: rejecting ? T.error : T.primary }}
           >
-            {saving ? 'Đang lưu...' : rejecting ? 'Xác nhận từ chối' : 'Lưu lịch hẹn'}
+            {saving ? 'Đang lưu...' : isOptOut ? 'Xác nhận ngừng tiếp thị' : rejecting ? 'Xác nhận từ chối' : 'Lưu lịch hẹn'}
           </button>
         </div>
       </form>

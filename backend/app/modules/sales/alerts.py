@@ -2,53 +2,110 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
+from uuid import uuid4
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.modules.audit.service import AuditService
+from app.modules.customers.contact_policy import DEFAULT_REJECTION_COOLDOWN_DAYS, record_consent
 from app.modules.customers.gold import GoldRepository
+from app.modules.customers.sales_block import COOLING_HOURS, sales_block
+from app.modules.customers.rule_registry import effective_parameters, load_release
+from app.modules.customers.decision_history import record_event, resolve_decision
+from app.modules.customers.product_rules import PRODUCTS, product_name as catalog_name
 from app.modules.customers.service import CustomerService
 from app.modules.identity.grants import GrantService
+from app.modules.identity.pii import for_viewer
 from services.db import pg_connect
 
 
 class AlertFeedbackService:
-    def __init__(self, grants: GrantService, audit: AuditService, gold: GoldRepository, customers: CustomerService) -> None:
+    def __init__(self, grants: GrantService, audit: AuditService, gold: GoldRepository, customers: CustomerService, events: Any = None) -> None:
         self.grants = grants
         self.audit = audit
         self.gold = gold
         self.customers = customers
+        self.events = events
 
     def save_recommendation_feedback(
         self, payload: Dict[str, Any], username: str
     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         cif = str(payload.get("cif") or "").strip()
-        detail, err = self.customers.get_customer_detail(cif, username)
+        inputs = {}
+        detail, err = self.customers.get_customer_detail(cif, username, inputs=inputs)
         if err:
             return None, err
         profile = detail["profile"]
         action_type = str(payload.get("action_type") or "REJECTED").upper()
         if action_type not in ("ACCEPTED", "REJECTED", "FOLLOW_UP"):
             return None, "action_type phải là ACCEPTED, REJECTED hoặc FOLLOW_UP."
+        actor_type = str(payload.get("actor_type") or "UNSPECIFIED").upper()
+        if actor_type not in ("RM", "CUSTOMER", "UNSPECIFIED"):
+            return None, "actor_type phải là RM, CUSTOMER hoặc UNSPECIFIED."
+        feedback_scope = str(payload.get("feedback_scope") or "").upper()
+        if not feedback_scope:
+            feedback_scope = "SCHEDULED_CALLBACK" if action_type == "FOLLOW_UP" else "RECOMMENDATION"
+        channel = str(payload.get("channel") or "").strip().upper()
         reject_reason = str(payload.get("reject_reason") or "").strip()
         followup_date = str(payload.get("followup_date") or "").strip()
         note = str(payload.get("note") or "").strip()
-        if action_type == "REJECTED" and not reject_reason:
+        is_opt_out = actor_type == "CUSTOMER" and feedback_scope in ("MARKETING_ALL", "MARKETING_CHANNEL")
+        if action_type == "REJECTED" and not reject_reason and not is_opt_out:
             return None, "Vui lòng chọn lý do từ chối khuyến nghị."
+        if is_opt_out and not reject_reason:
+            reject_reason = "Khách yêu cầu ngừng tiếp thị"
 
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        fb_id = f"FB-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{str(cif)[-3:]}"
-        product_code = str(payload.get("product_code") or profile.get("next_best_offer_code") or "")
-        product_name = str(payload.get("product_name") or profile.get("next_best_offer_name") or "Khuyến nghị NBO")
+        now_dt = datetime.now()
+        now = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        fb_id = f"FB-{uuid4().hex}"
+        product_code = str(payload.get("product_code") or profile.get("next_best_offer_code") or "").strip().upper()
+        if not is_opt_out and (product_code not in PRODUCTS or profile.get("next_best_action") == "VERIFY_POLICY"):
+            return None, "Không có đề xuất sản phẩm hợp lệ để ghi nhận phản hồi."
+        product_name = catalog_name(product_code, profile.get("segment", "")) if product_code in PRODUCTS else "Tất cả hoạt động tiếp thị"
         item_key = str(payload.get("item_key") or "").strip()
+        cooldown_until: Optional[str] = None
+        consent_id: Optional[str] = None
 
         with pg_connect() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (cif,))
+            release = load_release(conn)
+            eff_params = effective_parameters(release)
+            cooling_hours = int(eff_params.get("cooling_hours", COOLING_HOURS))
+            if not is_opt_out and (profile["sales_suppressed"] or sales_block(conn, cif, cooling_hours=cooling_hours)["sales_suppressed"]):
+                return None, "Đang tạm dừng chào bán. Vui lòng cập nhật hồ sơ."
+            if not is_opt_out and (release["status"] == "BLOCKED" or release["release_id"] != profile["rule_release"]["release_id"]):
+                return None, "Quy định đã thay đổi. Vui lòng tải lại hồ sơ."
+            decision_id = resolve_decision(
+                conn,
+                profile,
+                product_code if product_code in PRODUCTS else profile.get("next_best_offer_code", "NO_OFFER"),
+                payload.get("decision_id"), inputs=inputs,
+            )
+            if not decision_id:
+                return None, "Đề xuất không còn khớp với hồ sơ. Vui lòng tải lại."
+            if is_opt_out:
+                opt_channel = channel if feedback_scope == "MARKETING_CHANNEL" and channel else "ALL"
+                consent_rec = record_consent(
+                    conn,
+                    cif=cif,
+                    branch_id=profile.get("branch_id", ""),
+                    purpose="MARKETING",
+                    channel=opt_channel,
+                    status="REVOKED",
+                    source="CUSTOMER_FEEDBACK",
+                    updated_by=username,
+                )
+                consent_id = consent_rec["consent_id"]
+            elif actor_type == "CUSTOMER" and action_type == "REJECTED" and feedback_scope == "PRODUCT":
+                cooldown_days = int(eff_params.get("product_rejection_cooldown_days", DEFAULT_REJECTION_COOLDOWN_DAYS))
+                cooldown_until = (now_dt + timedelta(days=cooldown_days)).strftime("%Y-%m-%d %H:%M:%S")
             conn.execute(
                 """
                 INSERT INTO recommendation_feedback
                 (feedback_id, cif, full_name, branch_id, rm_name, product_code, product_name,
-                 action_type, reject_reason, followup_date, note, created_by, created_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 action_type, reject_reason, followup_date, note, created_by, created_at, decision_id,
+                 actor_type, feedback_scope, channel, cooldown_until, consent_id)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     fb_id,
@@ -56,7 +113,7 @@ class AlertFeedbackService:
                     profile.get("full_name", ""),
                     profile.get("branch_id", ""),
                     profile.get("rm_name", ""),
-                    product_code,
+                    product_code if product_code in PRODUCTS else "",
                     product_name,
                     action_type,
                     reject_reason,
@@ -64,11 +121,20 @@ class AlertFeedbackService:
                     note,
                     username,
                     now,
+                    decision_id,
+                    actor_type,
+                    feedback_scope,
+                    channel,
+                    cooldown_until,
+                    consent_id,
                 ),
             )
+            ev_name = f"FEEDBACK_{feedback_scope}" if is_opt_out else f"FEEDBACK_{action_type}"
+            record_event(conn, profile, decision_id, ev_name, fb_id)
             if item_key:
                 wq_status = (
-                    f"Hẹn gọi {followup_date}" if action_type == "FOLLOW_UP" and followup_date
+                    "Ngừng tiếp thị theo yêu cầu KH" if is_opt_out
+                    else f"Hẹn gọi {followup_date}" if action_type == "FOLLOW_UP" and followup_date
                     else "Đã từ chối NBO" if action_type == "REJECTED"
                     else "Đã tiếp nhận"
                 )
@@ -80,27 +146,38 @@ class AlertFeedbackService:
                         status = EXCLUDED.status,
                         updated_by = EXCLUDED.updated_by,
                         updated_at = EXCLUDED.updated_at
+                    WHERE rm_work_queue_status.cif = EXCLUDED.cif
                     """,
                     (item_key, cif, wq_status, username, now),
                 )
             conn.commit()
 
         detail_msg = (
-            f"Từ chối NBO ({product_name}): {reject_reason}"
+            f"KH yêu cầu ngừng tiếp thị ({feedback_scope}{' ' + channel if channel else ''}): {reject_reason}"
+            if is_opt_out
+            else f"Từ chối NBO ({product_name}) [{actor_type}/{feedback_scope}]: {reject_reason}"
             if action_type == "REJECTED"
             else f"Hẹn follow-up ({product_name}) ngày {followup_date or 'sắp tới'}"
             if action_type == "FOLLOW_UP"
             else f"Tiếp nhận NBO ({product_name})"
         )
         self.audit.log_audit(username, "RECOMMENDATION_FEEDBACK", cif, detail_msg)
+        if self.events:
+            self.events.dispatch_event(cif, "FEEDBACK_RECORDED", f"feedback:{fb_id}")
         return {
             "feedback_id": fb_id,
+            "decision_id": decision_id,
             "cif": cif,
             "full_name": profile.get("full_name", ""),
             "branch_id": profile.get("branch_id", ""),
             "rm_name": profile.get("rm_name", ""),
             "action_type": action_type,
-            "product_code": product_code,
+            "actor_type": actor_type,
+            "feedback_scope": feedback_scope,
+            "channel": channel,
+            "cooldown_until": cooldown_until,
+            "consent_id": consent_id,
+            "product_code": product_code if product_code in PRODUCTS else "",
             "product_name": product_name,
             "reject_reason": reject_reason,
             "followup_date": followup_date,
@@ -124,7 +201,7 @@ class AlertFeedbackService:
             rows = [r for r in rows if r.get("branch_id") == grant["branch_id"]]
         if cif:
             rows = [r for r in rows if str(r.get("cif")) == str(cif)]
-        return rows
+        return for_viewer(rows, grant)
 
     def list_rm_alerts(self, username: str) -> Dict[str, Any]:
         grant = self.grants.get_grant(username)
@@ -140,7 +217,7 @@ class AlertFeedbackService:
         unread_count = sum(1 for r in rows if r.get("status") == "UNREAD")
         handled_count = sum(1 for r in rows if r.get("status") == "HANDLED")
         return {
-            "alerts": rows,
+            "alerts": for_viewer(rows, grant),
             "unread_count": unread_count,
             "total": len(rows),
             "handled_count": handled_count,

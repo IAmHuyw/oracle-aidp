@@ -1,3 +1,4 @@
+import { salesBlock } from '../lib/customerState'
 import React, { useEffect, useState } from 'react'
 import {
   AlertTriangle,
@@ -79,7 +80,8 @@ export default function CustomerQuickDrawer({
   const interactions = data?.interactions || []
   const smartNotes = data?.smart_notes || []
   const recon = data?.reconciliation || null
-  const isSuppressed = Number(p?.sales_suppressed || 0) === 1
+  const block = salesBlock(p)
+  const isSuppressed = Boolean(block)
   const initials = (p?.full_name || 'KH')
     .split(/\s+/)
     .slice(-2)
@@ -205,13 +207,10 @@ export default function CustomerQuickDrawer({
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: T.errorDark }} />
                   <div className="text-xs leading-relaxed" style={{ color: T.errorDark }}>
-                    <div className="font-extrabold">CHẶN BÁN HÀNG — ĐIỀU 11</div>
+                    <div className="font-extrabold">Tạm dừng chào bán{p.policy_basis?.article && ` · ${p.policy_basis.article}`}</div>
                     <div className="mt-0.5">
-                      Đang có sự cố mở{' '}
-                      <code className="tabular-nums font-bold px-1 rounded bg-white/60">
-                        {p.open_ticket_id || 'INC-OPEN'}
-                      </code>
-                      {p.open_incident_purpose ? ` (${p.open_incident_purpose})` : ''}. Tuyệt đối không chào bán cho đến khi xử lý xong và qua 48h hạ nhiệt.
+                      <strong>{p.sales_block_reason || 'Có sự cố chưa xử lý xong'}</strong>
+                      {p.open_incident_purpose ? ` (${p.open_incident_purpose})` : ''}. {block.nextStep}
                     </div>
                   </div>
                 </div>
@@ -221,7 +220,7 @@ export default function CustomerQuickDrawer({
                   style={{ backgroundColor: T.successBg, borderColor: '#b8e4cf', color: T.successDark }}
                 >
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  Đã qua 48h hạ nhiệt sau sự cố · Đủ điều kiện hỏi thăm & mở lại tư vấn
+                  Đã qua thời gian hạ nhiệt sau sự cố · Cần gọi xác nhận mức độ hài lòng
                 </div>
               ) : (
                 <div
@@ -230,7 +229,7 @@ export default function CustomerQuickDrawer({
                 >
                   <span className="inline-flex items-center gap-1.5 font-bold">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    Hồ sơ sạch · Sẵn sàng tư vấn
+                    Chưa ghi nhận sự cố chặn bán
                   </span>
                   {p.days_to_next_maturity !== null && p.days_to_next_maturity !== undefined && p.days_to_next_maturity >= 0 && p.days_to_next_maturity <= 15 && (
                     <span className="text-xs font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
@@ -288,19 +287,27 @@ export default function CustomerQuickDrawer({
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-[12.5px] font-bold" style={{ color: T.primaryDark }}>
                     <Sparkles className="w-3.5 h-3.5" />
-                    Gợi ý tư vấn AI
+                    {p.next_best_action === 'FOLLOW_EXISTING_LEAD'
+                      ? 'Theo dõi Lead hiện có'
+                      : p.next_best_action === 'RESPECT_CONTACT_POLICY'
+                        ? 'Giới hạn liên hệ tiếp thị'
+                        : p.next_best_action === 'COLLECT_INFORMATION'
+                          ? 'Bổ sung thông tin hồ sơ'
+                          : p.next_best_action === 'NO_ACTION'
+                            ? 'Chưa cần hành động chủ động'
+                            : 'Việc cần làm'}
                   </span>
-                  {!isSuppressed && p.propensity_score > 0 && (
+                  {!isSuppressed && p.has_offer !== false && p.next_best_offer_code !== 'NO_OFFER' && p.next_best_action !== 'VERIFY_POLICY' && p.next_best_action !== 'FOLLOW_EXISTING_LEAD' && p.propensity_score != null && (
                     <span
                       className="text-[12px] font-semibold px-2 py-0.5 rounded-md tabular-nums"
                       style={{ backgroundColor: T.cardBg, color: T.primary }}
                     >
-                      Phù hợp {p.propensity_score}%
+                      Điểm ưu tiên {p.propensity_score}/100
                     </span>
                   )}
                 </div>
                 <div className="text-[13.5px] font-bold" style={{ color: T.textHeading }}>
-                  {p.next_best_offer || 'Chăm sóc định kỳ'}
+                  {p.next_best_offer || 'Không có đề xuất sản phẩm'}
                 </div>
                 {p.rm_action_guidance && (
                   <p className="text-[13px] leading-relaxed" style={{ color: T.textSecondary }}>

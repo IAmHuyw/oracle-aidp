@@ -51,6 +51,11 @@ _RE_CCCD12 = re.compile(r"(?<!\d)(?:0\d{11})(?!\d)")
 _RE_VN_PHONE = re.compile(r"(?<!\d)(?:\+84|84|0)(?:3|5|7|8|9)\d{8}(?!\d)")
 
 
+_KIND_LABELS = {
+    "PHONE": "Số điện thoại", "EMAIL": "Email", "ID": "CCCD", "CARD": "Số thẻ", "KH": "Tên khách hàng", "RM": "Tên RM",
+}
+
+
 class PrivacySession:
     """Request-scoped reversible PII & Identity tokenizer/detokenizer."""
 
@@ -60,6 +65,12 @@ class PrivacySession:
         self._name_tokens: Dict[str, str] = {}  # [KH_1] / [RM_1] -> real name (always restored in UI)
         self._counters: Dict[str, int] = {"PHONE": 0, "EMAIL": 0, "ID": 0, "CARD": 0, "KH": 0, "RM": 0}
         self.redacted_count: int = 0
+
+    def summary(self) -> Dict[str, int]:
+        """How many values of each kind were hidden, for the gateway log."""
+        out = {_KIND_LABELS[kind]: n for kind, n in self._counters.items() if n}
+        removed = self.redacted_count - sum(self._counters.values())
+        return {**out, "Trường liên hệ bị bỏ": removed} if removed > 0 else out
 
     def _register(self, kind: str, raw_val: str, is_name: bool = False) -> str:
         clean_val = raw_val.strip()

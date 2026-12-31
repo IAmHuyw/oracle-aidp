@@ -13,9 +13,10 @@ from schemas.responses import (
     OperationDTO,
 )
 from services.db import pg_connect
-from services.tool_registry import TOOL_LABELS, get_gemini_function_declarations
+from services.tool_registry import TOOL_LABELS, get_gemini_function_declarations, with_implied_tools
 from services.agent_registry_service import VALID_MODEL_IDS
 from services.rbac import ROLE_POLICY
+from services.gateway_masking import MASKABLE_FIELDS, clean_rules, preview
 from services.gateway import (
     policy,
     walk_routes,
@@ -81,7 +82,7 @@ def tools(user=Depends(admin)):
             kind=settings.get(k, {}).get("kind", "Function"),
             enabled=settings.get(k, {}).get("enabled", True),
             declaration=declaration(k),
-            agents=[a["name"] for a in agents if k in json.loads(a["tools_json"])],
+            agents=[a["name"] for a in agents if k in with_implied_tools(json.loads(a["tools_json"]))],
         )
         for k, v in TOOL_LABELS.items()
     ]
@@ -195,6 +196,29 @@ def get_gateway_config(user=Depends(admin)):
     return full_config()
 
 
+def _mask_rules(raw):
+    try:
+        return clean_rules(raw)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+class MaskPreview(BaseModel):
+    text: str = Field("", max_length=4000)
+    mask: list[bool] = []
+    mask_rules: list[dict] = []
+
+
+@router.get("/gateway/mask-fields")
+def mask_fields(user=Depends(admin)):
+    return MASKABLE_FIELDS
+
+
+@router.post("/gateway/mask-preview")
+def mask_preview(body: MaskPreview, user=Depends(admin)):
+    return preview(body.text, body.mask, _mask_rules(body.mask_rules))
+
+
 @router.put("/gateway/config", response_model=OperationDTO)
 def save_gateway_config(body: dict, user=Depends(admin)):
     if not isinstance(body, dict):
@@ -208,6 +232,7 @@ def save_gateway_config(body: dict, user=Depends(admin)):
         "input": str(body.get("input") or ""),
         "output": str(body.get("output") or ""),
         "mask": [bool(x) for x in (body.get("mask") or [False] * 5)][:5],
+        "mask_rules": _mask_rules(body.get("mask_rules") or []),
         "limits": body.get("limits") if isinstance(body.get("limits"), dict) else {},
         "providers": body.get("providers") if isinstance(body.get("providers"), list) else [],
         "apps": body.get("apps") if isinstance(body.get("apps"), list) else [],
@@ -305,7 +330,7 @@ def logs(
 ):
     with pg_connect() as db:
         return db.execute(
-            """SELECT request_id,trace_id,feature,model,attempt,status,latency_ms,tokens,created_at::text AS created_at FROM gateway_attempts
+            """SELECT request_id,trace_id,feature,model,attempt,status,latency_ms,tokens,reason,masked,created_at::text AS created_at FROM gateway_attempts
             WHERE created_at>=CASE WHEN %s=0 THEN date_trunc('month',now()) ELSE now()-(%s * interval '1 hour') END AND (%s='' OR feature=%s)
             AND (%s=0 OR status=%s) AND request_id LIKE %s ORDER BY id DESC LIMIT 500""",
             (hours,hours, feature, feature, status, status, request_id + "%"),
@@ -314,17 +339,32 @@ def logs(
 
 @router.get("/gateway/metrics", response_model=MetricsDTO)
 def metrics(hours: int = 24, user=Depends(admin)):
+    period = """FROM gateway_attempts
+        WHERE created_at>=CASE WHEN %s=0 THEN date_trunc('month',now()) ELSE now()-(%s * interval '1 hour') END"""
+    # One row per request: the last attempt decides the result; a refusal by the gateway itself has no latency
+    requests = f"""WITH r AS (SELECT max(feature) feature, (array_agg(status ORDER BY attempt DESC))[1] status,
+          sum(latency_ms) latency_ms, sum(tokens) tokens, count(*) attempts, count(DISTINCT model)>1 rerouted,
+          bool_and(status IN (403,429) AND latency_ms=0) refused {period} GROUP BY request_id)"""
+    totals = """count(*) requests, count(*) FILTER (WHERE status=200) successes, count(*) FILTER (WHERE refused) blocked,
+          count(*) FILTER (WHERE status<>200 AND NOT refused) errors, count(*) FILTER (WHERE rerouted) rerouted,
+          coalesce(sum(attempts),0)::int attempts, coalesce(sum(tokens),0)::bigint tokens,
+          coalesce(avg(latency_ms) FILTER (WHERE NOT refused),0)::int latency_ms FROM r"""
     with pg_connect() as db:
-        result = db.execute(
-            """SELECT count(distinct request_id) requests,count(*) attempts,
-          count(*) filter(where status=200) successes,count(*) filter(where status=403) blocked,
-          coalesce(sum(tokens),0) tokens FROM gateway_attempts WHERE created_at>=CASE WHEN %s=0 THEN date_trunc('month',now()) ELSE now()-(%s * interval '1 hour') END""",
-            (hours,hours),
-        ).fetchone()
+        total = db.execute(f"{requests} SELECT {totals}", (hours, hours)).fetchone()
+        by_feature = db.execute(
+            f"{requests} SELECT feature, {totals} GROUP BY feature ORDER BY requests DESC", (hours, hours)
+        ).fetchall()
+        by_model = db.execute(
+            f"""SELECT model, count(*) calls, count(*) FILTER (WHERE status=200) successes, coalesce(sum(tokens),0)::bigint tokens
+            {period} AND NOT (status IN (403,429) AND latency_ms=0) GROUP BY model ORDER BY calls DESC""",
+            (hours, hours),
+        ).fetchall()
     price = policy()["price_per_million"]
     return {
-        **result,
-        "estimated_cost": result["tokens"] * price / 1e6 if price else None,
+        **total,
+        "by_feature": by_feature,
+        "by_model": by_model,
+        "estimated_cost": total["tokens"] * price / 1e6 if price else None,
     }
 
 

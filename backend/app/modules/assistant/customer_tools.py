@@ -8,7 +8,15 @@ from app.modules.care.service import CareService
 from app.modules.customers.gold import GoldRepository
 from app.modules.customers.service import CustomerService
 from app.modules.identity.grants import GrantService
+from app.modules.identity.pii import for_viewer
 from services.db import pg_connect
+
+
+# What every tool says about the sales block; policy_basis carries the article, page and quote to cite
+BLOCK_FIELDS = (
+    "sales_suppressed", "sales_block_kind", "sales_block_reason", "policy_basis", "cooling_off_until",
+    "open_incident_count", "open_ticket_id", "open_incident_purpose", "post_incident_ready",
+)
 
 
 class CustomerTools:
@@ -53,15 +61,7 @@ class CustomerTools:
         profile = self.customers.apply_security(dict(row), grant)
         comp, _ = self.care.check_live_compliance(cif, username)
         if comp:
-            profile.update(
-                {
-                    "sales_suppressed": comp["sales_suppressed"],
-                    "open_incident_count": comp["open_incident_count"],
-                    "open_ticket_id": comp["open_ticket_id"],
-                    "open_incident_purpose": comp["open_incident_purpose"],
-                    "post_incident_ready": comp["post_incident_ready"],
-                }
-            )
+            profile.update({key: comp[key] for key in BLOCK_FIELDS})
         return profile, None
 
     def tool_get_holdings_and_cards(
@@ -125,7 +125,7 @@ class CustomerTools:
         self, cif: str, username: str, limit: int = 8
     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         """Isolated Tool 3: Interaction History & Smart Notes ONLY."""
-        _, rec, err = self.customers.assert_visible(cif, username)
+        grant, rec, err = self.customers.assert_visible(cif, username)
         if err:
             return None, err
         lim = max(1, min(20, int(limit or 8)))
@@ -146,41 +146,52 @@ class CustomerTools:
                     (str(cif),),
                 ).fetchall()
             ]
-        return {
+        return for_viewer({
             "cif": str(cif),
             "full_name": rec["full_name"],
             "branch_id": rec["branch_id"],
             "interactions": interactions,
             "smart_notes": smart_notes,
-        }, None
+        }, grant), None
 
     def tool_get_nbo_nba(
         self, cif: str, username: str
     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-        """Isolated Tool 4: NBO / NBA Recommendation with Authoritative Live Điều 11 Gate."""
+        """Isolated Tool 4: NBO / NBA Recommendation. Empty offer while Điều 11/12 blocks sales."""
         grant, rec, err = self.customers.assert_visible(cif, username)
         if err:
             return None, err
-        # Re-use gold calculation scoped strictly to this verified CIF
+        # Computed now for this customer only; the block and the offer come from the same read
         match = self.gold.row(str(cif))
         if not match:
             return None, "NOT_FOUND"
-        comp, _ = self.care.check_live_compliance(cif, username)
-        suppressed = int((comp or {}).get("sales_suppressed", match.get("sales_suppressed") or 0))
         return {
             "cif": str(cif),
             "full_name": rec["full_name"],
             "branch_id": rec["branch_id"],
             "segment": rec["segment"],
-            "sales_suppressed": suppressed,
-            "open_ticket_id": (comp or {}).get("open_ticket_id") or match.get("open_ticket_id"),
-            "open_incident_purpose": (comp or {}).get("open_incident_purpose") or match.get("open_incident_purpose"),
-            "post_incident_ready": int((comp or {}).get("post_incident_ready", match.get("post_incident_ready") or 0)),
-            "next_best_offer_code": "SUPPRESSED" if suppressed else match.get("next_best_offer_code"),
-            "next_best_offer": "TẠM DỪNG BÁN HÀNG (Điều 11)" if suppressed else match.get("next_best_offer"),
-            "secondary_offer": None if suppressed else match.get("secondary_offer"),
-            "next_best_action": "SERVICE_RECOVERY" if suppressed else match.get("next_best_action"),
-            "propensity_score": 0 if suppressed else match.get("propensity_score", 78),
+            **{key: match[key] for key in BLOCK_FIELDS},
+            "next_best_offer_code": match.get("next_best_offer_code"),
+            "next_best_offer": match.get("next_best_offer"),
+            "secondary_offer": match.get("secondary_offer"),
+            "next_best_action": match.get("next_best_action"),
+            "decision_outcome": match.get("decision_outcome"),
+            "has_offer": match.get("has_offer", False),
+            "offer_id": match.get("offer_id"),
+            "offer_details": match.get("offer_details"),
+            "action_group": match.get("action_group"),
+            "allowed_actions": match.get("allowed_actions", []),
+            "reason_codes": match.get("reason_codes", []),
+            "contact_policy_status": match.get("contact_policy_status"),
+            "contact_policy_reasons": match.get("contact_policy_reasons", []),
+            "eligibility_summary": match.get("eligibility_summary"),
+            "propensity_score": (
+                0 if int(match.get("sales_suppressed") or 0) == 1
+                else None if match.get("next_best_action") == "FOLLOW_EXISTING_LEAD" or not match.get("has_offer")
+                else match.get("propensity_score")
+            ),
+            "score_source": match.get("score_source"),
+            "policy_citation": match.get("policy_citation"),
             "days_to_next_maturity": match.get("days_to_next_maturity"),
             "next_maturity_date": match.get("next_maturity_date"),
             "rm_action_guidance": match.get("rm_action_guidance"),
@@ -252,10 +263,13 @@ class CustomerTools:
                 "rm_name": r["rm_name"],
                 "total_assets": r.get("total_assets", 0),
                 "sales_suppressed": int(r.get("sales_suppressed") or 0),
+                "sales_block_kind": r.get("sales_block_kind"),
+                "sales_block_reason": r.get("sales_block_reason"),
                 "open_ticket_id": r.get("open_ticket_id"),
                 "days_to_next_maturity": r.get("days_to_next_maturity"),
                 "next_best_offer": r.get("next_best_offer"),
-                "propensity_score": r.get("propensity_score", 0),
+                "next_best_action": r.get("next_best_action"),
+                "propensity_score": None if r.get("next_best_action") == "FOLLOW_EXISTING_LEAD" else r.get("propensity_score", 0),
             }
             for r in filtered[:lim]
         ]

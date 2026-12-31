@@ -96,15 +96,24 @@ export const PALETTE = Array.from({ length: 6 }, (_, i) => 'var(--vab-series-' +
 export const seriesColor = (index) => PALETTE[index % PALETTE.length]
 
 export const NBA_LABELS = {
+  FOLLOW_EXISTING_LEAD: 'Theo dõi Lead hiện có',
   SERVICE_RECOVERY: 'Xử lý sự cố (Dừng bán)',
-  POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO: 'Hỏi thăm sau 48h & Mở lại NBO',
+  POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO: 'Hỏi thăm sau sự cố',
+  VERIFY_POLICY: 'Xác minh quy định KBM',
   PROACTIVE_RETENTION_CALL: 'Gọi giữ chân đáo hạn',
   STANDARD_SALES_OUTREACH: 'Tư vấn bán chéo',
+  DISCOVERY_CONSULTATION: 'Tìm hiểu nhu cầu (Chưa kèm ưu đãi)',
+  COLLECT_INFORMATION: 'Bổ sung thông tin hồ sơ',
+  CUSTOMER_CARE: 'Chăm sóc & đối soát hồ sơ',
+  RESPECT_CONTACT_POLICY: 'Tạm ngừng tiếp thị (Contact Policy)',
+  NO_ACTION: 'Chưa cần hành động chủ động',
 }
 
 export const CARD_STATUS_LABELS = {
   ACTIVE: 'Đang hoạt động',
   LOCKED_ATM_RETAINED: 'Tạm khóa (Nuốt thẻ ATM)',
+  RETURNED: 'Đã trả thẻ',
+  REISSUED: 'Đã cấp lại thẻ',
   LOCKED: 'Đã khóa',
   BLOCKED: 'Đã khóa',
   CLOSED: 'Đã đóng',
@@ -185,7 +194,8 @@ export const parseInteractionNote = (raw = '') => {
         if (v === 'OPEN') badges.push({ label: 'Đang xử lý', tone: 'error' })
         else if (v === 'CLOSED' || v === 'RESOLVED') badges.push({ label: 'Đã xử lý xong', tone: 'success' })
       } else if (k === 'SEVERITY' && v === 'HIGH') badges.push({ label: 'Mức độ cao', tone: 'error' })
-      else if (k === 'COOLING_OFF_PASSED' && v === 'TRUE') badges.push({ label: 'Đã qua 48h hạ nhiệt', tone: 'success' })
+      else if (k === 'COOLING_OFF_PASSED' && v === 'TRUE') badges.push({ label: 'Đã qua thời gian hạ nhiệt', tone: 'success' })
+      else if (k === 'COOLING_OFF_UNTIL' && v) badges.push({ label: `Chờ đến ${v}`, tone: 'warning' })
       else if (k === 'STAGE') {
         if (v === 'IN_PROGRESS') badges.push({ label: 'Đang tư vấn', tone: 'warning' })
         else if (v === 'PAUSED') badges.push({ label: 'Tạm dừng', tone: 'neutral' })
@@ -281,7 +291,7 @@ export function SectionCard({ title, subtitle, action, accent = true, children, 
               </p>
             )}
           </div>
-          {action && <div className="shrink-0">{action}</div>}
+          {action && <div className="shrink-0 max-w-full">{action}</div>}
         </div>
       )}
       <div className={bodyClassName}>{children}</div>
@@ -441,7 +451,7 @@ export function SvgDonut({ data, centerLabel = 'Tổng', centerValue = null, cen
   )
 }
 
-export function AiMatchRing({ score, color, trackColor, label = 'AI MATCH' }) {
+export function AiMatchRing({ score, color, trackColor, label = 'Điểm ưu tiên' }) {
   const r = 27
   const c = 2 * Math.PI * r
   const dash = (Math.max(0, Math.min(100, score)) / 100) * c
@@ -466,7 +476,7 @@ export function AiMatchRing({ score, color, trackColor, label = 'AI MATCH' }) {
           />
         </svg>
         <div className="absolute text-[15px] font-extrabold tabular-nums" style={{ color }}>
-          {score}%
+          {score}<span className="text-[10px]">/100</span>
         </div>
       </div>
     </div>

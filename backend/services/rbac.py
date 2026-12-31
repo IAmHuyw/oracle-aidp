@@ -107,10 +107,10 @@ ROLE_POLICY: Dict[str, Dict[str, Any]] = {
 
 
 def get_role_permissions(role_name: str) -> Dict[str, Any]:
-    r = str(role_name or "BRANCH_RM").strip().upper()
-    policy = ROLE_POLICY.get(r) or ROLE_POLICY["BRANCH_RM"]
+    r = str(role_name or "").strip().upper()
+    policy = ROLE_POLICY.get(r) or {"label": "Chưa cấp quyền", "default_tab": "", "tabs": [], "capabilities": []}
     return {
-        "role_name": r if r in ROLE_POLICY else "BRANCH_RM",
+        "role_name": r,
         "label": policy["label"],
         "default_tab": policy["default_tab"],
         "tabs": list(policy["tabs"]),

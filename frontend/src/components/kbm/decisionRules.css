@@ -1,0 +1,128 @@
+.rule-editor {
+  container: rules / inline-size;
+  font-size: 14px;
+  color: var(--kbm-text);
+}
+.rule-editor > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 14px 20px;
+  background: var(--kbm-surface-subtle);
+  border-bottom: 1px solid var(--kbm-border);
+}
+.rule-editor small {
+  font-size: 13px;
+  color: var(--kbm-text-muted);
+}
+.rule-editor > [role="alert"] {
+  padding: 14px 20px;
+  color: var(--kbm-err-text);
+}
+.rule-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.rule-workspace:has(.rule-source) {
+  grid-template-columns: minmax(360px, 42%) minmax(0, 1fr);
+}
+.rule-editor h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 18px;
+  font-weight: 650;
+}
+.rule-fields, .rule-history {
+  padding: 20px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rule-fields form, .rule-conditions, .rule-details, .rule-history article {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.rule-fields form[hidden], .rule-workspace .rule-switch { display: none; }
+.rule-fields .rule-guide {
+  color: var(--kbm-text-muted);
+  margin-top: -8px;
+  line-height: 1.5;
+}
+.rule-fields .kbm-btn { justify-self: end; }
+.rule-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.rule-fields fieldset {
+  min-width: 0;
+  border-top: 1px solid var(--kbm-border);
+  padding-top: 12px;
+}
+.rule-fields legend {
+  font-weight: 650;
+  padding-right: 12px;
+}
+.rule-fields label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 0;
+}
+.rule-fields :is(input, textarea) {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--kbm-border-strong);
+  border-radius: 7px;
+  background: var(--kbm-surface);
+  font-size: 14px;
+  font-weight: 400;
+  color: inherit;
+}
+.rule-fields :is(input, textarea):focus {
+  outline: 2px solid var(--kbm-primary);
+  outline-offset: 1px;
+}
+.rule-fields textarea {
+  margin-top: 2px;
+  resize: vertical;
+}
+.rule-fields fieldset > label { margin-top: 12px; }
+.rule-source {
+  min-width: 0;
+  border-left: 1px solid var(--kbm-border);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: clamp(600px, 78vh, 850px);
+  position: sticky;
+  top: 0;
+}
+.rule-source h2 { padding: 18px 20px 6px; }
+.rule-history, .rule-history article {
+  border-top: 1px solid var(--kbm-border);
+}
+.rule-history article {
+  padding-top: 16px;
+  margin-top: 16px;
+}
+.rule-details { gap: 8px; margin-top: 12px; }
+.rule-details blockquote {
+  white-space: pre-wrap;
+  border-left: 3px solid var(--kbm-border-strong);
+  padding-left: 12px;
+}
+.rule-details blockquote strong { display: block; }
+@container rules (max-width: 800px) {
+  .rule-workspace:has(.rule-source) { grid-template-columns: minmax(0, 1fr); }
+  .rule-workspace .rule-switch { display: inline-flex; margin: 12px 16px 0; }
+  .rule-workspace:not(.viewing) .rule-source, .viewing .rule-fields { display: none; }
+  .rule-source { height: 68vh; border: 0; }
+  .rule-fields, .rule-history { padding: 16px; }
+}
+@container rules (max-width: 440px) {
+  .rule-pair { grid-template-columns: minmax(0, 1fr); }
+}

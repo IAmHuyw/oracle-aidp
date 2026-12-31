@@ -6,7 +6,6 @@ import {
   Clock,
   Eye,
   FileText,
-  RefreshCw,
   Search,
   TrendingUp,
 } from 'lucide-react'
@@ -216,14 +215,6 @@ export default function GovernanceView({
                 options={[{ value: 'ALL', label: 'Tất cả chi nhánh' }, ...availableLeadBranches]}
               />
             )}
-            <button
-              type="button"
-              onClick={onReload}
-              className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg border cursor-pointer"
-              style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> Tải lại
-            </button>
           </div>
         }
         bodyClassName="px-4 pb-4 pt-1"

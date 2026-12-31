@@ -11,26 +11,12 @@ from datetime import datetime
 from urllib.parse import urlparse
 import httpx
 from services.db import pg_connect
+from services.gateway_masking import KEEP_MARKS, MaskSession
 
 gateway_agent = ContextVar("gateway_agent", default=None)
 feature_name = ContextVar("feature", default=None)
 trace = ContextVar("gateway_trace", default="")
 DEFAULT = {"enabled": True, "fallback": "", "price_per_million": 0}
-
-PII_PATTERNS = [
-    (0, "[CCCD]", re.compile(r"\b\d{9,12}\b")),
-    (1, "[SĐT]", re.compile(r"\b0\d{9,10}\b")),
-    (2, "[EMAIL]", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z]{2,}", re.I)),
-    (3, "[STK]", re.compile(r"\b\d{13,16}\b")),
-    (
-        4,
-        "[HỌ TÊN]",
-        re.compile(
-            r"\b(?:Nguyễn|Trần|Lê|Phạm|Hoàng|Phan|Vũ|Đặng|Bùi|Đỗ|Hồ|Ngô|Dương|Lý)\s+[A-ZÀ-Ỹ][a-zà-ỹ]+(?:\s+[A-ZÀ-Ỹ][a-zà-ỹ]+){1,3}\b"
-        ),
-    ),
-]
-
 
 def _parse_terms(raw: str) -> list[str]:
     return [t.strip() for t in re.split(r"[\n,]+", str(raw or "")) if t.strip()]
@@ -44,59 +30,11 @@ def match_term(text: str, raw: str) -> str | None:
     return None
 
 
-def mask_pii(text: str, mask_flags: list[bool]) -> str:
-    if not text or not mask_flags:
-        return text
-    out = str(text)
-    for idx in (2, 3, 1, 0, 4):
-        if idx < len(mask_flags) and mask_flags[idx]:
-            _, token, pattern = PII_PATTERNS[idx]
-            out = pattern.sub(token, out)
-    return out
-
-
 class GatewayBlocked(PermissionError):
     """A policy refused the request. Callers must refuse too, not answer through a local fallback."""
 
 
 OUTPUT_BLOCKED_PREFIX = "[Nội dung đã bị AI Gateway ẩn"
-
-# Codes the model has to send back unchanged; long digit runs in them are not personal numbers
-_ID_KEY = re.compile(r"(^|_)(id|cif|code|tag|name)$", re.I)
-_PERSON_NAME_KEYS = {"full_name", "customer_name", "display_name", "rm_name"}
-
-
-def _scrub_payload(obj, mask_flags: list[bool], in_tool_data: bool = False):
-    """Mask every text part, and every string value inside tool arguments and tool results."""
-    if isinstance(obj, str):
-        return mask_pii(obj, mask_flags)
-    if isinstance(obj, list):
-        return [
-            _scrub_payload(x, mask_flags, in_tool_data)
-            if in_tool_data or isinstance(x, (dict, list))
-            else x
-            for x in obj
-        ]
-    if isinstance(obj, dict):
-        out = {}
-        for k, v in obj.items():
-            if k in ("functionCall", "functionResponse") and isinstance(v, dict) and not in_tool_data:
-                out[k] = {
-                    kk: (_scrub_payload(vv, mask_flags, True) if kk in ("args", "response") else vv)
-                    for kk, vv in v.items()
-                }
-            elif isinstance(v, (dict, list)):
-                out[k] = _scrub_payload(v, mask_flags, in_tool_data)
-            elif isinstance(v, str) and (
-                k == "text"
-                or (in_tool_data and (k in _PERSON_NAME_KEYS or not _ID_KEY.search(str(k))))
-            ):
-                out[k] = mask_pii(v, mask_flags)
-            else:
-                out[k] = v
-        return out
-    return obj
-
 
 _KB_BLOCK = re.compile(r"(<untrusted_kb_document [^>]*>)\n(.*?)\n(</untrusted_kb_document>)", re.S)
 _CONFIDENTIAL_TAG = 'security="CONFIDENTIAL"'
@@ -183,6 +121,11 @@ def _extract_payload_text(obj) -> str:
             if t:
                 parts.append(t)
     return "\n".join(parts)
+
+
+def _reply(status: int, body: dict) -> httpx.Response:
+    """A response built here needs a request too, or the caller's raise_for_status() fails."""
+    return httpx.Response(status, json=body, request=httpx.Request("POST", "https://ai-gateway.internal"))
 
 
 def _mask_secret(raw: str) -> str:
@@ -944,7 +887,7 @@ def _send_openai_compat(
         req_body["tools"] = oai_tools
         req_body["tool_choice"] = "auto"
 
-    oai_resp = httpx.post(
+    oai_resp = _post(
         f"{endpoint.rstrip('/')}/chat/completions",
         headers={
             "Authorization": f"Bearer {api_key}",
@@ -957,7 +900,8 @@ def _send_openai_compat(
     if oai_resp.status_code != 200:
         return oai_resp
     data = oai_resp.json()
-    msg = ((data.get("choices") or [{}])[0].get("message")) or {}
+    choice = (data.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
     out_parts = []
     if msg.get("content"):
         out_parts.append({"text": str(msg["content"])})
@@ -974,17 +918,41 @@ def _send_openai_compat(
         else:
             parsed_args = {}
         if fn.get("name"):
-            out_parts.append({"functionCall": {"name": fn["name"], "args": parsed_args}})
+            # Gemini refuses a tool call without a signature; this value is its documented stand-in for calls made by
+            # another model, needed when the next step of the conversation goes back to Gemini
+            out_parts.append({
+                "functionCall": {"name": fn["name"], "args": parsed_args},
+                "thoughtSignature": "skip_thought_signature_validator",
+            })
     if not out_parts:
         out_parts.append({"text": ""})
-    total_tokens = int((data.get("usage") or {}).get("total_tokens") or 0)
-    return httpx.Response(
-        200,
-        json={
-            "candidates": [{"content": {"role": "model", "parts": out_parts}}],
-            "usageMetadata": {"totalTokenCount": total_tokens},
+    usage = data.get("usage") or {}
+    return _reply(200, {
+        "candidates": [{
+            "content": {"role": "model", "parts": out_parts},
+            "finishReason": "MAX_TOKENS" if choice.get("finish_reason") == "length" else "STOP",
+        }],
+        "modelVersion": target_model,
+        "usageMetadata": {
+            "totalTokenCount": int(usage.get("total_tokens") or 0),
+            "promptTokenCount": int(usage.get("prompt_tokens") or 0),
+            "candidatesTokenCount": int(usage.get("completion_tokens") or 0),
         },
-    )
+    })
+
+
+def _post(url, *, headers, json, timeout) -> httpx.Response:
+    """POST with a limit on the whole call. httpx restarts its own timeout with every byte received, and some
+    providers keep sending blank bytes while the model is still working."""
+    deadline = time.monotonic() + timeout
+    body = bytearray()
+    with httpx.stream("POST", url, headers=headers, json=json, timeout=timeout) as reply:
+        for chunk in reply.iter_bytes():
+            body += chunk
+            if time.monotonic() > deadline:
+                raise httpx.ReadTimeout("Quá thời gian chờ", request=reply.request)
+        kind = reply.headers.get("content-type", "application/json")
+        return httpx.Response(reply.status_code, content=bytes(body), headers={"content-type": kind}, request=reply.request)
 
 
 def walk_routes(routes, settings, send, record, retries, sleep=time.sleep):
@@ -1015,36 +983,48 @@ def walk_routes(routes, settings, send, record, retries, sleep=time.sleep):
             record(model, attempt, status, int((time.monotonic() - start) * 1000), tokens)
             if status == 200:
                 return response
-            # A route that already used the full timeout is not worth waiting for again
-            if status not in (429, 502, 503, 504) or timed_out or turn == retries:
+            # A route that already used the full timeout, or is out of quota while another can answer, is not worth repeating
+            out_of_quota = status == 429 and not last_route
+            if status not in (429, 502, 503, 504) or timed_out or out_of_quota or turn == retries:
                 break
             sleep(min(turn + 1, 2))
         if last_route or status not in (400, 401, 402, 403, 404, 429, 500, 502, 503, 504):
             if response is None:
                 raise RuntimeError("Không thể kết nối nhà cung cấp")
             return response
-        sleep(1)
+        if not out_of_quota:
+            sleep(1)
 
 
-def generate(model, key, payload, feature, timeout=None):
+def generate(model, key, payload, feature, timeout=None, already_masked=None, may_see_personal=True):
+    """Send one request through the configured routes.
+
+    already_masked: counts per kind of data the caller hid itself, for the log.
+    may_see_personal: whether masked personal numbers may be put back into the reply.
+    """
     request_id = uuid.uuid4().hex
     feature = feature_name.get() or feature
     pol = policy()
     cfg = full_config(include_meta=True)
     has_saved = bool(cfg.get("_has_saved"))
 
-    def record(*attempt):
+    masked = dict(already_masked or {})
+
+    def record(*attempt, reason=None):
         with pg_connect() as db:
             db.execute(
-                """INSERT INTO gateway_attempts(request_id,trace_id,feature,model,attempt,status,latency_ms,tokens)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (request_id, trace.get(), feature, *attempt),
+                """INSERT INTO gateway_attempts(request_id,trace_id,feature,model,attempt,status,latency_ms,tokens,reason,masked)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (request_id, trace.get(), feature, *attempt, reason, json.dumps({} if reason else masked, ensure_ascii=False)),
             )
+
+    def refuse(target, reason, message, status=403, error=PermissionError):
+        record(target, 1, status, 0, 0, reason=reason)
+        raise error(message)
 
     app_cfg = next((a for a in cfg.get("apps", []) if a.get("id") == feature), None)
     if has_saved and app_cfg and not app_cfg.get("enabled", True):
-        record(model, 1, 403, 0, 0)
-        raise GatewayBlocked(f"Tính năng '{app_cfg.get('name', feature)}' đang tạm tắt trên AI Gateway.")
+        refuse(model, "Tính năng đang tắt", f"Tính năng '{app_cfg.get('name', feature)}' đang tạm tắt trên AI Gateway.", error=GatewayBlocked)
 
     # Keep the Assistant switch authoritative even when an agent uses another route.
     agent_id = gateway_agent.get()
@@ -1055,8 +1035,7 @@ def generate(model, key, payload, feature, timeout=None):
             app_cfg = assigned
             feature = assigned["id"]
             if not assigned.get("enabled", True):
-                record(model, 1, 403, 0, 0)
-                raise GatewayBlocked("Tính năng được gán cho Agent đang tắt.")
+                refuse(model, "Tính năng đang tắt", "Tính năng được gán cho Agent đang tắt.", error=GatewayBlocked)
 
     # Resolve target provider & routeChain (supports Gemini + OpenAI-compatible cross-provider fallback)
     providers = cfg.get("providers") or []
@@ -1105,8 +1084,7 @@ def generate(model, key, payload, feature, timeout=None):
                     payload["generationConfig"]["temperature"] = float(active_prompt["temp"])
 
     if has_saved and chosen_provider and not chosen_provider.get("enabled", True):
-        record(effective_model, 1, 403, 0, 0)
-        raise PermissionError(f"Nhà cung cấp {chosen_provider.get('name')} đang bị tắt trên AI Gateway.")
+        refuse(effective_model, "Kết nối đang tắt", f"Nhà cung cấp {chosen_provider.get('name')} đang bị tắt trên AI Gateway.")
 
     # RPM & Monthly token quota enforcement (global + per-feature, when config is saved)
     rpm_limit = int(cfg.get("rpm") or 0) if has_saved else 0
@@ -1122,18 +1100,14 @@ def generate(model, key, payload, feature, timeout=None):
                        AND NOT (status IN (403, 429) AND latency_ms = 0)"""
                 ).fetchone()
                 if recent and int(recent["cnt"]) >= rpm_limit:
-                    record(effective_model, 1, 429, 0, 0)
-                    raise PermissionError(f"Đã vượt hạn mức {rpm_limit} lượt/phút của AI Gateway.")
+                    refuse(effective_model, "Vượt số yêu cầu mỗi phút", f"Đã vượt hạn mức {rpm_limit} lượt/phút của AI Gateway.", status=429)
             if token_budget > 0:
                 month_row = db.execute(
                     "SELECT coalesce(sum(tokens), 0) AS tok FROM gateway_attempts WHERE created_at >= date_trunc('month', now())"
                 ).fetchone()
                 used_tokens = int(month_row["tok"]) if month_row else 0
                 if used_tokens >= token_budget:
-                    record(effective_model, 1, 403, 0, 0)
-                    raise PermissionError(
-                        f"Đã đạt hạn mức token tháng ({token_budget:,} token) của AI Gateway."
-                    )
+                    refuse(effective_model, "Hết token tháng", f"Đã đạt hạn mức token tháng ({token_budget:,} token) của AI Gateway.")
             if feat_token_limit > 0:
                 feat_row = db.execute(
                     "SELECT coalesce(sum(tokens), 0) AS tok FROM gateway_attempts WHERE feature = %s AND created_at >= date_trunc('month', now())",
@@ -1141,22 +1115,16 @@ def generate(model, key, payload, feature, timeout=None):
                 ).fetchone()
                 feat_used = int(feat_row["tok"]) if feat_row else 0
                 if feat_used >= feat_token_limit:
-                    record(effective_model, 1, 403, 0, 0)
                     feat_label = (app_cfg or {}).get("name") or feature
-                    raise PermissionError(
-                        f"Tính năng '{feat_label}' đã đạt hạn mức {feat_token_limit:,} token/tháng."
-                    )
+                    refuse(effective_model, "Hết token của tính năng", f"Tính năng '{feat_label}' đã đạt hạn mức {feat_token_limit:,} token/tháng.")
 
     # Input keyword guardrails
     input_rules = cfg.get("input") or ""
     if has_saved and input_rules:
         hit = match_term(_user_text(payload), input_rules)
         if hit:
-            record(effective_model, 1, 403, 0, 0)
-            raise GatewayBlocked(f"AI Gateway đã chặn câu hỏi vì chứa từ khóa cấm: “{hit}”.")
+            refuse(effective_model, "Từ khóa cấm", f"AI Gateway đã chặn câu hỏi vì chứa từ khóa cấm: “{hit}”.", error=GatewayBlocked)
 
-    # Outbound PII masking helper (applied to Cloud/Private Cloud, skipped for On-Premise)
-    mask_flags = cfg.get("mask") or []
     timeout_sec = timeout or max(5, min(300, int(cfg.get("timeout") or 35)))
 
     # Every route in priority order, plus the global fallback, as exact (provider, model) pairs
@@ -1167,8 +1135,7 @@ def generate(model, key, payload, feature, timeout=None):
     if _has_inline_file(payload):  # the OpenAI-compatible adapter only carries text
         routes = [(p, m) for p, m in routes if ((p or {}).get("driver") or "gemini") == "gemini"]
         if not routes:
-            record(effective_model, 1, 403, 0, 0)
-            raise PermissionError("Chưa có mô hình nào đọc được tệp ảnh/PDF trên AI Gateway.")
+            refuse(effective_model, "Không có mô hình đọc được tệp", "Chưa có mô hình nào đọc được tệp ảnh/PDF trên AI Gateway.")
     if _has_confidential(payload):
         internal = [(p, m) for p, m in routes if _may_receive(p or {}, "confidential_pii")]
         if internal:
@@ -1177,13 +1144,12 @@ def generate(model, key, payload, feature, timeout=None):
             payload = _redact_confidential(payload)
     permitted = [(p, m) for p, m in routes if _may_receive(p or {}, _data_class(feature))]
     if not permitted:
-        record(effective_model, 1, 403, 0, 0)
-        raise PermissionError("Không có nhà cung cấp AI nào được phép nhận loại dữ liệu của tính năng này.")
+        refuse(effective_model, "Không kết nối nào được nhận dữ liệu này", "Không có nhà cung cấp AI nào được phép nhận loại dữ liệu của tính năng này.")
     routes = permitted
 
     def send(target, t_prov):
         if has_saved and t_prov and t_prov.get("down"):
-            return httpx.Response(503, json={"error": {"message": "Simulated 503"}})
+            return _reply(503, {"error": {"message": "Simulated 503"}})
         t_driver = (t_prov or {}).get("driver") or "gemini"
         t_pid = (t_prov or {}).get("id") or "gem"
         t_endpoint = str(
@@ -1198,19 +1164,32 @@ def generate(model, key, payload, feature, timeout=None):
         # Never hand the Gemini key to another provider
         active_key = t_key or (key if t_driver == "gemini" else "")
         t_on_prem = bool(t_prov and t_prov.get("hosting") == "On-Premise")
-        outbound = (
-            _scrub_payload(payload, mask_flags)
-            if (has_saved and not t_on_prem and any(mask_flags))
-            else payload
-        )
+        # Data that stays inside the bank is not masked
+        rules = has_saved and not t_on_prem
+        session = MaskSession(cfg.get("mask") or [], cfg.get("mask_rules") or []) if rules else MaskSession()
+        outbound = session.payload(payload)
+        masked.clear()
+        masked.update(already_masked or {})
+        for label, count in session.counts.items():
+            masked[label] = masked.get(label, 0) + count
+        if masked and isinstance(outbound, dict):
+            instruction = outbound.get("systemInstruction") or {}
+            outbound["systemInstruction"] = {**instruction, "parts": [*(instruction.get("parts") or []), {"text": "\n" + KEEP_MARKS}]}
         if t_driver == "openai":
-            return _send_openai_compat(t_endpoint, active_key, target, outbound, timeout_sec)
-        return httpx.post(
-            f"{t_endpoint}/models/{target}:generateContent",
-            headers={"x-goog-api-key": active_key},
-            json=outbound,
-            timeout=timeout_sec,
-        )
+            reply = _send_openai_compat(t_endpoint, active_key, target, outbound, timeout_sec)
+        else:
+            reply = _post(
+                f"{t_endpoint}/models/{target}:generateContent",
+                headers={"x-goog-api-key": active_key},
+                json=outbound,
+                timeout=timeout_sec,
+            )
+        if reply.status_code == 200 and session.counts:
+            try:
+                return _reply(200, session.restore(reply.json(), may_see_personal))
+            except ValueError:  # not JSON: the route walker reports it
+                return reply
+        return reply
 
     if has_saved:
         response = walk_routes(routes, effective_pol, send, record, int(cfg.get("retry") or 0))
@@ -1235,7 +1214,7 @@ def generate(model, key, payload, feature, timeout=None):
                     for part in (cand.get("content") or {}).get("parts") or []:
                         if isinstance(part.get("text"), str):
                             part["text"] = f"{OUTPUT_BLOCKED_PREFIX} theo quy tắc bảo vệ dữ liệu (từ khóa: {out_hit})]"
-                return httpx.Response(200, json=body_json)
+                return _reply(200, body_json)
         except Exception:
             pass
 

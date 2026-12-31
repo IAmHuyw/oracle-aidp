@@ -3,7 +3,7 @@
 6-Layer Enterprise Agent Design:
 - Layer 2 (Security): JWT/RBAC grant + branch scope + PII masking verified per turn.
 - Layer 3 (Conversation Manager): 3-layer SQLite memory (Short-term, Rolling Summary, Structured State)
-  with strict non-caching of compliance states (Điều 11 / 48h cooling always checked live).
+  with strict non-caching of compliance states (Điều 11 / cooling period always checked live).
 - Layer 4 (AI Orchestrator): Native Gemini Function Calling multi-round loop (Plan -> Call Tools ->
   Observe -> Follow-up or Clarify -> Synthesize) with up to 4 tool rounds.
 - Layer 5 (Business Tools & Data Layer): Strictly isolated per-tool queries via ToolPolicyGate
@@ -23,6 +23,7 @@ import time
 from typing import Any, Dict, List, Optional, Set
 
 from services.agent_registry_service import AgentRegistryService
+from app.modules.customers.policy_basis import citation
 from services.answer_validator import validate_citations
 from services.citation_service import build_citations, source_tag, strip_marks
 from services.conversation_manager import ConversationManager
@@ -32,6 +33,7 @@ from services.rbac import has_capability
 from services.trace_service import record_turn_trace
 from services.tool_registry import (
     PRODUCT_CATALOG,
+    with_implied_tools,
     TOOL_LABELS,
     ToolPolicyGate,
     get_gemini_function_declarations,
@@ -40,6 +42,7 @@ from services.tool_registry import (
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 4
+MAX_ANSWER_TOKENS = 4096  # reasoning models spend part of this before writing the answer
 
 AGENT_CATALOG: List[Dict[str, Any]] = [
     {
@@ -62,7 +65,7 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "id": "credit_nbo",
         "name": "Trợ lý Tín dụng & Bán chéo NBO",
         "short_name": "Tín dụng & NBO",
-        "description": "Chuyên sâu đánh giá tài sản, điểm Propensity MLflow, sản phẩm bán chéo phù hợp, biểu phí và tạo Lead.",
+        "description": "Chuyên sâu đánh giá tài sản, điểm ưu tiên, sản phẩm bán chéo phù hợp, biểu phí và tạo Lead.",
         "badge": "Kinh doanh",
         "tools": [
             "customer_profile_search",
@@ -77,7 +80,7 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "id": "service_recovery",
         "name": "Trợ lý CSKH & Xử lý Sự cố",
         "short_name": "CSKH & Sự cố",
-        "description": "Tra nhanh lịch sử khiếu nại, sự cố thẻ ATM, quy định dừng bán Điều 11 và 48h hạ nhiệt (không cấp quyền tạo Lead).",
+        "description": "Tra nhanh lịch sử khiếu nại, sự cố thẻ ATM, quy định dừng bán Điều 11 và thời gian hạ nhiệt (không cấp quyền tạo Lead).",
         "badge": "Chỉ đọc",
         "tools": [
             "customer_profile_search",
@@ -379,7 +382,9 @@ class VietABankAgentService:
                     sections.append("| CIF | Họ và tên | Phân khúc | Chi nhánh | Tổng tài sản | Khuyến nghị / Trạng thái |")
                     sections.append("| :--- | :--- | :--- | :---: | ---: | :--- |")
                     for r in rows:
-                        st = "🚫 Chặn bán (Điều 11)" if r["sales_suppressed"] else (r["next_best_offer"] or "—")
+                        st = "🚫 Chặn bán" if r["sales_suppressed"] else (r["next_best_offer"] or "—")
+                        if not r["sales_suppressed"] and r.get("next_best_action") == "FOLLOW_EXISTING_LEAD":
+                            st = f"Theo dõi Lead đang mở · {st}"
                         sections.append(
                             f"| `{r['cif']}` | **{r['full_name']}** | {r['segment']} | {r['branch_id']} | **{self._fmt_vnd(r['total_assets'])}** | {st} |"
                         )
@@ -407,8 +412,9 @@ class VietABankAgentService:
                 active_customer_info = prof_res.get("active_customer_info")
                 if int(p.get("sales_suppressed") or 0) == 1:
                     sections.append(
-                        f"🚫 **CẢNH BÁO CHẶN BÁN HÀNG (Điều 11):** Khách hàng **{p['full_name']}** (`CIF {p['cif']}`) "
-                        f"đang có sự cố mở (`{p.get('open_ticket_id') or 'N/A'}`). Tuyệt đối không chào bán [Điều 11 · Tr.5] [Điều 12 · Tr.5]."
+                        f"🚫 **Tạm dừng chào bán** · Khách hàng **{p['full_name']}** (`CIF {p['cif']}`) "
+                        f"chưa được chào bán. {p.get('sales_block_reason') or 'Có sự cố chưa xử lý xong'}. "
+                        + (citation(p["sales_block_kind"], p["policy_basis"]) if p.get("policy_basis") and p.get("sales_block_kind") else "")
                     )
                 else:
                     sections.append(
@@ -474,6 +480,7 @@ class VietABankAgentService:
         active_customer_info: Optional[Dict[str, Any]],
         recommended_product: Optional[Dict[str, str]],
         action_card: Optional[Dict[str, Any]],
+        compliance: Optional[Dict[str, Any]] = None,
     ) -> tuple[List[Dict[str, Any]], List[str]]:
         """Build deterministic, zero-hallucination UI cards + contextual follow-up chips from tool outputs."""
         ui_cards: List[Dict[str, Any]] = []
@@ -483,6 +490,7 @@ class VietABankAgentService:
         if isinstance(prof, dict) and isinstance(prof.get("profile"), dict):
             prof = prof["profile"]
         nbo = tool_outputs.get("nbo_nba_recommend") or {}
+        comp = compliance or {}
         inter = tool_outputs.get("interaction_history_lookup") or {}
         holdings = tool_outputs.get("holdings_and_cards_lookup") or {}
 
@@ -502,6 +510,7 @@ class VietABankAgentService:
         suppressed = bool(
             int(prof.get("sales_suppressed") or 0) == 1
             or int(nbo.get("sales_suppressed") or 0) == 1
+            or int(comp.get("sales_suppressed") or 0) == 1
             or inter.get("has_open_incident")
         )
         open_inc_id = (
@@ -509,6 +518,7 @@ class VietABankAgentService:
             or prof.get("open_ticket_id")
             or nbo.get("open_incident_id")
             or nbo.get("open_ticket_id")
+            or comp.get("open_ticket_id")
         )
         open_incidents = inter.get("open_incidents") or inter.get("open_tickets") or []
         if not open_incidents and isinstance(inter.get("tickets"), list):
@@ -525,7 +535,18 @@ class VietABankAgentService:
             or nbo.get("next_best_offer")
             or prof.get("next_best_offer")
         )
-        prop_score = nbo.get("propensity_score") or prof.get("propensity_score")
+        following = nbo.get("next_best_action") == "FOLLOW_EXISTING_LEAD"
+        verify_policy = nbo.get("next_best_action") == "VERIFY_POLICY"
+        no_offer_action = nbo.get("next_best_action") in (
+            "NO_ACTION", "COLLECT_INFORMATION", "CUSTOMER_CARE", "RESPECT_CONTACT_POLICY", "DISCOVERY_CONSULTATION",
+        ) or nbo.get("next_best_offer_code") in ("NO_OFFER", "SUPPRESSED_NO_OFFER")
+        if verify_policy or no_offer_action:
+            nbo_name = None
+        if following and not recommended_product:
+            nbo_name = None
+        prop_score = nbo.get("propensity_score", prof.get("propensity_score"))
+        if verify_policy or no_offer_action or following or (recommended_product and recommended_product.get("code") != nbo.get("next_best_offer_code")):
+            prop_score = None
 
         if cif and full_name and not tool_outputs.get("portfolio_analytics_query"):
             ui_cards.append(
@@ -554,9 +575,14 @@ class VietABankAgentService:
                 or inc.get("issue_type")
                 or inc.get("subject")
                 or inc.get("description")
+                or comp.get("open_incident_purpose")
                 or "Sự cố khiếu nại giao dịch đang được xử lý"
             )
             severity = str(inc.get("severity") or "HIGH").upper()
+            cooling = bool(comp.get("cooling_off_until")) and not open_inc_id
+            if cooling:
+                inc_id = "Đã đóng"
+                inc_summary = comp.get("sales_block_reason") or inc_summary
             ui_cards.append(
                 {
                     "type": "incident_stepper",
@@ -564,19 +590,23 @@ class VietABankAgentService:
                     "summary": str(inc_summary),
                     "severity": severity,
                     "steps": [
-                        {"label": "Đang xử lý (3–5 ngày)", "state": "active"},
-                        {"label": "Hạ nhiệt 48 giờ", "state": "pending"},
+                        {"label": "Đang xử lý (3–5 ngày)", "state": "done" if cooling else "active"},
+                        {"label": "Chờ hết thời gian hạ nhiệt", "state": "active" if cooling else "pending"},
                         {"label": "Mở khóa bán hàng", "state": "pending"},
                     ],
                 }
             )
 
         # 3. Contextual 1-click Follow-up Chips
-        if suppressed and cif:
+        if verify_policy and cif and not suppressed:
+            followups = [f"Kiểm tra quy định đang áp dụng cho CIF {cif}"]
+        elif suppressed and cif:
             followups = [
                 f"Soạn kịch bản gọi hỏi thăm khách hàng CIF {cif}",
                 f"Xem chi tiết tiền gửi và thẻ của CIF {cif}",
             ]
+        elif following and cif and not action_card:
+            followups = [f"Xem lịch sử tương tác của CIF {cif}"]
         elif cif and nbo_name and not action_card:
             followups = [
                 f"Soạn kịch bản tư vấn {nbo_name} cho CIF {cif}",
@@ -616,17 +646,11 @@ class VietABankAgentService:
         paused = paused_tools() | role_denied_tools(grant.get("role_name"))
         check_agent(agent, username, grant.get("role_name"), paused)
 
-        persona_tools: Set[str] = set(agent["tools"])
-        # Automatically expose kb_list_documents alongside policy_rag_search for document discovery
-        if "policy_rag_search" in persona_tools:
-            persona_tools.add("kb_list_documents")
+        persona_tools: Set[str] = with_implied_tools(agent["tools"])
         if not has_capability(grant.get("role_name", ""), "create_lead"):
             persona_tools.discard("lead_create_propose")
         if enabled_tools is not None:
-            eff_enabled = set(enabled_tools)
-            if "policy_rag_search" in eff_enabled:
-                eff_enabled.add("kb_list_documents")
-            allowed_tools: Set[str] = persona_tools.intersection(eff_enabled)
+            allowed_tools: Set[str] = persona_tools & with_implied_tools(enabled_tools)
         else:
             allowed_tools = set(persona_tools)
         manually_disabled: Set[str] = persona_tools - allowed_tools - paused
@@ -684,11 +708,8 @@ class VietABankAgentService:
         dur_ctx = max(1, int((time.perf_counter() - t_ctx) * 1000))
         steps.append(
             {
-                "label": (
-                    f"Xác thực RLS ({grant.get('branch_id')}) & nạp bộ nhớ 3 lớp"
-                    if memory_enabled
-                    else f"Xác thực RLS ({grant.get('branch_id')}) · Memory tắt"
-                ),
+                "label": "Kiểm tra quyền · "
+                + ("Toàn hàng" if grant.get("branch_id") == "ALL" else f"Chi nhánh {grant.get('branch_id')}"),
                 "duration_ms": dur_ctx,
                 "status": "done",
             }
@@ -798,19 +819,23 @@ class VietABankAgentService:
 
         final_answer: Optional[str] = None
         engine_mode = "LOCAL_RAG_FALLBACK"
+        truncated = False
 
         # Step 2: Native Gemini Function Calling Loop (up to MAX_TOOL_ROUNDS)
         if self.ai_svc.ai_mode == "GEMINI_LIVE" and getattr(self.ai_svc, "gemini_api_key", ""):
+            t_llm = time.perf_counter()
+            mask_step: Optional[Dict[str, Any]] = None
             try:
                 for round_idx in range(1, MAX_TOOL_ROUNDS + 1):
                     llm_rounds = round_idx
+                    t_llm = time.perf_counter()
                     decls_for_round = fn_decls if round_idx < MAX_TOOL_ROUNDS else None
                     resp = self.ai_svc.call_gemini_with_tools(
                         system_prompt=system_prompt,
                         contents=contents,
                         function_declarations=decls_for_round,
                         temperature=0.2,
-                        max_tokens=1536,
+                        max_tokens=MAX_ANSWER_TOKENS,
                         model_override=active_model,
                         allow_pii_restore=(int(grant.get("can_view_pii", 0)) == 1),
                     )
@@ -818,13 +843,13 @@ class VietABankAgentService:
                     total_tokens_out += resp["usage"]["tokens_out"]
                     redacted_cnt = int(resp.get("pii_redacted_count") or 0)
                     if redacted_cnt > 0:
-                        steps.append(
-                            {
-                                "label": f"Privacy Gateway: đã ẩn {redacted_cnt} trường định danh & PII trước khi gửi Gemini",
-                                "duration_ms": 1,
-                                "status": "done",
-                            }
-                        )
+                        # Every round sends the whole conversation again, so the last count covers the earlier ones
+                        if mask_step is None:
+                            mask_step = {"duration_ms": 0, "status": "done"}
+                            steps.append(mask_step)
+                        mask_step["label"] = f"Che {redacted_cnt} thông tin cá nhân trước khi gửi AI"
+                    answered_by = resp.get("model") or active_model
+                    backup = "" if answered_by == active_model else " bằng mô hình dự phòng"
                     fn_calls = resp["function_calls"]
 
                     if fn_calls:
@@ -842,7 +867,7 @@ class VietABankAgentService:
                         )
                         steps.append(
                             {
-                                "label": f"Gemini lập kế hoạch vòng {round_idx} ({len(fn_calls)} công cụ)",
+                                "label": f"Chọn công cụ{backup}",
                                 "duration_ms": resp["duration_ms"],
                                 "status": "done",
                             }
@@ -892,28 +917,28 @@ class VietABankAgentService:
                         continue
 
                     final_answer = resp["text"]
+                    truncated = bool(final_answer and resp.get("truncated"))
+                    if truncated:
+                        final_answer += "\n\n**Câu trả lời bị cắt vì quá dài.** Hãy hỏi hẹp hơn để xem đủ."
                     engine_mode = "GEMINI_LIVE"
+                    active_model = answered_by
                     trace_events.append(
                         {
                             "type": "llm_final",
                             "round": round_idx,
                             "duration_ms": resp["duration_ms"],
                             "note": (
-                                f"Gemini ({active_model}) tổng hợp từ {len(executed_tools)} công cụ"
+                                f"{answered_by} tổng hợp từ {len(executed_tools)} công cụ"
                                 if executed_tools
-                                else f"Gemini ({active_model}) phản hồi / hỏi làm rõ trực tiếp"
+                                else f"{answered_by} trả lời trực tiếp"
                             ),
                         }
                     )
                     steps.append(
                         {
-                            "label": (
-                                f"Gemini tổng hợp câu trả lời ({active_model})"
-                                if executed_tools
-                                else f"Gemini phản hồi trực tiếp ({active_model})"
-                            ),
+                            "label": f"Soạn câu trả lời{backup}" + (", bị cắt vì quá dài" if truncated else ""),
                             "duration_ms": resp["duration_ms"],
-                            "status": "done",
+                            "status": "warn" if truncated else "done",
                         }
                     )
                     break
@@ -924,15 +949,15 @@ class VietABankAgentService:
                 final_answer = f"🔒 {exc} Vui lòng điều chỉnh câu hỏi hoặc liên hệ quản trị viên."
                 citations, tool_outputs, executed_tools = [], {}, []
                 action_card = active_customer_info = recommended_product = None
-                steps.append({"label": "AI Gateway từ chối yêu cầu theo chính sách", "duration_ms": 1, "status": "blocked"})
-                trace_events.append({"type": "llm_fallback", "round": llm_rounds or 1, "duration_ms": 0, "note": f"AI Gateway từ chối: {exc}"})
+                steps.append({"label": "AI Gateway chặn theo chính sách", "duration_ms": 0, "status": "blocked"})
+                trace_events.append({"type": "llm_fallback", "round": llm_rounds or 1, "duration_ms": 0, "note": str(exc)})
             except Exception as exc:
                 logger.warning("Gemini Function Calling loop failed, using isolated fallback: %s", exc)
                 err_brief = str(exc).splitlines()[0][:140]
                 steps.append(
                     {
-                        "label": f"Tuyến AI gặp lỗi ({err_brief}) — chuyển sang tra cứu trực tiếp",
-                        "duration_ms": 1,
+                        "label": "AI không phản hồi, chuyển sang tra cứu trực tiếp",
+                        "duration_ms": int((time.perf_counter() - t_llm) * 1000),
                         "status": "warn",
                     }
                 )
@@ -940,8 +965,8 @@ class VietABankAgentService:
                     {
                         "type": "llm_fallback",
                         "round": llm_rounds or 1,
-                        "duration_ms": 0,
-                        "note": f"Fallback do lỗi nhà cung cấp AI: {err_brief}",
+                        "duration_ms": int((time.perf_counter() - t_llm) * 1000),
+                        "note": f"AI không phản hồi: {err_brief}",
                     }
                 )
                 final_answer = None
@@ -983,16 +1008,25 @@ class VietABankAgentService:
         retrieved = citations
         final_answer, citations = build_citations(final_answer, retrieved, question=question)
 
+        # The card must show the live sales block even when the tools used do not return it
+        card_cif = (active_customer_info or {}).get("cif") or next(
+            (out["cif"] for out in tool_outputs.values() if isinstance(out, dict) and out.get("cif")), None
+        )
+        compliance = self.data_svc.tool_check_live_compliance(str(card_cif), username)[0] if card_cif else None
         ui_cards, followups = self._build_ui_cards_and_followups(
             tool_outputs=tool_outputs,
             active_customer_info=active_customer_info,
             recommended_product=recommended_product,
             action_card=action_card,
+            compliance=compliance,
         )
 
         propose(action_card, agent, username)
         # Step 4: Store in compliance-safe short-TTL cache (ONLY when tools actually ran, never cache empty-tool answers)
-        if is_cacheable and engine_mode == "GEMINI_LIVE" and action_card is None and final_answer and executed_tools:
+        # Opening a Lead or changing holdings need not change the incident fingerprint.
+        # Never replay decisions or a portfolio computed before those changes.
+        live_decision = any(t in ("nbo_nba_recommend", "portfolio_analytics_query", "lead_create_propose") for t in executed_tools)
+        if is_cacheable and not live_decision and not truncated and engine_mode == "GEMINI_LIVE" and action_card is None and final_answer and executed_tools:
             if len(self._response_cache) >= self._cache_max_entries:
                 oldest_key = min(self._response_cache, key=lambda k: self._response_cache[k]["ts"])
                 self._response_cache.pop(oldest_key, None)
@@ -1115,15 +1149,15 @@ class VietABankAgentService:
             tokens_out=tokens_out,
         )
         if engine_mode == "GEMINI_LIVE":
-            model_label = f"GEMINI_LIVE ({resolved_model})"
+            model_label = resolved_model
         elif engine_mode == "GATEWAY_BLOCKED":
-            model_label = "AI Gateway từ chối"
+            model_label = "Bị AI Gateway chặn"
         elif engine_mode == "GEMINI_CACHE_HIT":
-            model_label = f"MEMORY_CACHE ({resolved_model} · Live RLS/Đ11)"
+            model_label = f"{resolved_model} · câu trả lời đã lưu"
         elif engine_mode == "OCI_GENAI_LIVE":
             model_label = f"OCI_GENAI_LIVE ({self.ai_svc.oci_model_id})"
         else:
-            model_label = f"{engine_mode} (Isolated Fallback)"
+            model_label = "Tra cứu trực tiếp, không qua AI"
 
         data_sources = ["Customer 360 Gold Layer"]
         if citations:

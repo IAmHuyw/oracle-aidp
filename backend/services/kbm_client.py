@@ -8,6 +8,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional
@@ -102,6 +103,14 @@ def _fold(text: str) -> str:
     return "".join(ch for ch in s if unicodedata.category(ch) != "Mn").replace("đ", "d")
 
 
+def _matches(query: str, *fields: Any) -> bool:
+    """Every word of the query is in the fields. Many titles were typed without accents, so accents are ignored."""
+    words = re.findall(r"\w+", _fold(query).replace("_", " "))
+    text = " ".join(str(f or "") for f in fields)
+    have = set(re.findall(r"\w+", _fold(text).replace("_", " ")))
+    return all(w in have for w in words)
+
+
 def _hub_label(doc: Dict[str, Any]) -> str:
     # Citations are written as [label ...], so the label itself cannot contain brackets
     return doc["name"].replace("[", "(").replace("]", ")")
@@ -165,7 +174,6 @@ def kbm_list_documents(
         params: Dict[str, Any] = {
             "domain_code": domain_code or "ALL",
             "status": status or "ACTIVE",
-            "q": (q or "").strip(),
         }
         r = _get_kbm_client().get(f"{KBM_BASE_URL}/kb/v2/documents", headers=headers, params=params)
         if r.status_code != 200:
@@ -188,6 +196,7 @@ def kbm_list_documents(
             }
             for d in raw_docs
             if str(d.get("knowledge_tier") or "OFFICIAL").upper() == "OFFICIAL"
+            and _matches(q, d.get("doc_code"), d.get("title"), d.get("file_name"), *(d.get("tags") or []))
         ]
         domain = (domain_code or "ALL").upper()
         official_docs += [
@@ -203,7 +212,7 @@ def kbm_list_documents(
                 "source": "Knowledge Hub",
             }
             for d in hub_docs_for(user, agent_kb_scope, None if domain == "ALL" else [domain]).values()
-            if _fold((q or "").strip()) in _fold(d["name"])
+            if _matches(q, d["name"])
         ]
         return {"status": "OK", "error": None, "documents": official_docs, "total": len(official_docs)}
     except Exception as exc:

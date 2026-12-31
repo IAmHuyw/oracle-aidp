@@ -5,6 +5,7 @@ import { useResource } from '../components/Operations'
 import { req } from '../lib/api'
 import { ConfirmModal, ROLE_LABELS } from '../lib/theme'
 import '../components/agent-workspace.css'
+import { Select } from '../components/VabSelect'
 
 const kinds = ['API', 'Function', 'MCP']
 const targets = {
@@ -14,79 +15,16 @@ const targets = {
 }
 const ALL_ROLE_KEYS = Object.keys(ROLE_LABELS)
 
-const DEFAULT_SPECS = {
-  customer_profile_search: {
-    kind: 'API',
-    method: 'GET',
-    target: '/v1/customers/{cif}',
-    auth: 'OAuth 2.0',
-    seconds: 5,
-    input: 'cif',
-    output: 'profile',
-  },
-  holdings_and_cards_lookup: {
-    kind: 'API',
-    method: 'GET',
-    target: '/v1/customers/{cif}/holdings',
-    auth: 'OAuth 2.0',
-    seconds: 5,
-    input: 'cif',
-    output: 'holdings, cards',
-  },
-  interaction_history_lookup: {
-    kind: 'API',
-    method: 'GET',
-    target: '/v1/customers/{cif}/interactions',
-    auth: 'OAuth 2.0',
-    seconds: 5,
-    input: 'cif',
-    output: 'interactions',
-  },
-  nbo_nba_recommend: {
-    kind: 'Function',
-    method: 'GET',
-    target: 'nbo_nba_recommend',
-    auth: 'Nội bộ',
-    seconds: 5,
-    input: 'cif',
-    output: 'offer, action',
-  },
-  policy_rag_search: {
-    kind: 'MCP',
-    method: 'GET',
-    target: 'knowledge/search',
-    auth: 'OAuth 2.0',
-    seconds: 8,
-    input: 'query',
-    output: 'documents, citations',
-  },
-  kb_list_documents: {
-    kind: 'MCP',
-    method: 'GET',
-    target: 'knowledge/list',
-    auth: 'OAuth 2.0',
-    seconds: 5,
-    input: 'domain',
-    output: 'documents',
-  },
-  portfolio_analytics_query: {
-    kind: 'Function',
-    method: 'GET',
-    target: 'portfolio_analytics_query',
-    auth: 'Nội bộ',
-    seconds: 8,
-    input: 'period',
-    output: 'rows',
-  },
-  lead_create_propose: {
-    kind: 'Function',
-    method: 'POST',
-    target: 'lead_create_propose',
-    auth: 'Nội bộ',
-    seconds: 5,
-    input: 'cif, product',
-    output: 'proposal',
-  },
+// Main fields each built-in tool returns. Everything else on screen comes from the server declaration.
+const OUTPUTS = {
+  customer_profile_search: 'full_name, segment, branch_id, rm_name, total_assets, credit_rating, sales_suppressed',
+  holdings_and_cards_lookup: 'deposits, loans, cards, reconciliation',
+  interaction_history_lookup: 'interactions, smart_notes',
+  nbo_nba_recommend: 'next_best_offer, next_best_action, propensity_score, sales_suppressed',
+  policy_rag_search: 'articles, matched_count',
+  kb_list_documents: 'documents, total',
+  portfolio_analytics_query: 'rows, matched_total, summary',
+  lead_create_propose: 'status, product_code, product_name',
 }
 
 const norm = (s) =>
@@ -106,7 +44,7 @@ function ToolTest({ tool, onClose }) {
   const schema = tool.declaration?.parameters
   const seed = useMemo(() => {
     if (tool.isSystem && schema?.properties) {
-      const reqKeys = schema.required?.length ? schema.required : Object.keys(schema.properties).slice(0, 2)
+      const reqKeys = schema.required || []
       return Object.fromEntries(
         reqKeys.map((k) => [
           k,
@@ -135,15 +73,13 @@ function ToolTest({ tool, onClose }) {
           method: 'POST',
           body: JSON.stringify(data),
         })
-        const resolvedTarget = tool.target.replace(/\{(\w+)\}/g, (_, k) => encodeURIComponent(data[k] ?? ''))
         const sampleOut = Object.fromEntries(parseFields(tool.output).map((k) => [k, 'Dữ liệu mẫu']))
         setResult({
           ok: true,
           text:
             res.message +
             '\n' +
-            (tool.kind === 'API' ? `${tool.method} ` : '') +
-            resolvedTarget +
+            tool.code +
             '\n\nĐầu ra minh họa\n' +
             JSON.stringify(sampleOut, null, 2),
         })
@@ -257,15 +193,8 @@ export default function ToolRegistryPage({ showToast }) {
 
   const rows = useMemo(() => {
     const apiRows = (r.data || []).map((x) => {
-      const def = DEFAULT_SPECS[x.code] || {
-        kind: x.kind || 'Function',
-        method: 'GET',
-        target: x.code,
-        auth: 'Nội bộ',
-        seconds: 5,
-        input: Object.keys(x.declaration?.parameters?.properties || {}).join(', ') || 'query',
-        output: 'result',
-      }
+      const params = x.declaration?.parameters || {}
+      const required = params.required || []
       const ov = ext.overrides[x.code] || {}
       const defaultRoles =
         x.code === 'lead_create_propose'
@@ -275,13 +204,14 @@ export default function ToolRegistryPage({ showToast }) {
         ...x,
         isSystem: true,
         label: ov.label || x.label,
-        kind: x.kind || ov.kind || def.kind,
-        method: ov.method || def.method,
-        target: ov.target || def.target,
-        auth: ov.auth || def.auth,
-        seconds: ov.seconds ?? def.seconds,
-        input: ov.input || def.input,
-        output: ov.output || def.output,
+        // Built-in tools are backend functions, so their kind and fields cannot be edited here
+        kind: 'Function',
+        target: x.code,
+        input: required.join(', '),
+        optional: Object.keys(params.properties || {})
+          .filter((k) => !required.includes(k))
+          .join(', '),
+        output: OUTPUTS[x.code] || 'result',
         roles: ov.roles || defaultRoles,
         version: ov.version || 1,
       }
@@ -383,7 +313,7 @@ export default function ToolRegistryPage({ showToast }) {
       version: (draft.version || 0) + 1,
     }
     const fail = (msg) => setDraft((prev) => ({ ...prev, error: msg }))
-    if (!d.label || !d.code || !d.target || !d.roles.length) {
+    if (!d.label || !d.code || (!d.isSystem && !d.target) || !d.roles.length) {
       return fail('Nhập đủ thông tin và chọn ít nhất một vai trò.')
     }
     if (d.isNew) {
@@ -397,7 +327,7 @@ export default function ToolRegistryPage({ showToast }) {
     if (d.kind === 'API' && !/^(?:https:\/\/[^\s/]+|\/(?!\/))\S*$/i.test(d.target)) {
       return fail('Endpoint API cần bắt đầu bằng / hoặc https://')
     }
-    for (const key of ['input', 'output']) {
+    for (const key of d.isSystem ? [] : ['input', 'output']) {
       const names = parseFields(d[key])
       if (!names.length || names.some((n) => !/^\w+$/.test(n)) || new Set(names).size !== names.length) {
         return fail(
@@ -406,13 +336,11 @@ export default function ToolRegistryPage({ showToast }) {
       }
       d[key] = names.join(', ')
     }
-    if ([...d.target.matchAll(/\{(\w+)\}/g)].some((m) => !parseFields(d.input).includes(m[1]))) {
+    if (!d.isSystem && [...d.target.matchAll(/\{(\w+)\}/g)].some((m) => !parseFields(d.input).includes(m[1]))) {
       return fail('Thiếu tham số đầu vào tương ứng với đường dẫn endpoint.')
     }
 
     if (d.isSystem) {
-      const okKind = await r.act('/tools', 'POST', { code: d.code, kind: d.kind })
-      if (!okKind) return fail(r.error || 'Không lưu được loại công cụ.')
       const prevRow = rows.find((x) => x.code === d.code)
       if (prevRow && prevRow.enabled !== d.enabled) {
         await r.act('/tools/' + d.code + '/status', 'PATCH', {
@@ -425,13 +353,6 @@ export default function ToolRegistryPage({ showToast }) {
           ...ext.overrides,
           [d.code]: {
             label: d.label,
-            kind: d.kind,
-            method: d.method,
-            target: d.target,
-            auth: d.auth,
-            seconds: d.seconds,
-            input: d.input,
-            output: d.output,
             roles: d.roles,
             version: d.version,
           },
@@ -509,11 +430,11 @@ export default function ToolRegistryPage({ showToast }) {
               value={q}
               onChange={(e) => search(e.target.value)}
             />
-            <select aria-label="Trạng thái" value={status} onChange={(e) => limit(e.target.value)}>
+            <Select aria-label="Trạng thái" value={status} onChange={(e) => limit(e.target.value)}>
               <option value="">Mọi trạng thái</option>
               <option value="true">Hoạt động</option>
               <option value="false">Tạm dừng</option>
-            </select>
+            </Select>
           </div>
           <div className="tr-tabs">
             {['Tất cả', ...kinds].map((t) => (
@@ -602,15 +523,19 @@ export default function ToolRegistryPage({ showToast }) {
                     <span>Chế độ thực thi</span>
                     <strong>{item.isSystem ? 'Core AI' : 'Chưa kết nối bộ thực thi'}</strong>
                   </div>
-                  <div className="tr-line">
-                    <span>Xác thực</span>
-                    <strong>{item.auth}</strong>
-                  </div>
-                  <div className="tr-line">
-                    <span>Thời gian chờ</span>
-                    <strong>{item.seconds} giây</strong>
-                  </div>
-                  <p>Địa chỉ, xác thực và thời gian chờ chỉ để mô tả. Hệ thống không đọc các giá trị này khi chạy công cụ.</p>
+                  {!item.isSystem && (
+                    <>
+                      <div className="tr-line">
+                        <span>Xác thực</span>
+                        <strong>{item.auth}</strong>
+                      </div>
+                      <div className="tr-line">
+                        <span>Thời gian chờ</span>
+                        <strong>{item.seconds} giây</strong>
+                      </div>
+                      <p>Địa chỉ, xác thực và thời gian chờ chỉ để mô tả. Hệ thống không đọc các giá trị này khi chạy công cụ.</p>
+                    </>
+                  )}
                   {item.declaration?.description && <p>{item.declaration.description}</p>}
                   <h3>Agent sử dụng ({item.agents.length})</h3>
                   {item.agents.map((a, i) => (
@@ -620,12 +545,21 @@ export default function ToolRegistryPage({ showToast }) {
                     </div>
                   ))}
                   {!item.agents.length && <p>Chưa gán cho Agent nào.</p>}
+                  {item.code === 'kb_list_documents' && (
+                    <p>Công cụ này tự đi kèm với Tra cứu Kho tri thức, không cần gán riêng.</p>
+                  )}
                 </>
               )}
               {tab === 1 && (
                 <>
                   <h3>Đầu vào bắt buộc</h3>
-                  <div className="tr-target">{item.input}</div>
+                  <div className="tr-target">{item.input || 'Không có'}</div>
+                  {item.optional && (
+                    <>
+                      <h3>Đầu vào tùy chọn</h3>
+                      <div className="tr-target">{item.optional}</div>
+                    </>
+                  )}
                   <h3>Đầu ra</h3>
                   <div className="tr-target">{item.output}</div>
                   {schema?.properties && Object.keys(schema.properties).length > 0 && (
@@ -713,93 +647,97 @@ export default function ToolRegistryPage({ showToast }) {
                 />
               </label>
             </div>
-            <div className="tr-pair">
-              <label>
-                Loại
-                <select
-                  value={draft.kind}
-                  onChange={(e) => {
-                    const nextKind = e.target.value
-                    patchDraft({
-                      kind: nextKind,
-                      auth: nextKind === 'Function' ? 'Nội bộ' : 'OAuth 2.0',
-                    })
-                  }}
-                >
-                  {kinds.map((k) => (
-                    <option key={k} value={k}>
-                      {k}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {draft.kind === 'API' && (
+            {!draft.isSystem && (
+              <>
+                <div className="tr-pair">
+                  <label>
+                    Loại
+                    <Select
+                      value={draft.kind}
+                      onChange={(e) => {
+                        const nextKind = e.target.value
+                        patchDraft({
+                          kind: nextKind,
+                          auth: nextKind === 'Function' ? 'Nội bộ' : 'OAuth 2.0',
+                        })
+                      }}
+                    >
+                      {kinds.map((k) => (
+                        <option key={k} value={k}>
+                          {k}
+                        </option>
+                      ))}
+                    </Select>
+                  </label>
+                  {draft.kind === 'API' && (
+                    <label>
+                      Phương thức
+                      <Select value={draft.method} onChange={(e) => patchDraft({ method: e.target.value })}>
+                        {['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </Select>
+                    </label>
+                  )}
+                </div>
                 <label>
-                  Phương thức
-                  <select value={draft.method} onChange={(e) => patchDraft({ method: e.target.value })}>
-                    {['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                  {targets[draft.kind]}
+                  <input
+                    required
+                    value={draft.target}
+                    onChange={(e) => patchDraft({ target: e.target.value })}
+                    placeholder={draft.kind === 'API' ? '/v1/customers/{cif}' : 'Tên hàm hoặc đường dẫn MCP'}
+                  />
                 </label>
-              )}
-            </div>
-            <label>
-              {targets[draft.kind]}
-              <input
-                required
-                value={draft.target}
-                onChange={(e) => patchDraft({ target: e.target.value })}
-                placeholder={draft.kind === 'API' ? '/v1/customers/{cif}' : 'Tên hàm hoặc đường dẫn MCP'}
-              />
-            </label>
-            <div className="tr-pair">
-              <label>
-                Xác thực
-                <select value={draft.auth} onChange={(e) => patchDraft({ auth: e.target.value })}>
-                  {['OAuth 2.0', 'API Key', 'Nội bộ', 'Không'].map((a) => (
-                    <option key={a} value={a}>
-                      {a}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Thời gian chờ (giây)
-                <input
-                  type="number"
-                  min={1}
-                  max={300}
-                  required
-                  value={draft.seconds}
-                  onChange={(e) => patchDraft({ seconds: e.target.value })}
-                />
-              </label>
-            </div>
-            <div className="tr-pair">
-              <label>
-                Đầu vào
-                <input
-                  required
-                  value={draft.input}
-                  onChange={(e) => patchDraft({ input: e.target.value })}
-                  placeholder="cif, product"
-                />
-              </label>
-              <label>
-                Đầu ra
-                <input
-                  required
-                  value={draft.output}
-                  onChange={(e) => patchDraft({ output: e.target.value })}
-                  placeholder="id, name"
-                />
-              </label>
-            </div>
-            <p>Tách các tên trường bằng dấu phẩy. Không nhập khóa hoặc mật khẩu.</p>
-            <p>Địa chỉ, xác thực và thời gian chờ chỉ để mô tả, không đổi cách công cụ chạy.</p>
+                <div className="tr-pair">
+                  <label>
+                    Xác thực
+                    <Select value={draft.auth} onChange={(e) => patchDraft({ auth: e.target.value })}>
+                      {['OAuth 2.0', 'API Key', 'Nội bộ', 'Không'].map((a) => (
+                        <option key={a} value={a}>
+                          {a}
+                        </option>
+                      ))}
+                    </Select>
+                  </label>
+                  <label>
+                    Thời gian chờ (giây)
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      required
+                      value={draft.seconds}
+                      onChange={(e) => patchDraft({ seconds: e.target.value })}
+                    />
+                  </label>
+                </div>
+                <div className="tr-pair">
+                  <label>
+                    Đầu vào
+                    <input
+                      required
+                      value={draft.input}
+                      onChange={(e) => patchDraft({ input: e.target.value })}
+                      placeholder="cif, product"
+                    />
+                  </label>
+                  <label>
+                    Đầu ra
+                    <input
+                      required
+                      value={draft.output}
+                      onChange={(e) => patchDraft({ output: e.target.value })}
+                      placeholder="id, name"
+                    />
+                  </label>
+                </div>
+                <p>Tách các tên trường bằng dấu phẩy. Không nhập khóa hoặc mật khẩu.</p>
+                <p>Địa chỉ, xác thực và thời gian chờ chỉ để mô tả, không đổi cách công cụ chạy.</p>
+              </>
+            )}
             <strong>Vai trò được sử dụng</strong>
             <div className="tr-roles">
               {ALL_ROLE_KEYS.map((roleKey) => (

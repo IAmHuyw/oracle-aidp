@@ -7,7 +7,6 @@ FastAPI entrypoint for VietABank Customer 360 & AI Agent Platform (v3.6 Enterpri
 
 from __future__ import annotations
 
-import json
 import os
 import uuid
 from contextlib import asynccontextmanager
@@ -20,6 +19,8 @@ from fastapi.responses import JSONResponse
 
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
+from app.modules.customers.event_reeval import scheduled_reevaluation
+from routers.decision_rules import router as decision_rules_router
 from routers.operations import router as operations_router
 from routers.agent import create_agent_router
 from routers.auth import AUTH_COOKIE_NAME, create_auth_router
@@ -41,7 +42,8 @@ IS_PRODUCTION = os.getenv("APP_ENV", "development").strip().lower() == "producti
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     get_kbm_svc().start_background()
-    yield
+    async with scheduled_reevaluation(data_svc.events):
+        yield
 
 
 app = FastAPI(
@@ -106,7 +108,7 @@ async def enforce_auth_and_security_middleware(request: Request, call_next):
     """
     1. Rate Limiting (Login brute-force + AI cost DoS protection).
     2. HttpOnly Cookie / Bearer JWT verification on all protected /api/* routes.
-    3. Server-side identity binding + PostgreSQL DB-Level RLS ContextVar (`set_rls_branch`).
+    3. Session user on `request.state.user` + PostgreSQL DB-Level RLS ContextVar (`set_rls_branch`).
     4. HTTP Security Headers on every response.
     """
     path = request.url.path
@@ -173,7 +175,7 @@ async def enforce_auth_and_security_middleware(request: Request, call_next):
             _apply_security_headers(resp)
             return resp
 
-    # Bind verified username to query string (anti-spoofing for GET/DELETE endpoints)
+    # Endpoints read the user from the session; the query string is overwritten as a second line of defence
     q_pairs = [
         (k, v)
         for k, v in parse_qsl(request.scope.get("query_string", b"").decode("utf-8"), keep_blank_values=True)
@@ -181,30 +183,6 @@ async def enforce_auth_and_security_middleware(request: Request, call_next):
     ]
     q_pairs.append(("username", verified_username))
     request.scope["query_string"] = urlencode(q_pairs).encode("utf-8")
-
-    # Bind verified username to JSON body if present (anti-spoofing for POST/PUT/PATCH endpoints)
-    if (
-        request.method in ("POST", "PUT", "PATCH")
-        and not path.startswith("/api/admin/users")
-        and not path.startswith("/api/kb/")
-        and not path.startswith("/api/kbm/")
-        and "application/json" in (request.headers.get("content-type") or "").lower()
-    ):
-        raw_body = await request.body()
-        if raw_body:
-            try:
-                parsed = json.loads(raw_body.decode("utf-8"))
-                if isinstance(parsed, dict):
-                    parsed["username"] = verified_username
-                    new_body = json.dumps(parsed).encode("utf-8")
-                    request._body = new_body
-
-                    async def _receive():
-                        return {"type": "http.request", "body": new_body, "more_body": False}
-
-                    request._receive = _receive
-            except Exception:
-                pass
 
     # Bind PostgreSQL DB-Level RLS scope for this entire request
     rls_tok = set_rls_branch(user.get("branch_id", "ALL"))
@@ -240,6 +218,7 @@ app.include_router(kb_router)
 configure_kbm_hub_service(ai_svc)
 app.include_router(kbm_hub_router)
 app.include_router(operations_router)
+app.include_router(decision_rules_router)
 
 if __name__ == "__main__":
     import uvicorn

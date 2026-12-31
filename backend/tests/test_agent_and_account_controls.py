@@ -85,9 +85,19 @@ def test_gateway_refusal_is_not_answered_from_the_database(monkeypatch):
     assert not result["ui_cards"] and not result["action_card"] and not result["citations"]
 
 
+def test_cut_off_answer_is_reported(monkeypatch):
+    reply = {"candidates": [{"content": {"parts": [{"text": "1. Khách A\n2."}]}, "finishReason": "MAX_TOKENS"}]}
+    monkeypatch.setattr(gateway, "generate", lambda *_, **__: httpx.Response(200, json=reply, request=httpx.Request("POST", "http://x")))
+    monkeypatch.setattr(main.ai_svc, "ai_mode", "GEMINI_LIVE")
+    monkeypatch.setattr(main.ai_svc, "gemini_api_key", "fixture")
+    result = VietABankAgentService(main.data_svc, main.rag_svc, main.ai_svc).run_turn("Xin chào", username="admin_vietabank", agent_id="general_rm")
+    assert "bị cắt" in result["answer"]
+    assert result["steps"][-1]["status"] == "warn"
+
+
 def test_tool_arguments_get_real_names_back(monkeypatch):
     reply = {"candidates": [{"content": {"parts": [{"functionCall": {"name": "lead_create_propose", "args": {"cif": "1", "notes": "Gọi cho [KH_1]"}}}]}}]}
-    monkeypatch.setattr(gateway, "generate", lambda *_: httpx.Response(200, json=reply, request=httpx.Request("POST", "http://x")))
+    monkeypatch.setattr(gateway, "generate", lambda *_, **__: httpx.Response(200, json=reply, request=httpx.Request("POST", "http://x")))
     history = [{"role": "user", "parts": [{"functionResponse": {"name": "t", "response": {"full_name": "Trần Thị Bình"}}}]}]
     out = main.ai_svc.call_gemini_with_tools("", history, allow_pii_restore=False)
     assert out["function_calls"][0]["args"]["notes"] == "Gọi cho Trần Thị Bình"

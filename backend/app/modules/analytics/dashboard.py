@@ -118,7 +118,7 @@ class DashboardService:
         visa_platinum_eligible = sum(1 for r in rows if r["next_best_offer_code"] == "VAB_VISA_PLATINUM")
 
         all_opps, opp_groups = aggregate_opportunity_groups(rows)
-        total_opportunities = sum(g["value"] for g in opp_groups)
+        total_opportunities = len(all_opps)
 
         # Illustrative deltas derived from the current mix, NOT a comparison with a prior period.
         # The UI must label them "minh họa" until real historical balances are available.
@@ -344,7 +344,7 @@ class DashboardService:
             ai_insights.append({
                 "tone": "warning" if suppressed_count == 0 else "error",
                 "badge": "GIỮ CHÂN",
-                "title": f"{maturing_15d} đáo hạn · {suppressed_count} sự cố mở",
+                "title": f"{maturing_15d} đáo hạn · {suppressed_count} đang tạm dừng chào bán",
                 "desc": "Ưu tiên chăm sóc trước khi chào bán.",
                 "nav_tab": "list",
             })
@@ -397,7 +397,7 @@ class DashboardService:
     def export_dashboard_csv(self, username: str, period: str = "12/2026", branch_id: str = "ALL") -> bytes:
         dash = self.get_dashboard(username, period=period, branch_id=branch_id)
         self.audit.log_audit(username, "EXPORT_DASHBOARD", None, f"Xuất báo cáo Executive Dashboard ({period} · {branch_id})")
-        headers = ["Chi nhánh", "Tên chi nhánh", "Số KH", "Tổng tài sản (tỷ VND)", "Sự cố mở", "Đáo hạn <=15d", "Lệch Core-CRM", "Đủ ĐK Visa Platinum"]
+        headers = ["Chi nhánh", "Tên chi nhánh", "Số KH", "Tổng tài sản (tỷ VND)", "Đang tạm dừng chào bán", "Đáo hạn <=15d", "Lệch Core-CRM", "Phù hợp Visa Platinum"]
         rows = [
             [
                 b["branch_id"], b["branch_name"], b["total_customers"], b["total_assets_billion_vnd"],

@@ -1,0 +1,3931 @@
+--- a/backend/app/modules/analytics/dashboard.py
++++ b/backend/app/modules/analytics/dashboard.py
+@@ -344,7 +344,7 @@
+             ai_insights.append({
+                 "tone": "warning" if suppressed_count == 0 else "error",
+                 "badge": "GIỮ CHÂN",
+-                "title": f"{maturing_15d} đáo hạn · {suppressed_count} sự cố mở",
++                "title": f"{maturing_15d} đáo hạn · {suppressed_count} đang tạm dừng chào bán",
+                 "desc": "Ưu tiên chăm sóc trước khi chào bán.",
+                 "nav_tab": "list",
+             })
+@@ -397,7 +397,7 @@
+     def export_dashboard_csv(self, username: str, period: str = "12/2026", branch_id: str = "ALL") -> bytes:
+         dash = self.get_dashboard(username, period=period, branch_id=branch_id)
+         self.audit.log_audit(username, "EXPORT_DASHBOARD", None, f"Xuất báo cáo Executive Dashboard ({period} · {branch_id})")
+-        headers = ["Chi nhánh", "Tên chi nhánh", "Số KH", "Tổng tài sản (tỷ VND)", "Sự cố mở", "Đáo hạn <=15d", "Lệch Core-CRM", "Đủ ĐK Visa Platinum"]
++        headers = ["Chi nhánh", "Tên chi nhánh", "Số KH", "Tổng tài sản (tỷ VND)", "Đang tạm dừng chào bán", "Đáo hạn <=15d", "Lệch Core-CRM", "Phù hợp Visa Platinum"]
+         rows = [
+             [
+                 b["branch_id"], b["branch_name"], b["total_customers"], b["total_assets_billion_vnd"],
+--- a/backend/app/modules/assistant/customer_tools.py
++++ b/backend/app/modules/assistant/customer_tools.py
+@@ -8,9 +8,17 @@
+ from app.modules.customers.gold import GoldRepository
+ from app.modules.customers.service import CustomerService
+ from app.modules.identity.grants import GrantService
++from app.modules.identity.pii import for_viewer
+ from services.db import pg_connect
+ 
+ 
++# What every tool says about the sales block; policy_basis carries the article, page and quote to cite
++BLOCK_FIELDS = (
++    "sales_suppressed", "sales_block_kind", "sales_block_reason", "policy_basis", "cooling_off_until",
++    "open_incident_count", "open_ticket_id", "open_incident_purpose", "post_incident_ready",
++)
++
++
+ class CustomerTools:
+     def __init__(self, grants: GrantService, gold: GoldRepository, customers: CustomerService, care: CareService) -> None:
+         self.grants = grants
+@@ -53,17 +61,7 @@
+         profile = self.customers.apply_security(dict(row), grant)
+         comp, _ = self.care.check_live_compliance(cif, username)
+         if comp:
+-            profile.update(
+-                {
+-                    "sales_suppressed": comp["sales_suppressed"],
+-                    "sales_block_reason": comp["sales_block_reason"],
+-                    "cooling_off_until": comp["cooling_off_until"],
+-                    "open_incident_count": comp["open_incident_count"],
+-                    "open_ticket_id": comp["open_ticket_id"],
+-                    "open_incident_purpose": comp["open_incident_purpose"],
+-                    "post_incident_ready": comp["post_incident_ready"],
+-                }
+-            )
++            profile.update({key: comp[key] for key in BLOCK_FIELDS})
+         return profile, None
+ 
+     def tool_get_holdings_and_cards(
+@@ -127,7 +125,7 @@
+         self, cif: str, username: str, limit: int = 8
+     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+         """Isolated Tool 3: Interaction History & Smart Notes ONLY."""
+-        _, rec, err = self.customers.assert_visible(cif, username)
++        grant, rec, err = self.customers.assert_visible(cif, username)
+         if err:
+             return None, err
+         lim = max(1, min(20, int(limit or 8)))
+@@ -148,43 +146,36 @@
+                     (str(cif),),
+                 ).fetchall()
+             ]
+-        return {
++        return for_viewer({
+             "cif": str(cif),
+             "full_name": rec["full_name"],
+             "branch_id": rec["branch_id"],
+             "interactions": interactions,
+             "smart_notes": smart_notes,
+-        }, None
++        }, grant), None
+ 
+     def tool_get_nbo_nba(
+         self, cif: str, username: str
+     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+-        """Isolated Tool 4: NBO / NBA Recommendation with Authoritative Live Điều 11 Gate."""
++        """Isolated Tool 4: NBO / NBA Recommendation. Empty offer while Điều 11/12 blocks sales."""
+         grant, rec, err = self.customers.assert_visible(cif, username)
+         if err:
+             return None, err
+-        # Re-use gold calculation scoped strictly to this verified CIF
++        # Computed now for this customer only; the block and the offer come from the same read
+         match = self.gold.row(str(cif))
+         if not match:
+             return None, "NOT_FOUND"
+-        comp, _ = self.care.check_live_compliance(cif, username)
+-        suppressed = int((comp or {}).get("sales_suppressed", match.get("sales_suppressed") or 0))
+         return {
+             "cif": str(cif),
+             "full_name": rec["full_name"],
+             "branch_id": rec["branch_id"],
+             "segment": rec["segment"],
+-            "sales_suppressed": suppressed,
+-            "sales_block_reason": (comp or {}).get("sales_block_reason"),
+-            "cooling_off_until": (comp or {}).get("cooling_off_until"),
+-            "open_ticket_id": (comp or {}).get("open_ticket_id") or match.get("open_ticket_id"),
+-            "open_incident_purpose": (comp or {}).get("open_incident_purpose") or match.get("open_incident_purpose"),
+-            "post_incident_ready": int((comp or {}).get("post_incident_ready", match.get("post_incident_ready") or 0)),
+-            "next_best_offer_code": "SUPPRESSED" if suppressed else match.get("next_best_offer_code"),
+-            "next_best_offer": "TẠM DỪNG BÁN HÀNG (Điều 11)" if suppressed else match.get("next_best_offer"),
+-            "secondary_offer": None if suppressed else match.get("secondary_offer"),
+-            "next_best_action": "SERVICE_RECOVERY" if suppressed else match.get("next_best_action"),
+-            "propensity_score": 0 if suppressed else match.get("propensity_score", 78),
++            **{key: match[key] for key in BLOCK_FIELDS},
++            "next_best_offer_code": match.get("next_best_offer_code"),
++            "next_best_offer": match.get("next_best_offer"),
++            "secondary_offer": match.get("secondary_offer"),
++            "next_best_action": match.get("next_best_action"),
++            "propensity_score": match.get("propensity_score"),
+             "days_to_next_maturity": match.get("days_to_next_maturity"),
+             "next_maturity_date": match.get("next_maturity_date"),
+             "rm_action_guidance": match.get("rm_action_guidance"),
+@@ -256,6 +247,7 @@
+                 "rm_name": r["rm_name"],
+                 "total_assets": r.get("total_assets", 0),
+                 "sales_suppressed": int(r.get("sales_suppressed") or 0),
++                "sales_block_kind": r.get("sales_block_kind"),
+                 "sales_block_reason": r.get("sales_block_reason"),
+                 "open_ticket_id": r.get("open_ticket_id"),
+                 "days_to_next_maturity": r.get("days_to_next_maturity"),
+--- a/backend/app/modules/audit/service.py
++++ b/backend/app/modules/audit/service.py
+@@ -6,6 +6,7 @@
+ from typing import Any, Dict, List, Optional
+ 
+ from app.modules.identity.grants import GrantService
++from app.modules.identity.pii import can_view_pii, for_viewer
+ from services.db import pg_connect
+ 
+ 
+@@ -106,7 +107,7 @@
+                     "SELECT * FROM audit_log WHERE username = %s ORDER BY id DESC LIMIT %s",
+                     (username, limit),
+                 ).fetchall()
+-            return [dict(r) for r in rows]
++            return for_viewer([dict(r) for r in rows], grant)
+ 
+     def list_audit_logs_paginated(
+         self,
+@@ -144,13 +145,9 @@
+                 where_parts.append("left(a.created_at::text,10)<=%s")
+                 params.append(end.isoformat())
+             if q:
+-                where_parts.append(
+-                    "(LOWER(COALESCE(a.username, '')) LIKE LOWER(%s) "
+-                    "OR LOWER(COALESCE(a.action, '')) LIKE LOWER(%s) "
+-                    "OR LOWER(COALESCE(a.target_cif, '')) LIKE LOWER(%s) "
+-                    "OR LOWER(COALESCE(a.details, '')) LIKE LOWER(%s))"
+-                )
+-                params.extend([like, like, like, like])
++                columns = ["username", "action", "target_cif", *(["details"] if can_view_pii(grant) else [])]
++                where_parts.append(f"({' OR '.join(f'a.{c} ILIKE %s' for c in columns)})")
++                params.extend([like] * len(columns))
+ 
+             where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+             total_row = conn.execute(f"SELECT COUNT(*) AS cnt {from_sql} {where_sql}", tuple(params)).fetchone()
+@@ -161,7 +158,7 @@
+             ).fetchall()
+             total_pages = max(1, (total + page_size - 1) // page_size)
+             return {
+-                "logs": [dict(r) for r in rows],
++                "logs": for_viewer([dict(r) for r in rows], grant),
+                 "total": total,
+                 "page": min(page, total_pages),
+                 "page_size": page_size,
+--- a/backend/app/modules/care/incident_signals.py
++++ b/backend/app/modules/care/incident_signals.py
+@@ -0,0 +1,230 @@
++"""Finds signs of a card, money or complaint incident in a free-text note.
++
++Pure function: no AI, no database. Words match with or without Vietnamese accents, but a word typed
++with the wrong accents does not match, so "thật sự có nhu cầu" is not read as "sự cố".
++"""
++
++from __future__ import annotations
++
++import re
++import unicodedata
++from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
++
++INCIDENT = "INCIDENT"
++VERIFY = "VERIFY"
++
++# In a phrase "*" stands for up to three words and "#" for a word starting with a digit.
++_SIGNALS: Dict[Tuple[str, str], Sequence[str]] = {
++    (INCIDENT, "card"): (
++        "nuốt * thẻ", "bị * nuốt", "atm nuốt", "máy nuốt", "thẻ bị giữ", "bị giữ * thẻ", "atm giữ * thẻ", "máy giữ * thẻ",
++        "thẻ bị kẹt", "kẹt thẻ",
++    ),
++    (INCIDENT, "money"): (
++        "mất tiền", "bị mất #", "trừ tiền", "bị trừ * tiền", "bị trừ #", "trừ mất #", "trừ oan", "trừ sai",
++        "không ra tiền", "không nhả tiền", "không rút được", "không nhận được tiền", "chưa nhận được tiền",
++    ),
++    (INCIDENT, "complaint"): (
++        "khiếu nại", "lừa đảo", "gian lận", "giao dịch lạ", "bị hack", "lộ thông tin",
++    ),
++    (VERIFY, "card"): ("khóa thẻ", "mất thẻ", "lỗi thẻ", "thẻ bị lỗi", "thẻ lỗi"),
++    (VERIFY, "money"): (
++        "lỗi giao dịch", "giao dịch lỗi", "giao dịch bị lỗi", "chuyển khoản lỗi", "lỗi chuyển khoản", "chuyển nhầm",
++    ),
++    (VERIFY, "complaint"): (
++        "sự cố", "tra soát", "bức xúc", "phản ánh", "phàn nàn", "không hài lòng", "chưa hài lòng",
++    ),
++}
++_RESOLVED: Dict[str, Sequence[str]] = {
++    "card": (
++        "đã nhận lại * thẻ", "đã nhận được thẻ", "đã nhận thẻ", "đã được cấp * thẻ", "đã cấp * thẻ", "đã được trả * thẻ",
++        "đã trả * thẻ", "đã lấy lại * thẻ", "đã có thẻ mới",
++    ),
++    "money": (
++        "đã hoàn * tiền", "đã được hoàn", "đã hoàn #", "đã nhận lại * tiền", "đã nhận lại #", "đã được trả * tiền",
++    ),
++    "all": (
++        "đã xử lý xong", "đã được xử lý xong", "đã giải quyết xong", "đã được giải quyết", "đã khắc phục",
++        "đã được khắc phục", "đã xong", "đã đóng phiếu", "đã hoàn tất", "đã xử lý ổn",
++    ),
++}
++_NEGATIONS = {"không", "ko", "k", "kh", "hông", "chưa", "chẳng", "chả", "hết"}
++# Words allowed between a negation (or "đã xử lý xong") and the incident it applies to.
++_FILLERS = {
++    "bị", "có", "còn", "hề", "từng", "phải", "là", "phát", "sinh", "gặp", "xảy", "ra", "thêm", "bất", "kỳ", "bao", "giờ",
++    "ghi", "nhận", "thấy", "vụ", "việc", "trường", "hợp", "tình", "trạng", "vấn", "đề", "một", "cái", "gì", "nào", "hay",
++    "hoặc", "cũng", "lần", "atm", "máy", "thẻ", "phiếu", "sau", "khi", "từ", "về", "cho", "cũ", "do", "các", "những",
++}
++# Dropped after "thẻ", so "thẻ tín dụng của khách bị lỗi" reads like "thẻ bị lỗi".
++_CARD_WORDS = {"atm", "tín", "dụng", "ghi", "nợ", "visa", "debit", "credit", "của", "khách", "hàng", "anh", "chị", "này"}
++_LISTED_NOUNS = {"khiếu nại", "sự cố", "tra soát", "phản ánh", "gian lận", "lừa đảo", "phàn nàn"}
++_PARTIAL = {"chưa", "không", "phần", "nửa", "thiếu"}  # "đã nhận lại thẻ chưa?", "đã hoàn một phần tiền"
++_CLAUSE_BREAKS = {"nhưng", "tuy", "song", "mà"}
++_GAP_STOPS = _CLAUSE_BREAKS | {"sau", "khi"}  # "*" does not reach across these
++# Spelled without accents these read as something else: "nhà mặt tiền", "thật sự có", the name "Phan Anh".
++_UNACCENTED_NOT_AFTER = {"mất tiền": {"nha", "nhà"}, "sự cố": {"that", "thật", "thuc", "thực", "nhan"}}
++_UNACCENTED_NEEDS_AFTER = {"phản ánh": {"ve", "về", "rang", "rằng", "la", "là", "viec", "việc", "phi", "phí", "bi", "bị"}}
++
++_TOKEN_RE = re.compile(r"\w+|[^\w\s]|\n")
++
++
++class _Word(NamedTuple):
++    text: str
++    plain: str
++    letters: Tuple[str, ...]
++
++
++class _Hit(NamedTuple):
++    start: int
++    end: int
++    phrase: str
++    kind: str
++    level: str
++
++
++def _word(text: str) -> _Word:
++    parts = unicodedata.normalize("NFD", text.lower().replace("đ", "d\u0335"))
++    plain = "".join(c for c in parts if not unicodedata.combining(c))
++    return _Word(text.lower(), plain, tuple(sorted(parts)))  # sorted: "khoá" and "khóa" are the same word
++
++
++def _same(typed: _Word, wanted: _Word) -> bool:
++    return typed.letters == wanted.letters or typed.text == wanted.plain
++
++
++_VOCAB: Dict[str, _Word] = {}
++
++
++def _wanted(text: str) -> _Word:
++    if text not in _VOCAB:
++        _VOCAB[text] = _word(text)
++    return _VOCAB[text]
++
++
++def _in(typed: _Word, words: Set[str]) -> bool:
++    return any(_same(typed, _wanted(w)) for w in words)
++
++
++def _is_word(token: _Word) -> bool:
++    return token.text[0].isalnum()
++
++
++def _match(tokens: List[_Word], at: int, phrase: Sequence[str]) -> Optional[int]:
++    """End position when the phrase starts at this token."""
++    if not phrase:
++        return at
++    if phrase[0] == "*":
++        for skip in range(4):
++            if any(not _is_word(t) or _in(t, _GAP_STOPS) for t in tokens[at:at + skip]):
++                return None
++            end = _match(tokens, at + skip, phrase[1:])
++            if end is not None:
++                return end
++        return None
++    if at >= len(tokens):
++        return None
++    fits = tokens[at].text[0].isdigit() if phrase[0] == "#" else _same(tokens[at], _wanted(phrase[0]))
++    return _match(tokens, at + 1, phrase[1:]) if fits else None
++
++
++def _find(tokens: List[_Word], phrases: Sequence[str], kind: str, level: str) -> List[_Hit]:
++    hits = []
++    for phrase in phrases:
++        words = phrase.split()
++        for i in range(len(tokens)):
++            end = _match(tokens, i, words)
++            if end is not None:
++                hits.append(_Hit(i, end, phrase, kind, level))
++    return hits
++
++
++def _tokens(text: str) -> List[_Word]:
++    tokens: List[_Word] = []
++    after_card = False
++    for token in (_word(t) for t in _TOKEN_RE.findall(unicodedata.normalize("NFC", text))):
++        if after_card and _in(token, _CARD_WORDS):
++            continue
++        after_card = _same(token, _wanted("thẻ"))
++        tokens.append(token)
++    return tokens
++
++
++def _misread(tokens: List[_Word], hit: _Hit) -> bool:
++    typed = tokens[hit.start:hit.end]
++    if any(t.text != t.plain for t in typed):
++        return False
++    before = tokens[hit.start - 1].text if hit.start else ""
++    after = tokens[hit.end].text if hit.end < len(tokens) else ""
++    if before in _UNACCENTED_NOT_AFTER.get(hit.phrase, ()):
++        return True
++    needed = _UNACCENTED_NEEDS_AFTER.get(hit.phrase)
++    return bool(needed) and after not in needed
++
++
++def _governed(tokens: List[_Word], hit: _Hit, sources: Set[int], hits: List[_Hit]) -> bool:
++    """True when a negation (or a "resolved" phrase) ends right before the hit, with only filler words between."""
++    i = hit.start - 1
++    while i >= 0:
++        if i in sources:
++            return True
++        token = tokens[i]
++        previous = next((h for h in hits if h.end == i + 1 and h.start < hit.start), None)
++        if token.text == "," and hit.phrase in _LISTED_NOUNS:
++            i -= 1
++        elif _in(token, {"và"}) and not _in(tokens[i + 1], {"bị"}):
++            i -= 1
++        elif _in(token, _FILLERS):
++            i -= 1
++        elif previous:
++            i = previous.start - 1
++        else:
++            return False
++    return False
++
++
++def detect(text: str) -> Dict[str, Any]:
++    """{"level": "INCIDENT" | "VERIFY" | None, "matched": [phrases found]} for a note."""
++    tokens = _tokens(str(text or ""))
++    hits: List[_Hit] = []
++    for (level, kind), phrases in _SIGNALS.items():
++        hits += [h for h in _find(tokens, phrases, kind, level) if not _misread(tokens, h)]
++    if not hits:
++        return {"level": None, "matched": []}
++
++    inside = {i for h in hits for i in range(h.start, h.end)}
++    negations = {i for i, t in enumerate(tokens) if i not in inside and _in(t, _NEGATIONS)}
++    resolved = [
++        r for kind, phrases in _RESOLVED.items() for r in _find(tokens, phrases, kind, "")
++        if not _asked_or_denied(tokens, r)
++    ]
++
++    live = []
++    for hit in hits:
++        if _governed(tokens, hit, negations, hits):
++            continue
++        covering = [r for r in resolved if r.kind in ("all", hit.kind) or hit.kind == "complaint" and hit.level == VERIFY]
++        if any(r.start >= hit.end for r in covering):
++            continue
++        if _governed(tokens, hit, {r.end - 1 for r in covering}, hits):
++            continue
++        live.append(hit)
++    if not live:
++        return {"level": None, "matched": []}
++    matched, end = [], 0
++    for hit in sorted(live, key=lambda h: (h.start, -h.end)):
++        name = " ".join(w for w in hit.phrase.split() if w not in "*#")
++        if hit.start >= end and name not in matched:
++            matched.append(name)
++        end = max(end, hit.end)
++    return {"level": INCIDENT if any(h.level == INCIDENT for h in live) else VERIFY, "matched": matched}
++
++
++def _asked_or_denied(tokens: List[_Word], hit: _Hit) -> bool:
++    """A question, a denial or a partial refund does not count as resolved."""
++    if any(_in(token, _PARTIAL) for token in tokens[hit.start:hit.end]):
++        return True
++    for token in tokens[hit.end:hit.end + 3]:
++        if not _is_word(token) or _in(token, _CLAUSE_BREAKS):
++            break
++        if _in(token, _PARTIAL):
++            return True
++    return hit.start > 0 and _in(tokens[hit.start - 1], {"chưa", "không"})
+--- a/backend/app/modules/care/service.py
++++ b/backend/app/modules/care/service.py
+@@ -4,13 +4,16 @@
+ 
+ import json
+ import uuid
+-from datetime import datetime, timedelta
++from datetime import datetime
+ from typing import Any, Dict, List, Optional, Tuple
+ 
+ from app.modules.audit.service import AuditService
+-from app.modules.customers.sales_block import sales_block
++from app.modules.care.incident_signals import detect
++from app.modules.customers.interactions import add_interaction
++from app.modules.customers.sales_block import close_header, confirm_header, load_tickets, sales_block
+ from app.modules.customers.service import CustomerService
+ from app.modules.identity.grants import GrantService
++from app.modules.identity.pii import for_viewer
+ from services.db import pg_connect
+ 
+ 
+@@ -37,6 +40,32 @@
+             "checked_live_at": datetime.now().isoformat(timespec="seconds"),
+         }, None
+ 
++    @staticmethod
++    def _classify_note(payload: Dict[str, Any]) -> Tuple[str, bool, List[str], Optional[str]]:
++        """(level, decided by the server, incident signs found in the text, error).
++
++        The text is checked on every save: an incident written as an ordinary note must not stay unnoticed.
++        """
++        rank = {"INCIDENT": 3, "VERIFY": 2, "GUIDE": 1}
++        chosen = str(payload.get("classification") or "").strip().upper()
++        if chosen not in rank and payload.get("trigger_suppression"):
++            chosen = "INCIDENT"
++        ai_level = str(payload.get("ai_initial_classification") or "").strip().upper()
++        reason = str(payload.get("override_reason") or "").strip()
++        signs = detect(payload.get("raw_content") or payload.get("ai_summary"))["matched"]
++        if rank.get(chosen, 1) < rank.get(ai_level, 1) and not reason:
++            return chosen, False, signs, "Vui lòng nhập lý do khi hạ mức cảnh báo sự cố so với phân tích AI."
++        if chosen in ("INCIDENT", "VERIFY"):
++            return chosen, False, signs, None
++        if signs and not reason:
++            if ai_level not in rank:
++                return "VERIFY", True, signs, None
++            return chosen, False, signs, (
++                f"Ghi chú có dấu hiệu sự cố ({', '.join(signs)}). Hãy chọn mức \"Sự cố khẩn\" hoặc \"Cần xác minh\", "
++                "hoặc nhập lý do giữ mức \"Hướng dẫn DV\"."
++            )
++        return "GUIDE", chosen not in rank, signs, None
++
+     def save_smart_note(self, payload: Dict[str, Any], username: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+         cif = str(payload.get("cif") or "").strip()
+         detail, err = self.customers.get_customer_detail(cif, username)
+@@ -58,14 +87,10 @@
+         actions = payload.get("actions") or []
+         rec_prods = payload.get("recommended_products") or []
+         sentiment = payload.get("sentiment") or "Tích cực"
+-        sev_rank = {"INCIDENT": 3, "VERIFY": 2, "GUIDE": 1}
+-        raw_cls = str(payload.get("classification") or "").strip().upper()
+-        if raw_cls not in sev_rank:
+-            raw_cls = "INCIDENT" if payload.get("trigger_suppression") else "GUIDE"
+-        ai_init_cls = str(payload.get("ai_initial_classification") or "").strip().upper()
+         override_reason = str(payload.get("override_reason") or "").strip()
+-        if ai_init_cls in sev_rank and sev_rank[raw_cls] < sev_rank[ai_init_cls] and not override_reason:
+-            return None, "Vui lòng nhập lý do khi hạ mức cảnh báo sự cố so với phân tích AI."
++        raw_cls, auto_classified, signs, err = self._classify_note(payload)
++        if err:
++            return None, err
+         # Server-side authoritative suppression decision
+         trigger_sup = 1 if raw_cls in ("INCIDENT", "VERIFY") else 0
+         ticket_code = None
+@@ -93,7 +118,11 @@
+             if trigger_sup:
+                 prefix = "TS" if raw_cls == "INCIDENT" else "XM"
+                 sev_txt = "HIGH" if raw_cls == "INCIDENT" else "MEDIUM"
+-                ticket_code = f"{prefix}-{datetime.now().strftime('%Y%m%d')}-{str(uuid.uuid4())[:3].upper()}"
++                open_ticket = next((t["ticket_id"] for t in load_tickets(conn, cif) if t["kind"] == "incident"), None)
++                if auto_classified and open_ticket:
++                    ticket_code = open_ticket  # most likely about the incident already being handled
++                else:
++                    ticket_code = f"{prefix}-{datetime.now().strftime('%Y%m%d')}-{str(uuid.uuid4())[:3].upper()}"
+                 note_body = f"[TICKET:{ticket_code} | STATUS:OPEN | SEVERITY:{sev_txt}] Smart Note AI ({raw_cls}): {ai_summary or raw_content}"
+                 purpose = "Sự cố khẩn từ Smart Note" if raw_cls == "INCIDENT" else "Cần xác minh từ Smart Note"
+                 # Pause SLA on open leads for this customer while incident is active
+@@ -124,12 +153,15 @@
+         row["actions"] = actions
+         row["recommended_products"] = rec_prods
+         row["ticket_id"] = ticket_code
+-        self.audit.log_audit(
+-            username,
+-            "SAVE_SMART_NOTE",
+-            cif,
+-            f"Lưu Smart Note {note_id} [{raw_cls}]" + (f" · Mở phiếu {ticket_code}" if ticket_code else ""),
+-        )
++        row["auto_classified"] = auto_classified
++        details = [f"Lưu Smart Note {note_id} [{raw_cls}]"]
++        if ticket_code:
++            details.append(f"Ghi vào phiếu {ticket_code}" if ticket_code == open_ticket else f"Mở phiếu {ticket_code}")
++        if signs:
++            details.append(f"{'Hệ thống tự nhận diện' if auto_classified else 'Dấu hiệu trong ghi chú'}: {', '.join(signs)}")
++        if override_reason:
++            details.append(f"Lý do hạ mức: {override_reason[:200]}")
++        self.audit.log_audit(username, "SAVE_SMART_NOTE", cif, " · ".join(details))
+         return row, None
+ 
+     def close_incident(
+@@ -140,66 +172,83 @@
+         cooling_off_passed: bool,
+         username: str,
+     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
++        """Close exactly one ticket and start its 48 hours. Điều 12 has no exception, whatever the role."""
++        if cooling_off_passed:
++            return None, "Không thể bỏ qua 48 giờ: Điều 12 không có ngoại lệ. Hãy đóng phiếu bình thường, đủ 48 giờ thì gọi hỏi thăm khách để được chào bán lại."
+         grant, rec, err = self.customers.assert_visible(cif, username)
+         if err:
+             return None, err
+         res_note = str(resolution_note or "").strip()
+         if not res_note:
+             return None, "Vui lòng nhập kết quả xử lý khi đóng phiếu sự cố."
+-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+-        cooling_until = (datetime.now() + timedelta(hours=48)).strftime("%Y-%m-%d %H:%M")
++        code = str(ticket_id or "").strip().upper()
++        now = datetime.now()
+ 
+         with pg_connect() as conn:
+-            rows = conn.execute(
+-                "SELECT interaction_id, notes FROM interaction_history WHERE cif = %s AND notes LIKE '%%STATUS:OPEN%%'",
+-                (str(cif),),
+-            ).fetchall()
+-            targets = [
+-                dict(r) for r in rows
+-                if not ticket_id or str(ticket_id).strip().upper() in str(r["notes"] or "").upper()
+-            ]
+-            if not targets:
+-                return None, "NOT_FOUND: Không tìm thấy phiếu sự cố đang mở cho khách hàng này."
++            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (str(cif),))
++            open_tickets = {t["ticket_id"]: t for t in load_tickets(conn, cif) if t["kind"] == "incident"}
++            if open_tickets and not code:
++                return None, f"Vui lòng chọn mã phiếu cần đóng. Phiếu đang mở: {', '.join(open_tickets)}."
++            if code not in open_tickets:
++                return None, f"NOT_FOUND: Không tìm thấy phiếu sự cố đang mở{f' mã {code}' if code else ''} của khách hàng này."
+ 
+-            closed_count = 0
+-            for t in targets:
+-                old_notes = str(t["notes"] or "")
+-                replacement = (
+-                    "STATUS:CLOSED | COOLING_OFF_PASSED:TRUE"
+-                    if cooling_off_passed
+-                    else f"STATUS:CLOSED | COOLING_OFF_UNTIL:{cooling_until}"
+-                )
+-                new_notes = old_notes.replace("STATUS:OPEN", replacement) + f" | Đã đóng ({now_str} bởi {username}): {res_note}"
++            for row in open_tickets.pop(code)["rows"]:
+                 conn.execute(
+                     "UPDATE interaction_history SET notes = %s WHERE interaction_id = %s",
+-                    (new_notes, t["interaction_id"]),
++                    (f"{close_header(row['notes'], now)} | Đã đóng ({now:%Y-%m-%d %H:%M:%S} bởi {username}): {res_note}", row["interaction_id"]),
+                 )
+-                closed_count += 1
+-
+-            still_open = conn.execute(
+-                "SELECT COUNT(*) AS cnt FROM interaction_history WHERE cif = %s AND notes LIKE '%%STATUS:OPEN%%'",
+-                (str(cif),),
+-            ).fetchone()["cnt"]
+-            if int(still_open or 0) == 0:
++            if not open_tickets:
+                 conn.execute("UPDATE leads SET sla_paused = 0 WHERE cif = %s", (str(cif),))
+             conn.commit()
+             block = sales_block(conn, cif)
+ 
+         self.audit.log_audit(
+-            username,
+-            "INCIDENT_CLOSED",
+-            str(cif),
+-            f"Đóng {closed_count} phiếu sự cố {ticket_id or ''} · {'Đã qua 48h hạ nhiệt' if cooling_off_passed else f'Hạ nhiệt tới {cooling_until}'} · {res_note[:120]}",
++            username, "INCIDENT_CLOSED", str(cif),
++            f"Đóng phiếu sự cố {code} · Chờ 48 giờ, đến {block['cooling_off_until']} · {res_note[:120]}",
+         )
+         return {
+             "cif": str(cif),
+-            "closed_count": closed_count,
+-            "ticket_id": ticket_id or "OPEN",
+-            "cooling_off_passed": bool(cooling_off_passed),
+-            "cooling_off_until": None if cooling_off_passed else cooling_until,
++            "closed_count": 1,
++            "ticket_id": code,
++            "cooling_off_passed": False,
+             "sla_resumed": not block["sales_suppressed"],
++            **block,
+         }, None
+ 
++    def record_followup(self, cif: str, satisfied: bool, note: str, username: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
++        """The call after an incident (Điều 12 khoản 2). One call covers every ticket of the customer that waits for it."""
++        grant, rec, err = self.customers.assert_visible(cif, username)
++        if err:
++            return None, err
++        text = str(note or "").strip()
++        if not text:
++            return None, "Vui lòng ghi lại nội dung cuộc gọi hỏi thăm."
++        cif, now = str(cif), datetime.now()
++
++        with pg_connect() as conn:
++            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (cif,))
++            block = sales_block(conn, cif)
++            if block["sales_block_kind"] != "followup":
++                why = block["sales_block_reason"] or "Khách hàng không có phiếu nào đang chờ gọi hỏi thăm"
++                return None, f"Chưa thể ghi nhận cuộc gọi hỏi thăm. {why}."
++            waiting = [t for t in load_tickets(conn, cif) if t["kind"] == "followup"]
++            codes = [t["ticket_id"] for t in waiting]
++            for row in [row for t in waiting for row in t["rows"]] if satisfied else []:
++                conn.execute(
++                    "UPDATE interaction_history SET notes = %s WHERE interaction_id = %s",
++                    (confirm_header(row["notes"], now), row["interaction_id"]),
++                )
++            answer = "hài lòng" if satisfied else "chưa hài lòng"
++            add_interaction(
++                conn, cif, channel="Điện thoại", purpose="Gọi hỏi thăm sau sự cố", source="FOLLOW_UP",
++                notes=f"Hỏi thăm sau phiếu {', '.join(codes)} · Khách {answer}: {text}",
++            )
++            conn.commit()
++            block = sales_block(conn, cif)
++
++        self.audit.log_audit(username, "INCIDENT_FOLLOWUP", cif, f"Gọi hỏi thăm sau phiếu {', '.join(codes)} · Khách {answer} · {text[:120]}")
++        return {"cif": cif, "satisfied": satisfied, "tickets": codes, **block}, None
++
+     def list_smart_notes(self, username: str, cif: Optional[str] = None) -> List[Dict[str, Any]]:
+         grant = self.grants.get_grant(username)
+         with pg_connect() as conn:
+@@ -217,7 +266,7 @@
+             sn["interested_products"] = json.loads(sn.get("interested_products_json") or "[]")
+             sn["actions"] = json.loads(sn.get("actions_json") or "[]")
+             sn["recommended_products"] = json.loads(sn.get("recommended_products_json") or "[]")
+-        return rows
++        return for_viewer(rows, grant)
+ 
+     def create_care_plan(self, cif: str, username: str, title: str, steps: List[str]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+         detail, err = self.customers.get_customer_detail(cif, username)
+--- a/backend/app/modules/customers/gold.py
++++ b/backend/app/modules/customers/gold.py
+@@ -7,6 +7,8 @@
+ from typing import Any, Dict, List, Optional
+ 
+ from app.modules.customers.aidp import AidpSource
++from app.modules.customers.policy_basis import citation
++from app.modules.customers.product_rules import CREDIT_PRODUCTS, PRODUCTS, has_credit_card, load_facts, product_name, refused_products
+ from app.modules.customers.sales_block import evaluate, load_sales_blocks
+ from services.c360_enrichment import compute_propensity_score, enrich_customer_list_fields, load_offer_conversion_priors
+ from services.db import pg_connect
+@@ -45,8 +47,6 @@
+         days_mat = r.get("days_to_next_maturity")
+         if days_mat is not None and 0 <= int(days_mat) <= 15:
+             score += 9
+-        if int(r.get("post_incident_ready") or 0) > 0:
+-            score += 4
+         if float(r.get("total_assets") or 0) >= 2_000_000_000:
+             score += 5
+         elif float(r.get("total_assets") or 0) >= 500_000_000:
+@@ -57,6 +57,34 @@
+         jitter = (self._stable_hash(f"prop-{r['cif']}", 9) - 4)
+         return max(42, min(97, int(round(score + jitter))))
+ 
++    @staticmethod
++    def _block_guidance(r: Dict[str, Any]) -> str:
++        """What the RM does now, instead of selling."""
++        kind, reason, ticket = r["sales_block_kind"], r["sales_block_reason"], str(r["open_ticket_id"] or "")
++        if kind == "followup":
++            return f"{reason}: xác nhận thẻ và giao dịch đã bình thường, rồi ghi kết quả. Khách hài lòng thì mới nối lại tư vấn."
++        if kind == "incident" and not ticket.startswith("XM-"):
++            return f"CHẶN BÁN HÀNG! Gọi xin lỗi và cập nhật tiến độ mã tra soát {ticket} (Hotline 1900 555 590)."
++        todo = {
++            "incident": "Gọi khách để xác minh, rồi đóng phiếu kèm kết quả",
++            "card": "Hỗ trợ khách nhận lại hoặc cấp lại thẻ, rồi ghi nhận trên hệ thống",
++        }.get(kind, "Chỉ chăm sóc, hỏi thăm khách hàng")
++        return f"CHƯA CHÀO BÁN: {reason}. {todo}."
++
++    @staticmethod
++    def _choose_offer(r: Dict[str, Any], refused: Dict[str, str], has_card: bool) -> str:
++        """Next best offer. Who may get a product is decided in product_rules; this only sets the order."""
++        days_mat = r["days_to_next_maturity"]
++        if r["segment"] in ("Priority", "Affluent") and not has_card and "VAB_VISA_PLATINUM" not in refused:
++            return "VAB_VISA_PLATINUM"
++        if days_mat is not None and 0 <= days_mat <= 15:
++            return "VAB_TD_ONLINE" if "VAB_TD_RENEWAL_VIP" in refused else "VAB_TD_RENEWAL_VIP"
++        if float(r["max_card_utilization"] or 0) >= 0.75 and "VAB_CREDIT_LIMIT_UP" not in refused:
++            return "VAB_CREDIT_LIMIT_UP"
++        if float(r["total_assets"] or 0) >= 100_000_000 and not has_card and "VAB_VISA_CLASSIC" not in refused:
++            return "VAB_VISA_CLASSIC"
++        return "VAB_TD_ONLINE"
++
+     def row(self, cif: str) -> Optional[Dict[str, Any]]:
+         """Gold row of one customer, without computing everyone else's."""
+         return next(iter(self.rows(cif)), None)
+@@ -88,6 +116,7 @@
+                    MAX(CASE WHEN card_type LIKE '%%Visa%%' OR card_type LIKE '%%Credit%%' THEN 1 ELSE 0 END) AS has_credit_card,
+                    MAX(CASE WHEN credit_limit > 0 THEN ROUND((current_balance * 1.0 / credit_limit)::numeric, 4) ELSE 0 END) AS max_card_utilization
+             FROM card_account
++            WHERE UPPER(COALESCE(status, '')) NOT IN ('CLOSED', 'CANCELLED', 'EXPIRED')
+             GROUP BY cif
+         ),
+         hold_agg AS (
+@@ -146,6 +175,7 @@
+         with pg_connect() as conn:
+             raw_rows = [dict(r) for r in conn.execute(sql, {"cif": cif, "today": date.today()}).fetchall()]
+             blocks = load_sales_blocks(conn, cif)
++            facts = load_facts(conn, cif)
+             offer_priors = load_offer_conversion_priors(conn)
+ 
+         # If live AIDP Delta Sharing cache exists, overlay Gold recommendations from Oracle AIDP!
+@@ -158,115 +188,55 @@
+         for r in raw_rows:
+             cif = str(r["cif"])
+             r.update(blocks.get(cif) or evaluate([], False))
+-            blocked = r["sales_suppressed"] == 1
+-            post_ready = int(r["post_incident_ready"] or 0)
+             days_mat = r["days_to_next_maturity"]
+             seg = r["segment"]
+-            assets = float(r["total_assets"] or 0)
+-            rating = r["credit_rating"]
+-            has_cc = int(r["has_credit_card"] or 0)
+-            max_util = float(r["max_card_utilization"] or 0)
+-            age = int(r["age"] or 0)
++            refused = r["refused_products"] = refused_products(facts[cif])
+ 
+-            ticket_id = r["open_ticket_id"]
+-            # The live block wins over the nightly AIDP recommendation
+-            if cif in aidp_by_cif and not blocked:
+-                src = aidp_by_cif[cif]
+-                r["sales_suppressed"] = int(src.get("sales_suppressed", 0))
+-                r["sales_block_reason"] = "Tạm dừng theo khuyến nghị AIDP" if r["sales_suppressed"] else None
++            src = aidp_by_cif.get(cif) or {}
++            aidp_code = str(src.get("next_best_offer_code") or "")
++            r["data_origin"] = "POSTGRESQL_MIRROR"
++            if r["sales_block_kind"]:
++                r["next_best_action"] = "POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO" if r["sales_block_kind"] == "followup" else "SERVICE_RECOVERY"
++                r["next_best_offer_code"] = "SUPPRESSED_NO_OFFER"
++                r["next_best_offer"] = f"TẠM DỪNG CHÀO BÁN ({r['sales_block_reason']})"
++                r["secondary_offer"] = None
++                r["policy_citation"] = citation(r["sales_block_kind"])
++                r["rm_action_guidance"] = self._block_guidance(r)
++            elif aidp_code in PRODUCTS and aidp_code not in refused:
++                # AIDP runs at night, so it only suggests the offer. Blocks and conditions always come from live data.
+                 r["next_best_action"] = src.get("next_best_action")
+-                r["next_best_offer_code"] = src.get("next_best_offer_code")
++                r["next_best_offer_code"] = aidp_code
+                 r["next_best_offer"] = src.get("next_best_offer")
+                 r["secondary_offer"] = src.get("secondary_offer")
+                 r["policy_citation"] = src.get("policy_citation")
+                 r["rm_action_guidance"] = src.get("rm_action_guidance")
+-                if src.get("propensity_score") is not None:
+-                    r["propensity_score"] = src.get("propensity_score")
+                 r["data_origin"] = "ORACLE_AIDP_LIVE"
+             else:
+-                if blocked:
+-                    r["next_best_action"] = "SERVICE_RECOVERY"
+-                    r["next_best_offer_code"] = "SUPPRESSED_NO_OFFER"
+-                    r["next_best_offer"] = f"TẠM DỪNG CHÀO BÁN ({r['sales_block_reason']})"
+-                    r["secondary_offer"] = None
+-                    r["policy_citation"] = "Điều 8, Điều 10 & Điều 11 (VAB-CSKH-C360-2026-01): Cấm chào bán khi có sự cố OPEN, ưu tiên xử lý thẻ 3-5 ngày miễn phí nếu lỗi kỹ thuật."
+-                    r["rm_action_guidance"] = (
+-                        f"CHẶN BÁN HÀNG! Gọi xin lỗi và cập nhật tiến độ mã tra soát {ticket_id or 'N/A'} (Hotline 1900 555 590)."
+-                        if r["open_incident_count"]
+-                        else f"CHƯA CHÀO BÁN: {r['sales_block_reason']}. Chỉ chăm sóc, hỏi thăm khách hàng."
+-                    )
++                code = self._choose_offer(r, refused, has_credit_card(facts[cif]))
++                renewal = "VAB_TD_RENEWAL_VIP"
++                maturing = days_mat is not None and 0 <= days_mat <= 15
++                r["next_best_action"] = "PROACTIVE_RETENTION_CALL" if maturing else "STANDARD_SALES_OUTREACH"
++                r["next_best_offer_code"] = code
++                r["next_best_offer"] = product_name(code, seg)
++                r["secondary_offer"] = product_name(renewal) if maturing and code != renewal and renewal not in refused else None
++                if maturing:
++                    r["policy_citation"] = "Điều 6 (VAB-CSKH-C360-2026-01): Gọi khách có sổ sắp đáo hạn trước 7–10 ngày để tư vấn phương án tái tục."
++                    extra = "" if code in (renewal, "VAB_TD_ONLINE") else f" và mời mở thêm {r['next_best_offer']}"
++                    r["rm_action_guidance"] = f"Gọi trước ngày đáo hạn (còn {days_mat} ngày) để tư vấn tái tục sổ tiết kiệm{extra}."
+                 else:
+-                    if post_ready > 0:
+-                        r["next_best_action"] = "POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO"
+-                    elif days_mat is not None and 0 <= days_mat <= 15:
+-                        r["next_best_action"] = "PROACTIVE_RETENTION_CALL"
+-                    else:
+-                        r["next_best_action"] = "STANDARD_SALES_OUTREACH"
++                    r["policy_citation"] = f"{'Điều 3 & Điều 4' if code in CREDIT_PRODUCTS else 'Điều 6'} (VAB-CSKH-C360-2026-01)"
++                    r["rm_action_guidance"] = f"Chủ động liên hệ tư vấn {r['next_best_offer']} theo phân khúc {seg}."
++                if code in CREDIT_PRODUCTS:
++                    r["rm_action_guidance"] += " Kiểm tra nợ xấu trước khi nộp hồ sơ vì hệ thống chưa có dữ liệu này."
++                elif not has_credit_card(facts[cif]) and "VAB_VISA_CLASSIC" in refused:
++                    r["rm_action_guidance"] += f" Chưa mời thẻ tín dụng: {refused['VAB_VISA_CLASSIC']}."
+ 
+-                    if seg in ("Priority", "Affluent") and assets >= 1_000_000_000 and rating in ("AA", "A") and has_cc == 0:
+-                        r["next_best_offer_code"] = "VAB_VISA_PLATINUM"
+-                        r["next_best_offer"] = "Thẻ tín dụng Quốc tế VietABank Visa Platinum"
+-                    elif days_mat is not None and 0 <= days_mat <= 15:
+-                        r["next_best_offer_code"] = "VAB_TD_RENEWAL_VIP"
+-                        r["next_best_offer"] = "Gói Tái tục Tiết kiệm Ưu đãi Priority"
+-                    elif has_cc == 1 and max_util >= 0.75 and rating in ("AA", "A", "BB"):
+-                        r["next_best_offer_code"] = "VAB_CREDIT_LIMIT_UP"
+-                        r["next_best_offer"] = "Nâng hạn mức Thẻ tín dụng VietABank"
+-                    elif age >= 18 and assets >= 100_000_000 and has_cc == 0:
+-                        r["next_best_offer_code"] = "VAB_VISA_CLASSIC"
+-                        r["next_best_offer"] = "Thẻ tín dụng Quốc tế VietABank Visa Classic"
+-                    else:
+-                        r["next_best_offer_code"] = "VAB_TD_ONLINE"
+-                        r["next_best_offer"] = "Tiết kiệm Trực tuyến VietABank EzMobile"
+-
+-                    if days_mat is not None and 0 <= days_mat <= 15 and r["next_best_offer_code"] != "VAB_TD_RENEWAL_VIP":
+-                        r["secondary_offer"] = "Gói Tái tục Tiết kiệm Ưu đãi Priority"
+-                    else:
+-                        r["secondary_offer"] = None
+-
+-                    if post_ready > 0:
+-                        r["policy_citation"] = "Điều 12 (VAB-CSKH-C360-2026-01): Đã đóng sự cố và qua 48h hạ nhiệt -> Gọi hỏi thăm trước khi nối lại tư vấn NBO."
+-                        r["rm_action_guidance"] = "Gọi hỏi thăm xác nhận thẻ mới cấp lại hoạt động ổn định; nếu khách hài lòng thì nối lại tư vấn Thẻ VietABank Visa Platinum kèm ưu đãi tri ân."
+-                    elif days_mat is not None and 0 <= days_mat <= 15:
+-                        r["policy_citation"] = "Điều 3-6 (VAB-CSKH-C360-2026-01): Chủ động gọi trước đáo hạn 7-15 ngày kết hợp bán chéo thẻ Visa Platinum (phí thường niên 800k, miễn năm đầu nếu đạt điều kiện)."
+-                        r["rm_action_guidance"] = f"Gọi trước ngày đáo hạn (còn {days_mat} ngày) để giữ chân tái tục sổ tiết kiệm và mời mở thêm {r['next_best_offer']}."
+-                    else:
+-                        r["policy_citation"] = "Điều 3-7 (VAB-CSKH-C360-2026-01): Khách hàng sạch sự cố, đủ điều kiện tiếp cận bán chéo chuẩn."
+-                        r["rm_action_guidance"] = f"Chủ động liên hệ tư vấn {r['next_best_offer']} theo phân khúc {seg}."
+-                r["data_origin"] = "POSTGRESQL_MIRROR"
+-
+-            # Phase 2 enriched fields (Propensity Score, Care Status, Event, Insurance)
++            # Phase 2 enriched fields; care status and event come from enrich_customer_list_fields
+             r["propensity_score"] = self._compute_propensity_score(r, aidp_by_cif.get(cif))
+             seg_ins_base = {"Priority": 85, "Affluent": 42, "SME": 35, "Mass": 12}.get(seg, 10)
+             has_ins = self._stable_hash(f"ins-{cif}", 10) < 6
+             r["insurance_value_million"] = (seg_ins_base + self._stable_hash(f"insv-{cif}", 30)) if has_ins else 0
+ 
+-            if r["sales_suppressed"] == 1:
+-                r["care_status"] = "URGENT"
+-                r["care_label"] = "Cần xử lý sự cố"
+-                r["event_label"] = r["sales_block_reason"] or "Tạm dừng chào bán"
+-                r["event_tone"] = "error"
+-            elif days_mat is not None and 0 <= days_mat <= 15:
+-                r["care_status"] = "NEED_CARE"
+-                r["care_label"] = "Cần chăm sóc"
+-                r["event_label"] = f"Đáo hạn sau {days_mat} ngày"
+-                r["event_tone"] = "warning"
+-            elif post_ready > 0:
+-                r["care_status"] = "FOLLOW_UP"
+-                r["care_label"] = "Hỏi thăm sau 48h"
+-                r["event_label"] = "Đã qua 48h hạ nhiệt"
+-                r["event_tone"] = "success"
+-            elif float(r.get("max_card_utilization") or 0) >= 0.75:
+-                r["care_status"] = "NEED_CARE"
+-                r["care_label"] = "Cần chăm sóc"
+-                r["event_label"] = "Chi tiêu thẻ > 75% HM"
+-                r["event_tone"] = "blue"
+-            else:
+-                r["care_status"] = "HEALTHY"
+-                r["care_label"] = "Đã chăm sóc"
+-                r["event_label"] = "Đủ ĐK Visa Platinum" if r["next_best_offer_code"] == "VAB_VISA_PLATINUM" else "Ổn định"
+-                r["event_tone"] = "success" if r["next_best_offer_code"] == "VAB_VISA_PLATINUM" else "neutral"
+-
+             propensity = compute_propensity_score(r, offer_priors)
+             enriched.append(enrich_customer_list_fields(r, propensity))
+ 
+--- a/backend/app/modules/customers/interactions.py
++++ b/backend/app/modules/customers/interactions.py
+@@ -0,0 +1,29 @@
++"""Adding a line to a customer's interaction history."""
++
++from __future__ import annotations
++
++from datetime import date
++from typing import Any, Optional
++
++# interaction_id is MAX + 1 because the table has no sequence, so writers must take turns: without this lock two people
++# saving at the same moment get the same id. Take it after the lock on the customer (hashtext(cif)), never before.
++_ID_LOCK = 9_000_000_001  # larger than any hashtext()
++
++
++def add_interaction(
++    conn: Any, cif: str, *, channel: str, purpose: str, notes: str, source: str, day: Optional[str] = None
++) -> int:
++    """Rows written: 0 when the customer does not exist or is outside the user's branch."""
++    conn.execute("SELECT pg_advisory_xact_lock(%s)", (_ID_LOCK,))
++    return conn.execute(
++        """
++        INSERT INTO interaction_history (
++            interaction_id, cif, interaction_date, channel, purpose, notes,
++            branch_id, department_id, portfolio_id, source_system
++        )
++        SELECT (SELECT COALESCE(MAX(interaction_id), 90000) + 1 FROM interaction_history),
++               m.cif, %s::date, %s, %s, %s, m.branch_id, m.department_id, m.portfolio_id, %s
++        FROM customer_master m WHERE m.cif = %s
++        """,
++        (day or date.today().isoformat(), channel, purpose, notes, source, str(cif)),
++    ).rowcount
+--- a/backend/app/modules/customers/policy_basis.py
++++ b/backend/app/modules/customers/policy_basis.py
+@@ -0,0 +1,44 @@
++"""The rule behind each kind of sales block. Only this file quotes the regulation; a test compares every quote with the PDF."""
++
++from __future__ import annotations
++
++from typing import Any, Dict, Optional
++
++DOC_CODE = "VAB-CSKH-C360-2026-01"
++DOC_TITLE = "Cẩm nang quy định sản phẩm, quy trình xử lý sự cố thẻ và chính sách Next Best Offer / Next Best Action"
++DEMO_NOTICE = "Quy định mẫu cho bản demo, chưa phải văn bản ngân hàng ban hành"
++
++# sales_block_kind: (article, clause, page, quote)
++_RULES = {
++    "incident": (
++        "Điều 11", "khoản 1", 4,
++        "Khi hồ sơ khách hàng tồn tại bất kỳ sự cố/khiếu nại mức độ cao nào đang ở trạng thái STATUS: OPEN (bao gồm: sự cố "
++        "nuốt thẻ ATM, rút tiền không nhả tiền nhưng trừ tài khoản, khiếu nại giao dịch/phí chưa đóng), hệ thống Gold "
++        "Customer 360 BẮT BUỘC bật cờ SALES_SUPPRESSED = TRUE.",
++    ),
++    "cooling": (
++        "Điều 12", "khoản 1", 4,
++        "Đã qua thời gian hạ nhiệt tối thiểu 48 giờ tính từ thời điểm đóng sự cố mà không phát sinh khiếu nại bổ sung.",
++    ),
++    "card": ("Điều 12", "khoản 1", 4, "khách hàng đã nhận lại/cấp lại thẻ thành công"),
++    "followup": (
++        "Điều 12", "khoản 2", 4,
++        "Chỉ khi khách hàng xác nhận hài lòng mới tiếp tục nối lại tư vấn sản phẩm NBO phù hợp",
++    ),
++}
++
++
++def policy_basis(kind: Optional[str]) -> Optional[Dict[str, Any]]:
++    if not kind:
++        return None
++    article, clause, page, excerpt = _RULES[kind]
++    return {
++        "doc_code": DOC_CODE, "doc_title": DOC_TITLE, "article": article, "clause": clause, "page": page,
++        "excerpt": excerpt, "is_demo": True, "notice": DEMO_NOTICE,
++    }
++
++
++def citation(kind: str) -> str:
++    """The sentence that ends every refusal message."""
++    article, clause, page, _ = _RULES[kind]
++    return f"Căn cứ: {article} {clause}, trang {page}, {DOC_CODE} (quy định mẫu cho bản demo)."
+--- a/backend/app/modules/customers/product_rules.py
++++ b/backend/app/modules/customers/product_rules.py
+@@ -0,0 +1,167 @@
++"""The one place that decides which product a customer may be offered or get a Lead for (Điều 3, 4, 6, 7).
++
++The next best offer, the opportunity list and Lead creation all ask here. Missing data counts as "not eligible", and the
++reason says what is missing. Bad debt is NOT checked, because the bank data has no such field yet.
++"""
++
++from __future__ import annotations
++
++from datetime import date
++from typing import Any, Dict, List, NamedTuple, Optional
++
++PRODUCTS: Dict[str, str] = {
++    "VAB_VISA_PLATINUM": "Thẻ tín dụng Quốc tế VietABank Visa Platinum",
++    "VAB_VISA_CLASSIC": "Thẻ tín dụng Quốc tế VietABank Visa Classic",
++    "VAB_CREDIT_LIMIT_UP": "Nâng hạn mức Thẻ tín dụng VietABank",
++    "VAB_TD_RENEWAL_VIP": "Gói Tái tục Tiết kiệm Ưu đãi Priority",
++    "VAB_TD_ONLINE": "Tiết kiệm Trực tuyến VietABank EzMobile",
++    "VAB_CASA_GROWTH": "Gói Tăng trưởng Tài khoản Thanh toán (CASA)",
++    "VAB_LOAN_FLEX": "Gói Vay Tiêu dùng / Mua nhà Ưu đãi",
++    "VAB_LOAN_SECURED": "Cho vay có TSBĐ bằng Sổ tiết kiệm / GTCG",
++    "VAB_BANCASSURANCE": "Bảo hiểm Bảo vệ Tài chính VietABank",
++}
++CARD_LINES = {"VAB_VISA_PLATINUM": "platinum", "VAB_VISA_CLASSIC": "classic"}
++_LOANS = {"VAB_LOAN_FLEX", "VAB_LOAN_SECURED"}
++CREDIT_PRODUCTS = {*CARD_LINES, "VAB_CREDIT_LIMIT_UP", *_LOANS}
++_REPEATABLE = {"VAB_TD_RENEWAL_VIP", "VAB_TD_ONLINE", "VAB_CASA_GROWTH"}  # a customer can open another deposit
++
++PLATINUM_MIN_ASSETS = 1_000_000_000
++MIN_AGE = 18
++_FROM_BB = {"AAA", "AA", "A", "BBB", "BB"}
++_TOP_RATINGS = {"AAA", "AA", "A"}
++_NO_RATING = {"", "UNKNOWN", "N/A"}
++_CARD_GONE = ("CLOSED", "CANCELLED", "EXPIRED")
++
++
++class Refusal(NamedTuple):
++    code: str  # NOT_QUALIFIED | ALREADY_OWNED
++    reason: str
++    article: str
++    ref: str = ""  # card or Lead that shows the customer has the product
++
++
++def known_rating(raw: Any) -> Optional[str]:
++    """The credit rating, or None when the bank has not rated the customer."""
++    rating = str(raw or "").strip().upper()
++    return None if rating in _NO_RATING else rating
++
++
++def product_name(code: str, segment: str = "") -> str:
++    if code == "VAB_LOAN_FLEX" and segment == "SME":
++        return "Gói Vay Vốn lưu động SME"
++    return PRODUCTS[code]
++
++
++def product_need(code: str) -> str:
++    """The two loan codes serve one need: a second loan Lead is a duplicate whichever code it uses."""
++    return "LOAN" if code in _LOANS else code
++
++
++def load_facts(conn: Any, cif: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
++    """What the conditions look at, read in one query for one customer or for all of them."""
++    rows = conn.execute(
++        """
++        SELECT m.cif, m.segment, m.age, m.dob, m.total_assets, c.credit_rating,
++               EXISTS (SELECT 1 FROM deposit_account d WHERE d.cif = m.cif AND d.status = 'ACTIVE') AS has_deposit,
++               COALESCE((
++                   SELECT jsonb_agg(jsonb_build_object('id', k.card_id, 'type', COALESCE(k.card_type, ''), 'status', UPPER(COALESCE(k.status, ''))))
++                   FROM card_account k WHERE k.cif = m.cif AND UPPER(COALESCE(k.status, '')) <> ALL(%(gone)s)
++               ), '[]') AS cards,
++               COALESCE((
++                   SELECT jsonb_object_agg(UPPER(l.product_code), l.lead_id)
++                   FROM leads l WHERE l.cif = m.cif AND l.status = 'CONVERTED' AND l.product_code IS NOT NULL
++               ), '{}') AS won
++        FROM customer_master m LEFT JOIN core_customer c ON c.cif = m.cif
++        WHERE %(cif)s::text IS NULL OR m.cif = %(cif)s
++        """,
++        {"cif": str(cif) if cif is not None else None, "gone": list(_CARD_GONE)},
++    ).fetchall()
++    return {str(r["cif"]): dict(r) for r in rows}
++
++
++def _credit_cards(facts: Dict[str, Any]) -> List[Dict[str, str]]:
++    out = []
++    for card in facts["cards"]:
++        kind = card["type"].lower()
++        if any(w in kind for w in ("visa", "credit", "tín dụng")) and not any(w in kind for w in ("debit", "ghi nợ")):
++            out.append(card)
++    return out
++
++
++def has_credit_card(facts: Dict[str, Any]) -> bool:
++    """A won card Lead counts too: the new card may not be in card_account yet."""
++    return bool(_credit_cards(facts)) or bool(CARD_LINES.keys() & facts["won"].keys())
++
++
++def _age(facts: Dict[str, Any], today: date) -> Optional[int]:
++    ages = []
++    if facts.get("dob"):
++        dob = date.fromisoformat(str(facts["dob"])[:10])
++        ages.append(today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day)))
++    if facts.get("age") is not None:
++        ages.append(int(facts["age"]))
++    return min(ages, default=None)  # when the two disagree, the lower one is the safe one
++
++
++def _owned(code: str, facts: Dict[str, Any]) -> Optional[Refusal]:
++    line = CARD_LINES.get(code)
++    card = next((c for c in _credit_cards(facts) if line and line in c["type"].lower()), None)
++    if card:
++        return Refusal("ALREADY_OWNED", f"Khách đang có {card['type']} (mã thẻ {card['id']})", "Điều 4", card["id"])
++    if code not in _REPEATABLE:
++        lead_id = next((lead for won, lead in facts["won"].items() if product_need(won) == product_need(code)), None)
++        if lead_id:
++            return Refusal("ALREADY_OWNED", f"Khách đã chốt sản phẩm này ở Lead {lead_id}", "Điều 4", lead_id)
++    return None
++
++
++def _not_qualified(code: str, facts: Dict[str, Any], today: date) -> Optional[str]:
++    if code == "VAB_TD_RENEWAL_VIP":
++        if facts["segment"] not in ("Priority", "Affluent"):
++            return "Gói tái tục ưu đãi chỉ dành cho khách Priority và Affluent"
++        if not facts["has_deposit"]:
++            return "Khách không có sổ tiết kiệm đang hoạt động để tái tục"
++    if code not in CREDIT_PRODUCTS:
++        return None
++
++    rating = known_rating(facts["credit_rating"])
++    if not rating:
++        return "Thiếu xếp hạng tín dụng"
++    age = _age(facts, today)
++    if age is None:
++        return "Thiếu ngày sinh nên chưa xác định được tuổi"
++    if age < MIN_AGE:
++        return f"Khách chưa đủ {MIN_AGE} tuổi"
++    if code in _LOANS:
++        return None
++    if rating not in _FROM_BB:
++        return f"Hạng tín dụng {rating}, thẻ tín dụng cần từ hạng BB"
++    if code == "VAB_VISA_PLATINUM":
++        if rating not in _TOP_RATINGS:
++            return f"Hạng tín dụng {rating}, Visa Platinum cần hạng AA hoặc A"
++        if float(facts["total_assets"] or 0) < PLATINUM_MIN_ASSETS:
++            return "Tổng tài sản dưới 1 tỷ, Visa Platinum cần từ 1 tỷ"
++    if code == "VAB_CREDIT_LIMIT_UP" and not any(c["status"] == "ACTIVE" for c in _credit_cards(facts)):
++        return "Khách không có thẻ tín dụng đang hoạt động để nâng hạn mức"
++    return None
++
++
++def refusal(code: str, facts: Dict[str, Any], today: Optional[date] = None) -> Optional[Refusal]:
++    """Why this customer may not get this product, or None when allowed."""
++    owned = _owned(code, facts)
++    if owned:
++        return owned
++    reason = _not_qualified(code, facts, today or date.today())
++    if not reason:
++        return None
++    return Refusal("NOT_QUALIFIED", reason, "Điều 6" if code == "VAB_TD_RENEWAL_VIP" else "Điều 7" if code in _LOANS else "Điều 3")
++
++
++def refused_products(facts: Dict[str, Any]) -> Dict[str, str]:
++    """{product code: reason} for every product this customer may not get now."""
++    out = {}
++    for code in PRODUCTS:
++        no = refusal(code, facts)
++        if no:
++            out[code] = no.reason
++    return out
+--- a/backend/app/modules/customers/sales_block.py
++++ b/backend/app/modules/customers/sales_block.py
+@@ -1,75 +1,182 @@
+ """The one place that decides when Điều 11/12 stops sales to a customer.
+ 
+-Sales stop while an incident is open, for 48 hours after it is closed, and while an ATM still holds the card.
++Kinds of block, the most urgent first:
++  incident  a ticket is open
++  cooling   fewer than 48 hours since a ticket was closed
++  card      an ATM still holds the card
++  followup  nobody has called yet to hear that the customer is satisfied
++
++A ticket is the header of an interaction note: "[TICKET:TS-1 | STATUS:OPEN | SEVERITY:HIGH] free text". Only that header
++counts, so whatever a user types after it changes nothing.
+ """
+ 
+ from __future__ import annotations
+ 
+ import re
+-from datetime import datetime
+-from typing import Any, Dict, Iterable, Optional, Set
++from datetime import datetime, timedelta
++from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+ 
+-_TICKET_RE = re.compile(r"TICKET:([A-Z0-9-]+)")
+-_COOLING_RE = re.compile(r"COOLING_OFF_UNTIL:(\d{4}-\d{2}-\d{2} \d{2}:\d{2})")
++from app.modules.customers.policy_basis import policy_basis
+ 
++COOLING_HOURS = 48
++_TIME = "%Y-%m-%d %H:%M"
++_HEADER_RE = re.compile(r"\s*\[([^\]]*)(?:\]|$)")
++_FINISHED = {"CLOSED", "RESOLVED"}  # any other status still blocks
+ 
++
++def read_header(notes: Any) -> Optional[Dict[str, str]]:
++    """Fields of a ticket header, or None for an ordinary note."""
++    match = _HEADER_RE.match(str(notes or ""))
++    fields = {}
++    for part in match.group(1).split("|") if match else ():
++        key, _, value = part.partition(":")
++        fields[key.strip().upper()] = value.strip()
++    return fields if fields.keys() & {"TICKET", "STATUS"} else None
++
++
++def is_open_note(notes: Any) -> bool:
++    fields = read_header(notes)
++    return fields is not None and fields.get("STATUS", "").upper() not in _FINISHED
++
++
++def _edit_header(notes: str, replaced: Tuple[str, ...], added: str) -> str:
++    match = _HEADER_RE.match(notes)
++    kept = [part.strip() for part in match.group(1).split("|") if part.strip() and not part.strip().upper().startswith(replaced)]
++    return f"[{' | '.join([*kept, added])}]{notes[match.end():]}"
++
++
++def close_header(notes: str, now: datetime) -> str:
++    """The same note with its ticket closed now. Rounded up to a minute so that 48 hours are never cut short."""
++    until = now + timedelta(hours=COOLING_HOURS, minutes=1)
++    return _edit_header(notes, ("STATUS", "COOLING_OFF", "FOLLOWUP_CONFIRMED"), f"STATUS:CLOSED | COOLING_OFF_UNTIL:{until.strftime(_TIME)}")
++
++
++def confirm_header(notes: str, now: datetime) -> str:
++    """The same note, saying that the customer was called and is satisfied."""
++    return _edit_header(notes, ("FOLLOWUP_CONFIRMED",), f"FOLLOWUP_CONFIRMED:{now.strftime(_TIME)}")
++
++
++def _time(text: Optional[str]) -> Optional[datetime]:
++    try:
++        return datetime.strptime(text or "", _TIME)
++    except ValueError:
++        return None
++
++
++def _cooling_end(fields: Dict[str, str]) -> Optional[datetime]:
++    """When the 48 hours after closing end; None when the note does not say when the ticket was closed."""
++    if fields.get("COOLING_OFF_PASSED", "").upper() == "TRUE":
++        return datetime.min
++    if fields.get("COOLING_OFF_UNTIL"):
++        return _time(fields["COOLING_OFF_UNTIL"])
++    closed_on = _time(f"{fields.get('RESOLVED_DATE', '')[:10]} 00:00")
++    return closed_on + timedelta(days=1, hours=COOLING_HOURS) if closed_on else None  # no hour given: from the end of that day
++
++
++def _latest(*times: Optional[datetime]) -> Optional[datetime]:
++    return max((t for t in times if t), default=None)
++
++
++def tickets(rows: Iterable[Dict[str, Any]], now: datetime) -> List[Dict[str, Any]]:
++    """Tickets of one customer, in the order of the notes. Notes with the same code are one ticket.
++
++    `kind` says how the ticket blocks sales (see the top of this file), or None when it is over.
++    """
++    found: Dict[str, Dict[str, Any]] = {}
++    for row in rows:
++        fields = read_header(row.get("notes"))
++        if fields is None:
++            continue
++        # A ticket without a code gets one from its note, so that it can still be chosen and closed
++        code = fields.get("TICKET", "").upper() or f"IH-{row.get('interaction_id', '')}"
++        ticket = found.setdefault(
++            code, {"ticket_id": code, "purpose": row.get("purpose"), "rows": [], "unfinished": False, "cooling_end": None, "confirmed": None}
++        )
++        ticket["rows"].append(row)
++        ticket["unfinished"] = ticket["unfinished"] or is_open_note(row.get("notes"))
++        ticket["cooling_end"] = _latest(ticket["cooling_end"], _cooling_end(fields))
++        ticket["confirmed"] = _latest(ticket["confirmed"], _time(fields.get("FOLLOWUP_CONFIRMED")))
++    for ticket in found.values():
++        end, confirmed = ticket["cooling_end"], ticket["confirmed"]
++        ticket["kind"] = (
++            "incident" if ticket["unfinished"] or end is None
++            else "cooling" if end > now
++            else "followup" if confirmed is None or confirmed < end  # a call made before the ticket was closed again is void
++            else None
++        )
++    return list(found.values())
++
++
++def _name(ticket: Dict[str, Any]) -> str:
++    """Điều 11 is about incidents; a XM- ticket only asks to find out whether there was one."""
++    return f"{'phiếu xác minh' if _to_verify(ticket) else 'sự cố'} {ticket['ticket_id']}"
++
++
++def _to_verify(ticket: Dict[str, Any]) -> bool:
++    return ticket["ticket_id"].startswith("XM-")
++
++
+ def evaluate(incidents: Iterable[Dict[str, Any]], card_retained: bool, now: Optional[datetime] = None) -> Dict[str, Any]:
+     """Sales state of one customer from the incident notes, newest first."""
+     now = now or datetime.now()
+-    opened = None
+-    open_count = ready_count = 0
+-    cooling_until, cooling_ticket = None, ""
+-    for row in incidents:
+-        notes = str(row.get("notes") or "")
+-        ticket = _TICKET_RE.search(notes)
+-        ticket_id = ticket.group(1) if ticket else ""
+-        if "STATUS:OPEN" in notes:
+-            open_count += 1
+-            opened = opened or {"ticket": ticket_id, "purpose": row.get("purpose")}
+-        if "COOLING_OFF_PASSED:TRUE" in notes:
+-            ready_count += 1
+-        cooling = _COOLING_RE.search(notes)
+-        if cooling:
+-            until = datetime.strptime(cooling.group(1), "%Y-%m-%d %H:%M")
+-            if until <= now:
+-                ready_count += 1
+-            elif cooling_until is None or until > cooling_until:
+-                cooling_until, cooling_ticket = until, ticket_id
++    found = tickets(incidents, now)
++    opened = sorted((t for t in found if t["kind"] == "incident"), key=lambda t: (not t["unfinished"], _to_verify(t)))
++    cooling = max((t for t in found if t["kind"] == "cooling"), key=lambda t: t["cooling_end"], default=None)
++    waiting = [t for t in found if t["kind"] == "followup"]
++    until = cooling["cooling_end"] if cooling else None
+ 
++    retained = "Thẻ còn bị giữ tại ATM"
++    kind = reason = None
+     if opened:
+-        reason = f"Sự cố đang mở {opened['ticket']}".strip()
+-    elif cooling_until:
+-        reason = f"Chờ đủ 48 giờ sau sự cố {cooling_ticket}".strip() + f" (đến {cooling_until:%d/%m/%Y %H:%M})"
++        kind, code = "incident", opened[0]["ticket_id"]
++        if not opened[0]["unfinished"]:
++            reason = f"Phiếu {code} đã đóng nhưng thiếu giờ đóng nên chưa tính được 48 giờ"
++        elif _to_verify(opened[0]):
++            reason = f"Chặn thận trọng trong lúc xác minh phiếu {code}"
++        else:
++            reason = f"Sự cố đang mở {code}"
++    elif cooling:
++        kind, wait = "cooling", f"đủ 48 giờ sau {_name(cooling)} (đến {until:%d/%m/%Y %H:%M})"
++        reason = f"{retained}, và phải chờ {wait}" if card_retained else f"Chờ {wait}"
+     elif card_retained:
+-        reason = "Thẻ còn bị giữ tại ATM"
+-    else:
+-        reason = None
++        kind, reason = "card", retained
++    elif waiting:
++        kind, reason = "followup", f"Chờ gọi hỏi thăm sau {', '.join(map(_name, waiting))}"
+     return {
+-        "sales_suppressed": int(reason is not None),
++        "sales_suppressed": int(kind is not None),
++        "sales_block_kind": kind,
+         "sales_block_reason": reason,
+-        "open_incident_count": open_count,
+-        "open_ticket_id": (opened["ticket"] or None) if opened else None,
+-        "open_incident_purpose": opened["purpose"] if opened else None,
+-        "cooling_off_until": cooling_until.strftime("%Y-%m-%d %H:%M") if cooling_until else None,
+-        "post_incident_ready": ready_count,
++        "policy_basis": policy_basis(kind),
++        "open_incident_count": len(opened),
++        "open_ticket_id": opened[0]["ticket_id"] if opened else None,
++        "open_incident_purpose": opened[0]["purpose"] if opened else None,
++        "cooling_off_until": until.strftime(_TIME) if until else None,
++        "post_incident_ready": len(waiting),
+         "has_retained_card": int(card_retained),
+     }
+ 
+ 
+-def load_sales_blocks(conn: Any, cif: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+-    """State of every customer with an incident or a retained card; others are free to sell to."""
+-    params = {"cif": str(cif) if cif is not None else None}
+-    incidents: Dict[str, list] = {}
++def _ticket_rows(conn: Any, cif: Optional[str]) -> Dict[str, List[Dict[str, Any]]]:
++    by_cif: Dict[str, List[Dict[str, Any]]] = {}
+     for row in conn.execute(
+-        """
+-        SELECT cif, purpose, notes FROM interaction_history
+-        WHERE (notes LIKE '%%STATUS:OPEN%%' OR notes LIKE '%%COOLING_OFF_%%')
+-          AND (%(cif)s::text IS NULL OR cif = %(cif)s)
++        r"""
++        SELECT interaction_id, cif, interaction_date, purpose, notes FROM interaction_history
++        WHERE notes ~* '^\s*\[[^]]*(TICKET|STATUS)\s*:' AND (%(cif)s::text IS NULL OR cif = %(cif)s)
+         ORDER BY interaction_date DESC, interaction_id DESC
+         """,
+-        params,
++        {"cif": str(cif) if cif is not None else None},
+     ).fetchall():
+-        incidents.setdefault(str(row["cif"]), []).append(dict(row))
++        by_cif.setdefault(str(row["cif"]), []).append(dict(row))
++    return by_cif
++
++
++def load_tickets(conn: Any, cif: str) -> List[Dict[str, Any]]:
++    return tickets(_ticket_rows(conn, cif).get(str(cif), []), datetime.now())
++
++
++def load_sales_blocks(conn: Any, cif: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
++    """State of every customer with an incident or a retained card; others are free to sell to."""
++    incidents = _ticket_rows(conn, cif)
+     retained = {
+         str(row["cif"])
+         for row in conn.execute(
+@@ -77,7 +184,7 @@
+             SELECT DISTINCT cif FROM card_account
+             WHERE status = 'LOCKED_ATM_RETAINED' AND (%(cif)s::text IS NULL OR cif = %(cif)s)
+             """,
+-            params,
++            {"cif": str(cif) if cif is not None else None},
+         ).fetchall()
+     }
+     now = datetime.now()
+--- a/backend/app/modules/customers/service.py
++++ b/backend/app/modules/customers/service.py
+@@ -10,6 +10,7 @@
+ from app.modules.customers.aidp import AidpSource
+ from app.modules.customers.gold import GoldRepository
+ from app.modules.identity.grants import GrantService
++from app.modules.identity.pii import can_view_pii, for_viewer
+ from services.c360_enrichment import build_customer_360_extras, make_csv_bytes
+ from services.db import pg_connect
+ 
+@@ -153,9 +154,9 @@
+                 or q in str(r["full_name"]).lower()
+                 or q in str(r["branch_name"]).lower()
+                 or q in str(r["next_best_offer"]).lower()
+-                or q in str(r.get("phone") or "").lower()
+-                or q in str(r.get("email") or "").lower()
+                 or q in str(r.get("rm_name") or "").lower()
++                # Matching hidden data would let the user guess it digit by digit
++                or can_view_pii(grant) and (q in str(r.get("phone") or "").lower() or q in str(r.get("email") or "").lower())
+             ):
+                 continue
+             filtered.append(self.apply_security(r, grant))
+@@ -242,7 +243,7 @@
+             "reconciled_at": self.aidp.last_sync_at or datetime.now().strftime("%Y-%m-%d %H:%M"),
+         }
+ 
+-        return {
++        return for_viewer({
+             "user": grant,
+             "profile": profile,
+             "reconciliation": reconciliation,
+@@ -254,11 +255,13 @@
+             "offers": offers,
+             "leads": cust_leads,
+             **extras,
+-        }, None
++        }, grant), None
+ 
+     def bulk_note(self, cifs: List[str], note: str, username: str) -> Dict[str, Any]:
+         grant = self.grants.get_grant(username)
+         today = datetime.now().strftime("%Y-%m-%d")
++        if note.lstrip().startswith("["):
++            note = f"Ghi chú: {note}"  # a leading "[...]" is a ticket header, which only the system writes
+         count = 0
+         with pg_connect() as conn:
+             next_id = int(conn.execute("SELECT COALESCE(MAX(interaction_id), 90000) + 1 AS next_id FROM interaction_history").fetchone()["next_id"])
+--- a/backend/app/modules/identity/pii.py
++++ b/backend/app/modules/identity/pii.py
+@@ -0,0 +1,65 @@
++"""Hides contact data in free text from users who may not see it (Điều 13): 0912***678, 0010****5678, ***@domain."""
++
++from __future__ import annotations
++
++import re
++from typing import Any, Dict
++
++_GAP = r"[ .\-()]{0,3}"  # how people group digits: 0912 345 678, (024) 3826-1234
++_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
++_CARD = re.compile(r"(?<!\d)(?:\d{4}[ -]?){3}\d{4}(?!\d)")
++_CCCD = re.compile(rf"(?<!\d)0(?:{_GAP}\d){{11}}(?!\d)")
++_CMND = re.compile(r"((?:CMND|CMT|chứng minh)\D{0,20}?)(\d(?:[ .]?\d){8})(?!\d)", re.I)  # 9 digits alone may be an amount
++_PHONE = re.compile(
++    rf"(?<!\d)\(?(?:\+84{_GAP}0?|0{_GAP})(?:[35789](?:{_GAP}\d){{8}}|2(?:{_GAP}\d){{9}})(?!\d)"
++    r"|(?<!\d)84[35789]\d{8}(?!\d)"  # without "+" only when written together: 84.912.345.678 is an amount
++)
++_DATE = re.compile(r"\d{1,2}[ .-]+\d{1,2}[ .-]+(?:19|20)\d\d(?!\d)")  # "05-12-2026 08:30" also has ten digits
++_CODE_KEY = re.compile(r"(^|_)(id|cif|code)$")
++
++
++def _digits(text: str) -> str:
++    return re.sub(r"\D", "", text)
++
++
++def _hide_phone(match: re.Match) -> str:
++    found = match.group(0)
++    if _DATE.match(found):
++        return found
++    number = _digits(found)
++    if number.startswith("84"):
++        number = "0" + number[2:].lstrip("0")
++    opening = "(" if found.startswith("(") and ")" not in found else ""  # "(0987654321)" keeps its brackets
++    return f"{opening}{number[:4]}***{number[-3:]}"
++
++
++def _hide_cccd(match: re.Match) -> str:
++    found, number = match.group(0), _digits(match.group(0))
++    return found if _DATE.match(found) else f"{number[:4]}****{number[-4:]}"
++
++
++def mask_text(text: str) -> str:
++    text = _EMAIL.sub(r"***@\1", text)
++    text = _CARD.sub(lambda m: f"{m.group(0)[:4]}****{m.group(0)[-4:]}", text)
++    text = _CCCD.sub(_hide_cccd, text)
++    text = _CMND.sub(lambda m: f"{m.group(1)}****{_digits(m.group(2))[-3:]}", text)
++    return _PHONE.sub(_hide_phone, text)
++
++
++def can_view_pii(grant: Dict[str, Any]) -> bool:
++    return int(grant.get("can_view_pii") or 0) == 1
++
++
++def for_viewer(value: Any, grant: Dict[str, Any]) -> Any:
++    """The same data for a user with PII access; for anyone else every text in it is masked, except IDs and codes."""
++    return value if can_view_pii(grant) else _mask(value)
++
++
++def _mask(value: Any) -> Any:
++    if isinstance(value, str):
++        return mask_text(value)
++    if isinstance(value, list):
++        return [_mask(item) for item in value]
++    if isinstance(value, dict):
++        return {key: item if _CODE_KEY.search(str(key)) else _mask(item) for key, item in value.items()}
++    return value
+--- a/backend/app/modules/sales/alerts.py
++++ b/backend/app/modules/sales/alerts.py
+@@ -9,6 +9,7 @@
+ from app.modules.customers.gold import GoldRepository
+ from app.modules.customers.service import CustomerService
+ from app.modules.identity.grants import GrantService
++from app.modules.identity.pii import for_viewer
+ from services.db import pg_connect
+ 
+ 
+@@ -124,7 +125,7 @@
+             rows = [r for r in rows if r.get("branch_id") == grant["branch_id"]]
+         if cif:
+             rows = [r for r in rows if str(r.get("cif")) == str(cif)]
+-        return rows
++        return for_viewer(rows, grant)
+ 
+     def list_rm_alerts(self, username: str) -> Dict[str, Any]:
+         grant = self.grants.get_grant(username)
+@@ -140,7 +141,7 @@
+         unread_count = sum(1 for r in rows if r.get("status") == "UNREAD")
+         handled_count = sum(1 for r in rows if r.get("status") == "HANDLED")
+         return {
+-            "alerts": rows,
++            "alerts": for_viewer(rows, grant),
+             "unread_count": unread_count,
+             "total": len(rows),
+             "handled_count": handled_count,
+--- a/backend/app/modules/sales/leads.py
++++ b/backend/app/modules/sales/leads.py
+@@ -9,9 +9,12 @@
+ 
+ from app.modules.audit.service import AuditService
+ from app.modules.care.service import CareService
++from app.modules.customers.policy_basis import citation
++from app.modules.customers.product_rules import PRODUCTS, load_facts, product_name, product_need, refusal
+ from app.modules.customers.sales_block import blocked_cifs, sales_block
+ from app.modules.customers.service import CustomerService
+ from app.modules.identity.grants import GrantService
++from app.modules.identity.pii import for_viewer
+ from services.c360_enrichment import make_csv_bytes
+ from services.db import pg_connect
+ 
+@@ -29,10 +32,6 @@
+         "REVERSED": [],
+     }
+     _TX_REF_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{3,39}$")
+-    CARD_PRODUCT_MATCH_MAP = {
+-        "VAB_VISA_PLATINUM": ("visa platinum", "Thẻ tín dụng quốc tế VietABank Visa Platinum"),
+-        "VAB_VISA_CLASSIC": ("visa classic", "Thẻ tín dụng VietABank Visa Classic"),
+-    }
+     MAX_OPEN_LEADS_PER_CUSTOMER = 3
+ 
+     def __init__(self, grants: GrantService, audit: AuditService, customers: CustomerService, care: CareService) -> None:
+@@ -105,120 +104,105 @@
+             item["is_suppressed"] = str(item.get("cif") or "") in suppressed_cifs
+             item["allowed_next_statuses"] = self._allowed_next_for_role(item.get("status"), role_name)
+             out.append(item)
+-        return out
++        return for_viewer(out, grant)
+ 
+     def check_lead_eligibility(
+         self, cif: str, product_code: str, username: str
+     ) -> Dict[str, Any]:
+-        """Authoritative 3-rule Banking Lead Governance check (live PostgreSQL):
+-        0. Branch RLS + Live Điều 11 compliance
+-        1. Duplicate open Lead for same (cif, product_code)
+-        2. Already owns active card product (for single-instance card products)
+-        3. Contact Policy: max 3 open leads per customer + soft warning if 1..2 other open leads exist
+-        """
++        """Whether this user may create this Lead now: branch, sales block (Điều 11, 12), then the product."""
+         grant, rec, err = self.customers.assert_visible(cif, username)
+         if err:
+             code = "FORBIDDEN" if str(err).startswith("FORBIDDEN") else "NOT_FOUND"
+             return {"eligible": False, "code": code, "message": err}
+ 
+         comp, _ = self.care.check_live_compliance(cif, username)
+-        if comp and int(comp.get("sales_suppressed") or 0) == 1:
+-            block_reason = comp.get("sales_block_reason") or "Sự cố chưa xử lý xong"
++        if comp and comp["sales_block_kind"]:
++            basis = comp["policy_basis"]
+             return {
+                 "eligible": False,
+                 "code": "BLOCKED_ARTICLE_11",
+-                "rule": "Chặn bán theo Điều 11",
++                "rule": f"Chặn bán theo {basis['article']} {basis['clause']}",
+                 "cif": str(cif),
+                 "full_name": rec["full_name"],
+-                "ticket_id": comp.get("open_ticket_id") or "",
+-                "reason": comp.get("open_incident_purpose") or block_reason,
++                "ticket_id": comp["open_ticket_id"] or "",
++                "reason": comp["open_incident_purpose"] or comp["sales_block_reason"],
++                "sales_block_kind": comp["sales_block_kind"],
++                "policy_basis": basis,
+                 "message": (
+-                    f"TẠM DỪNG CHÀO BÁN: Khách hàng CIF {cif} ({rec['full_name']}) "
+-                    f"chưa được chào bán. Lý do: {block_reason}. "
+-                    "Hệ thống chặn tạo Lead bán hàng cho tới khi sự cố được xử lý xong và qua 48 giờ hạ nhiệt."
++                    f"TẠM DỪNG CHÀO BÁN: Khách hàng CIF {cif} ({rec['full_name']}) chưa được chào bán. "
++                    f"{comp['sales_block_reason']}. {citation(comp['sales_block_kind'])}"
+                 ),
+             }
+ 
+-        eff_code = str(product_code or "").strip().upper()
+         with pg_connect() as conn:
+-            # Rule 3: Check if customer ALREADY owns an active card of this exact product
+-            if eff_code in self.CARD_PRODUCT_MATCH_MAP:
+-                needle, label = self.CARD_PRODUCT_MATCH_MAP[eff_code]
+-                active_cards = conn.execute(
+-                    "SELECT card_id, card_type, status FROM card_account WHERE cif = %s AND UPPER(status) = 'ACTIVE'",
+-                    (str(cif),),
+-                ).fetchall()
+-                for c in active_cards:
+-                    if needle in str(c.get("card_type") or "").lower():
+-                        return {
+-                            "eligible": False,
+-                            "code": "ALREADY_OWNED",
+-                            "rule": "Đã sở hữu sản phẩm",
+-                            "cif": str(cif),
+-                            "full_name": rec["full_name"],
+-                            "ticket_id": c["card_id"],
+-                            "reason": f"Khách hàng đang sở hữu thẻ {c['card_type']} ở trạng thái hoạt động",
+-                            "message": (
+-                                f"KHÔNG TẠO LEAD TRÙNG SẢN PHẨM: Khách hàng {rec['full_name']} (CIF {cif}) "
+-                                f"hiện đã sở hữu {c['card_type']} (Mã thẻ {c['card_id']}) đang hoạt động. "
+-                                "Vui lòng chuyển sang tư vấn nâng hạn mức hoặc sản phẩm bán chéo khác."
+-                            ),
+-                        }
++            return self._check_product(conn, rec, product_code)
+ 
+-            # Rule 1: Duplicate open Lead for same (cif, product_code)
+-            open_leads = conn.execute(
+-                """
+-                SELECT lead_id, product_code, product_name, status, created_by, created_at
+-                FROM leads
+-                WHERE cif = %s
+-                  AND status NOT IN ('CLOSED', 'CANCELLED', 'REJECTED', 'CONVERTED', 'REVERSED')
+-                ORDER BY created_at DESC
+-                """,
+-                (str(cif),),
+-            ).fetchall()
++    def _check_product(self, conn: Any, rec: Dict[str, Any], product_code: str) -> Dict[str, Any]:
++        """Product conditions (Điều 3-7), one open Lead per need and the cap on open Leads."""
++        cif, code = str(rec["cif"]), str(product_code or "").strip().upper()
++
++        def no(why: str, rule: str, reason: str, message: str, ref: str = "", **more: Any) -> Dict[str, Any]:
++            return {
++                "eligible": False, "code": why, "rule": rule, "cif": cif, "full_name": rec["full_name"],
++                "ticket_id": ref, "reason": reason, "message": message, **more,
++            }
++
++        if code not in PRODUCTS:
++            reason = f"Mã sản phẩm '{code}' không có trong danh mục"
++            return no("UNKNOWN_PRODUCT", "Danh mục sản phẩm", reason, f"KHÔNG TẠO LEAD: {reason}.")
++
++        refused = refusal(code, load_facts(conn, cif)[cif])
++        if refused:
++            owned = refused.code == "ALREADY_OWNED"
++            return no(
++                refused.code,
++                "Đã sở hữu sản phẩm" if owned else f"Điều kiện sản phẩm ({refused.article})",
++                refused.reason,
++                f"{'KHÔNG TẠO LEAD TRÙNG SẢN PHẨM' if owned else 'CHƯA ĐỦ ĐIỀU KIỆN'}: {rec['full_name']} (CIF {cif}), "
++                f"{product_name(code, rec['segment'])}. {refused.reason} ({refused.article}).",
++                refused.ref,
++            )
+ 
++        open_leads = conn.execute(
++            """
++            SELECT lead_id, product_code, product_name, status, created_by, created_at
++            FROM leads
++            WHERE cif = %s
++              AND status NOT IN ('CLOSED', 'CANCELLED', 'REJECTED', 'CONVERTED', 'REVERSED')
++            ORDER BY created_at DESC
++            """,
++            (cif,),
++        ).fetchall()
++
+         same_prod = next(
+-            (l for l in open_leads if str(l.get("product_code") or "").upper() == eff_code),
++            (l for l in open_leads if product_need(str(l.get("product_code") or "").upper()) == product_need(code)),
+             None,
+         )
+         if same_prod:
+-            return {
+-                "eligible": False,
+-                "code": "DUPLICATE_OPEN_LEAD",
+-                "rule": "Chống trùng Lead mở",
+-                "cif": str(cif),
+-                "full_name": rec["full_name"],
+-                "ticket_id": same_prod["lead_id"],
+-                "existing_lead": dict(same_prod),
+-                "reason": (
+-                    f"Đã có Lead mở {same_prod['lead_id']} cho {same_prod['product_name']} "
+-                    f"(tạo bởi {same_prod['created_by']} lúc {same_prod['created_at']})"
+-                ),
+-                "message": (
+-                    f"TRÙNG LEAD ĐANG MỞ: Khách hàng {rec['full_name']} (CIF {cif}) hiện đã có Lead "
+-                    f"{same_prod['lead_id']} cho sản phẩm '{same_prod['product_name']}' "
+-                    f"(tạo bởi {same_prod['created_by']} ngày {same_prod['created_at']}). "
+-                    "Vui lòng cập nhật trên Lead hiện có thay vì tạo trùng."
+-                ),
+-            }
++            return no(
++                "DUPLICATE_OPEN_LEAD",
++                "Chống trùng Lead mở",
++                f"Đã có Lead mở {same_prod['lead_id']} cho {same_prod['product_name']} "
++                f"(tạo bởi {same_prod['created_by']} lúc {same_prod['created_at']})",
++                f"TRÙNG LEAD ĐANG MỞ: Khách hàng {rec['full_name']} (CIF {cif}) hiện đã có Lead "
++                f"{same_prod['lead_id']} cho sản phẩm '{same_prod['product_name']}' "
++                f"(tạo bởi {same_prod['created_by']} ngày {same_prod['created_at']}). "
++                "Vui lòng cập nhật trên Lead hiện có thay vì tạo trùng.",
++                same_prod["lead_id"],
++                existing_lead=dict(same_prod),
++            )
+ 
+-        # Rule 2: Contact Policy (Max 3 open leads / customer across all products)
+         if len(open_leads) >= self.MAX_OPEN_LEADS_PER_CUSTOMER:
+             existing_ids = ", ".join(l["lead_id"] for l in open_leads[:3])
+-            return {
+-                "eligible": False,
+-                "code": "CONTACT_POLICY_LIMIT",
+-                "rule": "Contact Policy (Trần 3 Lead mở)",
+-                "cif": str(cif),
+-                "full_name": rec["full_name"],
+-                "ticket_id": existing_ids,
+-                "reason": f"Khách hàng đã đạt trần {self.MAX_OPEN_LEADS_PER_CUSTOMER} Lead đang mở ({existing_ids})",
+-                "message": (
+-                    f"VƯỢT TRẦN CONTACT POLICY: Khách hàng {rec['full_name']} (CIF {cif}) "
+-                    f"hiện đã có {len(open_leads)} Lead đang mở ({existing_ids}). "
+-                    "Vui lòng xử lý hoặc đóng bớt Lead cũ trước khi tạo thêm để tránh gọi chào dồn dập."
+-                ),
+-            }
++            return no(
++                "CONTACT_POLICY_LIMIT",
++                "Contact Policy (Trần 3 Lead mở)",
++                f"Khách hàng đã đạt trần {self.MAX_OPEN_LEADS_PER_CUSTOMER} Lead đang mở ({existing_ids})",
++                f"VƯỢT TRẦN CONTACT POLICY: Khách hàng {rec['full_name']} (CIF {cif}) "
++                f"hiện đã có {len(open_leads)} Lead đang mở ({existing_ids}). "
++                "Vui lòng xử lý hoặc đóng bớt Lead cũ trước khi tạo thêm để tránh gọi chào dồn dập.",
++                existing_ids,
++            )
+ 
+         contact_warning = None
+         if open_leads:
+@@ -231,9 +215,11 @@
+         return {
+             "eligible": True,
+             "code": "OK",
+-            "cif": str(cif),
++            "cif": cif,
+             "full_name": rec["full_name"],
+             "branch_id": rec["branch_id"],
++            "product_code": code,
++            "product_name": product_name(code, rec["segment"]),
+             "open_leads_count": len(open_leads),
+             "contact_warning": contact_warning,
+         }
+@@ -251,7 +237,7 @@
+         if err:
+             return None, err
+         profile = detail["profile"]
+-        eff_prod_code = (product_code or profile["next_best_offer_code"] or "").strip()
++        eff_prod_code = (product_code or profile["next_best_offer_code"] or "").strip().upper()
+         eff_prod_name = (product_name or profile["next_best_offer"] or "").strip()
+ 
+         if request_id:
+@@ -280,7 +266,7 @@
+                 block = sales_block(conn, cif)
+                 if block["sales_suppressed"]:
+                     conn.rollback()
+-                    return None, f"CONFLICT: {block['sales_block_reason']}. Đã chặn tạo Lead."
++                    return None, f"CONFLICT: Đã chặn tạo Lead. {block['sales_block_reason']}. {citation(block['sales_block_kind'])}"
+                 sla_deadline = (datetime.now() + timedelta(hours=48)).strftime("%Y-%m-%d %H:%M:%S")
+                 conn.execute(
+                     """
+@@ -296,8 +282,8 @@
+                         profile["full_name"],
+                         profile["branch_id"],
+                         profile["rm_name"],
+-                        eff_prod_code,
+-                        eff_prod_name,
++                        elig["product_code"],
++                        elig["product_name"],
+                         profile["next_best_action"],
+                         "CONFIRMED_BY_RM",
+                         notes or profile["rm_action_guidance"],
+@@ -379,7 +365,7 @@
+             if st in ("CONTACTED", "INTERESTED", "SUBMITTED", "CONVERTED"):
+                 block = sales_block(conn, cif)
+                 if block["sales_suppressed"]:
+-                    return None, f"CONFLICT: Tạm dừng bán hàng. {block['sales_block_reason']}."
++                    return None, f"CONFLICT: Tạm dừng bán hàng. {block['sales_block_reason']}. {citation(block['sales_block_kind'])}"
+ 
+             revenue_delta = 0.0
+             new_revenue = float(lead.get("revenue_vnd") or 0)
+@@ -514,7 +500,7 @@
+             }]
+         for e in evs:
+             e["actor_name"] = actor_names.get(e.get("actor")) or e.get("actor")
+-        return {"lead": lead, "events": evs}, None
++        return for_viewer({"lead": lead, "events": evs}, grant), None
+ 
+     def set_lead_callback(
+         self, lead_id: str, callback_at: str, note: str, username: str
+--- a/backend/app/modules/sales/opportunities.py
++++ b/backend/app/modules/sales/opportunities.py
+@@ -4,7 +4,9 @@
+ 
+ from typing import Any, Dict, List, Tuple
+ 
++from app.modules.customers.product_rules import product_name
+ 
++
+ OPP_GROUP_META = [
+     ("Deposit", "Deposit", "Tái tục / gửi mới", "#0f9d68", "#e3f6ee"),
+     ("CASA", "Tăng CASA", "Số dư KKH", "#0d9488", "#dff5f2"),
+@@ -30,6 +32,8 @@
+     rating = str(r.get("credit_rating") or "")
+     nbo_code = str(r.get("next_best_offer_code") or "")
+     base_score = int(r.get("propensity_score") or 72)
++    refused = r.get("refused_products") or {}  # the Lead check refuses these, so they are not opportunities
++    renewal = "VAB_TD_ONLINE" if "VAB_TD_RENEWAL_VIP" in refused else "VAB_TD_RENEWAL_VIP"
+ 
+     def _make(
+         pg: str,
+@@ -60,12 +64,8 @@
+     if not is_sup:
+         # 1. Deposit
+         if nbo_code in ("VAB_TD_RENEWAL_VIP", "VAB_TD_ONLINE") or is_mat:
+-            dep_code = "VAB_TD_RENEWAL_VIP" if is_mat else "VAB_TD_ONLINE"
+-            dep_rec = (
+-                "Gói Tái tục Tiết kiệm Ưu đãi Priority"
+-                if is_mat
+-                else "Tiết kiệm Trực tuyến VietABank EzMobile"
+-            )
++            dep_code = renewal if is_mat else "VAB_TD_ONLINE"
++            dep_rec = product_name(dep_code)
+             dep_score = max(base_score, 88) if is_mat else base_score
+             dep_driver = (
+                 f"Sổ tiết kiệm đáo hạn sau {days_mat} ngày · AUM {assets_bn} tỷ"
+@@ -95,8 +95,6 @@
+         if nbo_code in ("VAB_VISA_PLATINUM", "VAB_VISA_CLASSIC", "VAB_CREDIT_LIMIT_UP"):
+             if is_mat:
+                 card_driver = f"Sổ tiết kiệm đáo hạn sau {days_mat} ngày · AUM {assets_bn} tỷ"
+-            elif int(r.get("post_incident_ready") or 0) > 0:
+-                card_driver = "Đã qua 48h hạ nhiệt sau sự cố · Đủ ĐK mở lại tư vấn"
+             elif nbo_code == "VAB_CREDIT_LIMIT_UP":
+                 card_driver = f"Chi tiêu thẻ đạt {round(float(r.get('max_card_utilization') or 0) * 100)}% hạn mức · Hạng {rating}"
+             elif nbo_code == "VAB_VISA_PLATINUM":
+@@ -107,14 +105,13 @@
+             opps.append(_make("Thẻ", nbo_code, r["next_best_offer"], base_score, card_driver, card_prio))
+ 
+         # 4. Loan
+-        if int(r.get("loan_count") or 0) == 0 and seg in ("Priority", "Affluent", "SME"):
+-            loan_rec = "Gói Vay Vốn lưu động SME" if seg == "SME" else "Gói Vay Tiêu dùng / Mua nhà Ưu đãi"
++        if int(r.get("loan_count") or 0) == 0 and seg in ("Priority", "Affluent", "SME") and "VAB_LOAN_FLEX" not in refused:
+             loan_score = max(62, min(90, base_score - 6))
+             opps.append(
+                 _make(
+                     "Vay",
+                     "VAB_LOAN_FLEX",
+-                    loan_rec,
++                    product_name("VAB_LOAN_FLEX", seg),
+                     loan_score,
+                     f"KH {seg} hạng {rating} · Chưa phát sinh dư nợ vay",
+                     "High" if loan_score >= 84 else "Medium",
+@@ -122,7 +119,7 @@
+             )
+ 
+         # 5. Insurance (Bancassurance)
+-        if float(r.get("insurance_million") or 0) == 0 and seg in ("Priority", "Affluent"):
++        if float(r.get("insurance_million") or 0) == 0 and seg in ("Priority", "Affluent") and "VAB_BANCASSURANCE" not in refused:
+             ins_score = max(64, min(91, base_score - 4))
+             opps.append(
+                 _make(
+@@ -141,7 +138,7 @@
+             _make(
+                 "Retention",
+                 "SUPPRESSED_NO_OFFER",
+-                "Chăm sóc giữ chân · Xử lý sự cố trước khi bán",
++                "Gọi hỏi thăm sau sự cố trước khi bán" if r.get("sales_block_kind") == "followup" else "Chăm sóc giữ chân · Xử lý sự cố trước khi bán",
+                 0,
+                 f"{r.get('sales_block_reason') or 'Có sự cố'} · Tạm dừng chào bán",
+                 "High",
+@@ -152,8 +149,8 @@
+         opps.append(
+             _make(
+                 "Retention",
+-                "VAB_TD_RENEWAL_VIP",
+-                "Gói Tái tục Tiết kiệm Ưu đãi Priority",
++                renewal,
++                product_name(renewal),
+                 max(base_score, 90),
+                 f"Sổ tiết kiệm đáo hạn sau {days_mat} ngày · Cần gọi giữ chân tái tục",
+                 "High",
+--- a/backend/app/modules/sales/portfolio.py
++++ b/backend/app/modules/sales/portfolio.py
+@@ -123,7 +123,7 @@
+                     "segment": cust["segment"],
+                     "branch_id": cust["branch_id"],
+                     "reason": (
+-                        f"Lead {ld['lead_id']} · Tạm dừng do sự cố"
++                        f"Lead {ld['lead_id']} · {cust['sales_block_reason'] or 'Tạm dừng do sự cố'}"
+                         if is_paused
+                         else f"Lịch gọi lại {str(ld['callback_at'])[:16]} · Lead {ld['lead_id']}"
+                         if has_cb
+@@ -133,7 +133,9 @@
+                     "type_label": "Lịch hẹn Lead",
+                     "priority": "High" if (sla_st in ("OVERDUE", "DUE_SOON") or has_cb) else "Medium",
+                     "nba": (
+-                        "Tạm dừng gọi bán — Xử lý sự cố trước"
++                        "Tạm dừng gọi bán — Gọi hỏi thăm trước"
++                        if cust["sales_block_kind"] == "followup"
++                        else "Tạm dừng gọi bán — Xử lý sự cố trước"
+                         if is_paused
+                         else f"Theo dõi {ld['product_name']}"
+                     ),
+@@ -145,7 +147,25 @@
+ 
+         for r in rows:
+             item = None
+-            if r["sales_suppressed"] == 1:
++            if r["sales_block_kind"] == "followup":
++                key = f"today:followup:{r['cif']}"
++                item = {
++                    "item_key": key,
++                    "cif": r["cif"],
++                    "full_name": r["full_name"],
++                    "segment": r["segment"],
++                    "branch_id": r["branch_id"],
++                    "reason": r["sales_block_reason"],
++                    "type": "followup",
++                    "type_label": "Follow-up",
++                    "priority": "High",
++                    "nba": "Gọi hỏi thăm, khách hài lòng thì mới mở lại tư vấn",
++                    "deadline": "Hôm nay 16:30",
++                    "sla_status": "DUE_SOON",
++                    "sla_label": "Gọi trong hôm nay",
++                    "status": saved_statuses.get(key, "Chưa liên hệ"),
++                }
++            elif r["sales_suppressed"] == 1:
+                 key = f"today:service:{r['cif']}"
+                 item = {
+                     "item_key": key,
+@@ -185,24 +205,6 @@
+                     "sla_label": f"Còn {r['days_to_next_maturity']} ngày",
+                     "status": saved_statuses.get(key, "Chưa liên hệ"),
+                 }
+-            elif int(r.get("post_incident_ready") or 0) > 0:
+-                key = f"today:followup:{r['cif']}"
+-                item = {
+-                    "item_key": key,
+-                    "cif": r["cif"],
+-                    "full_name": r["full_name"],
+-                    "segment": r["segment"],
+-                    "branch_id": r["branch_id"],
+-                    "reason": "Đã qua 48h hạ nhiệt sau sự cố",
+-                    "type": "followup",
+-                    "type_label": "Follow-up",
+-                    "priority": "High",
+-                    "nba": f"Hỏi thăm & mở lại {r['next_best_offer']}",
+-                    "deadline": "Hôm nay 16:30",
+-                    "sla_status": "DUE_SOON",
+-                    "sla_label": "Gọi trong hôm nay",
+-                    "status": saved_statuses.get(key, "Chưa liên hệ"),
+-                }
+             elif int(r.get("propensity_score") or 0) >= 88:
+                 key = f"today:opp:{r['cif']}"
+                 item = {
+--- a/backend/main.py
++++ b/backend/main.py
+@@ -7,7 +7,6 @@
+ 
+ from __future__ import annotations
+ 
+-import json
+ import os
+ import uuid
+ from contextlib import asynccontextmanager
+@@ -106,7 +105,7 @@
+     """
+     1. Rate Limiting (Login brute-force + AI cost DoS protection).
+     2. HttpOnly Cookie / Bearer JWT verification on all protected /api/* routes.
+-    3. Server-side identity binding + PostgreSQL DB-Level RLS ContextVar (`set_rls_branch`).
++    3. Session user on `request.state.user` + PostgreSQL DB-Level RLS ContextVar (`set_rls_branch`).
+     4. HTTP Security Headers on every response.
+     """
+     path = request.url.path
+@@ -173,7 +172,7 @@
+             _apply_security_headers(resp)
+             return resp
+ 
+-    # Bind verified username to query string (anti-spoofing for GET/DELETE endpoints)
++    # Endpoints read the user from the session; the query string is overwritten as a second line of defence
+     q_pairs = [
+         (k, v)
+         for k, v in parse_qsl(request.scope.get("query_string", b"").decode("utf-8"), keep_blank_values=True)
+@@ -182,30 +181,6 @@
+     q_pairs.append(("username", verified_username))
+     request.scope["query_string"] = urlencode(q_pairs).encode("utf-8")
+ 
+-    # Bind verified username to JSON body if present (anti-spoofing for POST/PUT/PATCH endpoints)
+-    if (
+-        request.method in ("POST", "PUT", "PATCH")
+-        and not path.startswith("/api/admin/users")
+-        and not path.startswith("/api/kb/")
+-        and not path.startswith("/api/kbm/")
+-        and "application/json" in (request.headers.get("content-type") or "").lower()
+-    ):
+-        raw_body = await request.body()
+-        if raw_body:
+-            try:
+-                parsed = json.loads(raw_body.decode("utf-8"))
+-                if isinstance(parsed, dict):
+-                    parsed["username"] = verified_username
+-                    new_body = json.dumps(parsed).encode("utf-8")
+-                    request._body = new_body
+-
+-                    async def _receive():
+-                        return {"type": "http.request", "body": new_body, "more_body": False}
+-
+-                    request._receive = _receive
+-            except Exception:
+-                pass
+-
+     # Bind PostgreSQL DB-Level RLS scope for this entire request
+     rls_tok = set_rls_branch(user.get("branch_id", "ALL"))
+     try:
+--- a/backend/routers/agent.py
++++ b/backend/routers/agent.py
+@@ -4,7 +4,7 @@
+ 
+ from typing import Any
+ from deps.auth_deps import require_capability, get_current_user
+-from fastapi import Depends, APIRouter, HTTPException, Query, Request
++from fastapi import Depends, APIRouter, HTTPException, Request
+ 
+ from schemas.requests import (
+     AgentChatRequest,
+@@ -12,6 +12,7 @@
+     AgentPublishRequest,
+     AgentUpsertRequest,
+ )
++from schemas.responses import CurrentUserDTO
+ from services.agent_service import VietABankAgentService
+ 
+ 
+@@ -26,62 +27,63 @@
+ def create_agent_router(data_svc: Any, rag_svc: Any, ai_svc: Any) -> APIRouter:
+     router = APIRouter(prefix="/api/agent", tags=["AI Agent"], dependencies=[Depends(get_current_user)])
+     agent_svc = VietABankAgentService(data_svc, rag_svc, ai_svc)
++    agent_owner = require_capability("manage_own_agent")
+ 
+     @router.get("/catalog")
+-    def get_agent_catalog(username: str = Query("admin_vietabank")):
+-        return agent_svc.get_catalog(username)
++    def get_agent_catalog(user: CurrentUserDTO = Depends(get_current_user)):
++        return agent_svc.get_catalog(user.username)
+ 
+-    @router.get("/agents", dependencies=[Depends(require_capability("manage_own_agent"))])
+-    def list_agents(username: str = Query("admin_vietabank")):
++    @router.get("/agents")
++    def list_agents(user: CurrentUserDTO = Depends(agent_owner)):
+         return {
+-            "agents": agent_svc.registry.list_agents(username, include_drafts=True),
++            "agents": agent_svc.registry.list_agents(user.username, include_drafts=True),
+             "meta": agent_svc.registry.get_builder_meta(),
+-            "user_grant": data_svc.get_grant(username),
++            "user_grant": data_svc.get_grant(user.username),
+         }
+ 
+-    @router.post("/agents", dependencies=[Depends(require_capability("manage_own_agent"))])
+-    def create_agent(req: AgentUpsertRequest):
+-        ag, err = agent_svc.registry.create_agent(req.model_dump(), req.username)
++    @router.post("/agents")
++    def create_agent(req: AgentUpsertRequest, user: CurrentUserDTO = Depends(agent_owner)):
++        ag, err = agent_svc.registry.create_agent(req.model_dump(), user.username)
+         if err:
+             _raise_err(err)
+         return {"agent": ag}
+ 
+-    @router.put("/agents/{agent_id}", dependencies=[Depends(require_capability("manage_own_agent"))])
+-    def update_agent(agent_id: str, req: AgentUpsertRequest):
+-        ag, err = agent_svc.registry.update_agent(agent_id, req.model_dump(), req.username)
++    @router.put("/agents/{agent_id}")
++    def update_agent(agent_id: str, req: AgentUpsertRequest, user: CurrentUserDTO = Depends(agent_owner)):
++        ag, err = agent_svc.registry.update_agent(agent_id, req.model_dump(), user.username)
+         if err:
+             _raise_err(err)
+         return {"agent": ag}
+ 
+-    @router.post("/agents/{agent_id}/publish", dependencies=[Depends(require_capability("manage_own_agent"))])
+-    def publish_agent(agent_id: str, req: AgentPublishRequest):
+-        ag, err = agent_svc.registry.toggle_publish(agent_id, req.status, req.username)
++    @router.post("/agents/{agent_id}/publish")
++    def publish_agent(agent_id: str, req: AgentPublishRequest, user: CurrentUserDTO = Depends(agent_owner)):
++        ag, err = agent_svc.registry.toggle_publish(agent_id, req.status, user.username)
+         if err:
+             _raise_err(err)
+         return {"agent": ag}
+ 
+-    @router.post("/agents/{agent_id}/clone", dependencies=[Depends(require_capability("manage_own_agent"))])
+-    def clone_agent(agent_id: str, username: str = Query("admin_vietabank")):
+-        ag, err = agent_svc.registry.clone_agent(agent_id, username)
++    @router.post("/agents/{agent_id}/clone")
++    def clone_agent(agent_id: str, user: CurrentUserDTO = Depends(agent_owner)):
++        ag, err = agent_svc.registry.clone_agent(agent_id, user.username)
+         if err:
+             _raise_err(err)
+         return {"agent": ag}
+ 
+-    @router.delete("/agents/{agent_id}", dependencies=[Depends(require_capability("manage_own_agent"))])
+-    def delete_agent(agent_id: str, username: str = Query("admin_vietabank")):
+-        ok, err = agent_svc.registry.delete_agent(agent_id, username)
++    @router.delete("/agents/{agent_id}")
++    def delete_agent(agent_id: str, user: CurrentUserDTO = Depends(agent_owner)):
++        ok, err = agent_svc.registry.delete_agent(agent_id, user.username)
+         if err:
+             _raise_err(err)
+         return {"deleted": ok, "agent_id": agent_id}
+ 
+     @router.post("/chat")
+-    def agent_chat(req: AgentChatRequest, request: Request):
++    def agent_chat(req: AgentChatRequest, request: Request, user: CurrentUserDTO = Depends(get_current_user)):
+         from services.gateway import gateway_agent
+         token = gateway_agent.set(req.agent_id)
+         try:
+             return agent_svc.run_turn(
+                 question=req.question,
+-                username=req.username,
++                username=user.username,
+                 agent_id=req.agent_id,
+                 active_cif=req.active_cif,
+                 history=req.history,
+@@ -93,12 +95,12 @@
+             gateway_agent.reset(token)
+ 
+     @router.delete("/session/{session_id}")
+-    def clear_agent_session(session_id: str, username: str = Query("admin_vietabank")):
+-        cleared = agent_svc.conv_mgr.clear_session(session_id, username)
++    def clear_agent_session(session_id: str, user: CurrentUserDTO = Depends(get_current_user)):
++        cleared = agent_svc.conv_mgr.clear_session(session_id, user.username)
+         return {"ok": True, "cleared": cleared, "session_id": session_id}
+ 
+     @router.post("/feedback")
+-    def agent_feedback(req: AgentFeedbackRequest):
+-        return data_svc.record_ai_feedback(req.event_id, req.rating, req.username)
++    def agent_feedback(req: AgentFeedbackRequest, user: CurrentUserDTO = Depends(get_current_user)):
++        return data_svc.record_ai_feedback(req.event_id, req.rating, user.username)
+ 
+     return router
+--- a/backend/routers/customers.py
++++ b/backend/routers/customers.py
+@@ -6,36 +6,30 @@
+ from fastapi import APIRouter, Depends, HTTPException, Query
+ from fastapi.responses import Response
+ 
+-from deps.auth_deps import get_current_user
++from deps.auth_deps import get_current_user, require_capability
+ from schemas.requests import (
+     BulkAssignRmRequest,
+     BulkNoteRequest,
+     CarePlanRequest,
+     CloseIncidentRequest,
++    FollowUpRequest,
+ )
+ from schemas.responses import CurrentUserDTO, CustomerListResponseDTO
+-from services.rbac import has_capability
+ 
+ 
+-def _require_cap(data_svc: Any, username: str, cap: str, msg: str) -> None:
+-    grant = data_svc.get_grant(username)
+-    if not has_capability(grant.get("role_name", ""), cap):
+-        raise HTTPException(status_code=403, detail=f"FORBIDDEN: {msg}")
+-
+-
+ def create_customers_router(data_svc: Any) -> APIRouter:
+     router = APIRouter(prefix="/api", tags=["Dashboard & Customers"])
+ 
+     @router.get("/dashboard")
+     def get_dashboard(
+-        username: str = Query("admin_vietabank"),
+         period: str = Query("12/2026"),
+         branch_id: str = Query("ALL"),
+         branch_ids: Optional[str] = Query(None),
+         region: str = Query("ALL"),
++        user: CurrentUserDTO = Depends(get_current_user),
+     ):
+         return data_svc.get_dashboard(
+-            username,
++            user.username,
+             period=period,
+             branch_id=branch_id,
+             branch_ids=branch_ids,
+@@ -44,11 +38,11 @@
+ 
+     @router.get("/dashboard/export")
+     def export_dashboard(
+-        username: str = Query("admin_vietabank"),
+         period: str = Query("12/2026"),
+         branch_id: str = Query("ALL"),
++        user: CurrentUserDTO = Depends(get_current_user),
+     ):
+-        csv_bytes = data_svc.export_dashboard_csv(username, period=period, branch_id=branch_id)
++        csv_bytes = data_svc.export_dashboard_csv(user.username, period=period, branch_id=branch_id)
+         return Response(
+             content=csv_bytes,
+             media_type="text/csv; charset=utf-8",
+@@ -83,7 +77,6 @@
+ 
+     @router.get("/customers/export")
+     def export_customers(
+-        username: str = Query("admin_vietabank"),
+         cifs: str = Query(""),
+         search: str = Query(""),
+         segment: str = Query("ALL"),
+@@ -91,10 +84,11 @@
+         rm_name: str = Query("ALL"),
+         care_status: str = Query("ALL"),
+         suppressed_only: bool = Query(False),
++        user: CurrentUserDTO = Depends(get_current_user),
+     ):
+         cif_list = [c.strip() for c in cifs.split(",") if c.strip()] if cifs else None
+         csv_bytes = data_svc.export_customers_csv(
+-            username=username,
++            username=user.username,
+             cifs=cif_list,
+             search=search,
+             segment=segment,
+@@ -110,18 +104,26 @@
+         )
+ 
+     @router.post("/customers/bulk-note")
+-    def bulk_note(req: BulkNoteRequest):
+-        _require_cap(data_svc, req.username, "create_smart_note", "Vai trò của bạn không có quyền ghi chú hàng loạt.")
+-        return data_svc.bulk_note(req.cifs, req.note, req.username)
++    def bulk_note(
++        req: BulkNoteRequest,
++        user: CurrentUserDTO = Depends(
++            require_capability("create_smart_note", "Vai trò của bạn không có quyền ghi chú hàng loạt.")
++        ),
++    ):
++        return data_svc.bulk_note(req.cifs, req.note, user.username)
+ 
+     @router.post("/customers/bulk-assign-rm")
+-    def bulk_assign_rm(req: BulkAssignRmRequest):
+-        _require_cap(data_svc, req.username, "manage_branch_users", "Chỉ Quản trị Hội sở hoặc Quản lý Chi nhánh mới có quyền phân bổ lại RM.")
+-        return data_svc.bulk_assign_rm(req.cifs, req.rm_name, req.username)
++    def bulk_assign_rm(
++        req: BulkAssignRmRequest,
++        user: CurrentUserDTO = Depends(
++            require_capability("manage_branch_users", "Chỉ Quản trị Hội sở hoặc Quản lý Chi nhánh mới có quyền phân bổ lại RM.")
++        ),
++    ):
++        return data_svc.bulk_assign_rm(req.cifs, req.rm_name, user.username)
+ 
+     @router.get("/customers/{cif}")
+-    def get_customer(cif: str, username: str = Query("admin_vietabank")):
+-        detail, err = data_svc.get_customer_detail(cif, username)
++    def get_customer(cif: str, user: CurrentUserDTO = Depends(get_current_user)):
++        detail, err = data_svc.get_customer_detail(cif, user.username)
+         if err == "NOT_FOUND":
+             raise HTTPException(status_code=404, detail=f"Không tìm thấy khách hàng CIF {cif}")
+         if err and err.startswith("FORBIDDEN"):
+@@ -129,9 +131,14 @@
+         return detail
+ 
+     @router.post("/customers/{cif}/care-plan")
+-    def create_care_plan(cif: str, req: CarePlanRequest):
+-        _require_cap(data_svc, req.username, "create_smart_note", "Vai trò của bạn không có quyền tạo kế hoạch chăm sóc.")
+-        res, err = data_svc.create_care_plan(cif, req.username, req.title, req.steps)
++    def create_care_plan(
++        cif: str,
++        req: CarePlanRequest,
++        user: CurrentUserDTO = Depends(
++            require_capability("create_smart_note", "Vai trò của bạn không có quyền tạo kế hoạch chăm sóc.")
++        ),
++    ):
++        res, err = data_svc.create_care_plan(cif, user.username, req.title, req.steps)
+         if err:
+             code = 403 if err.startswith("FORBIDDEN") else 400
+             raise HTTPException(status_code=code, detail=err)
+@@ -141,14 +148,15 @@
+     def close_incident(
+         cif: str,
+         req: CloseIncidentRequest,
+-        user: CurrentUserDTO = Depends(get_current_user),
++        user: CurrentUserDTO = Depends(
++            require_capability("close_incident", "Vai trò của bạn không có quyền đóng phiếu sự cố.")
++        ),
+     ):
+-        _require_cap(data_svc, user.username, "close_incident", "Vai trò của bạn không có quyền đóng phiếu sự cố.")
+         res, err = data_svc.close_incident(
+             cif=cif,
+             ticket_id=req.ticket_id,
+             resolution_note=req.resolution_note,
+-            cooling_off_passed=req.cooling_off_passed,
++            cooling_off_passed=bool(req.cooling_off_passed),
+             username=user.username,
+         )
+         if err:
+@@ -156,4 +164,18 @@
+             raise HTTPException(status_code=code, detail=err)
+         return res
+ 
++    @router.post("/customers/{cif}/follow-up")
++    def record_followup(
++        cif: str,
++        req: FollowUpRequest,
++        user: CurrentUserDTO = Depends(
++            require_capability("close_incident", "Vai trò của bạn không có quyền ghi nhận cuộc gọi hỏi thăm.")
++        ),
++    ):
++        res, err = data_svc.record_followup(cif, req.satisfied, req.note, user.username)
++        if err:
++            code = 403 if err.startswith("FORBIDDEN") else 404 if err.startswith("NOT_FOUND") else 400
++            raise HTTPException(status_code=code, detail=err)
++        return res
++
+     return router
+--- a/backend/schemas/requests.py
++++ b/backend/schemas/requests.py
+@@ -1,5 +1,8 @@
+-"""Centralized Pydantic request schemas for VietABank Customer 360 API."""
++"""Centralized Pydantic request schemas for VietABank Customer 360 API.
+ 
++Never add a field for the acting user here: it always comes from the session (`Depends(get_current_user)`).
++"""
++
+ from __future__ import annotations
+ 
+ from typing import Any, Dict, List, Optional
+@@ -14,12 +17,10 @@
+ class ChatRequest(BaseModel):
+     cif: str
+     question: str
+-    username: str = "admin_vietabank"
+ 
+ 
+ class AgentChatRequest(BaseModel):
+     question: str
+-    username: str = "admin_vietabank"
+     agent_id: str = "general_rm"
+     active_cif: Optional[str] = None
+     history: List[Dict[str, Any]] = []
+@@ -30,13 +31,11 @@
+ class AgentFeedbackRequest(BaseModel):
+     event_id: int
+     rating: int  # +1 thumbs up, -1 thumbs down
+-    username: str = "admin_vietabank"
+ 
+ 
+ class AgentUpsertRequest(BaseModel):
+     rpm: int = Field(30, ge=1, le=300)
+     version: Optional[int] = None
+-    username: str = "admin_vietabank"
+     name: str
+     short_name: str = ""
+     description: str = ""
+@@ -50,14 +49,12 @@
+ 
+ 
+ class AgentPublishRequest(BaseModel):
+-    username: str = "admin_vietabank"
+     status: str = "PUBLISHED"
+ 
+ 
+ class CreateLeadRequest(BaseModel):
+     request_id: Optional[str] = None
+     cif: str
+-    username: str = "admin_vietabank"
+     product_code: str = ""
+     product_name: str = ""
+     notes: str = ""
+@@ -71,12 +68,10 @@
+ class SmartNoteAnalyzeRequest(BaseModel):
+     cif: str
+     raw_content: str
+-    username: str = "admin_vietabank"
+ 
+ 
+ class SmartNoteSaveRequest(BaseModel):
+     cif: str
+-    username: str = "admin_vietabank"
+     interaction_date: str = ""
+     interaction_time: str = ""
+     interaction_type: str = "Gặp mặt"
+@@ -100,23 +95,19 @@
+     item_key: str
+     cif: str
+     status: str
+-    username: str = "admin_vietabank"
+ 
+ 
+ class CarePlanRequest(BaseModel):
+-    username: str = "admin_vietabank"
+     title: str = "Kế hoạch chăm sóc NBO"
+     steps: List[str] = []
+ 
+ 
+ class BulkNoteRequest(BaseModel):
+-    username: str = "admin_vietabank"
+     cifs: List[str]
+     note: str
+ 
+ 
+ class BulkAssignRmRequest(BaseModel):
+-    username: str = "admin_vietabank"
+     cifs: List[str]
+     rm_name: str
+ 
+@@ -155,7 +146,6 @@
+ 
+ class LeadStatusUpdateRequest(BaseModel):
+     status: str
+-    username: str = "admin_vietabank"
+     reason: str = ""
+     transaction_ref: str = ""
+     expected_version: Optional[int] = None
+@@ -164,19 +154,21 @@
+ class LeadCallbackRequest(BaseModel):
+     callback_at: str
+     note: str = ""
+-    username: str = "admin_vietabank"
+ 
+ 
+ class CloseIncidentRequest(BaseModel):
+     ticket_id: str = ""
+     resolution_note: str = ""
+-    cooling_off_passed: bool = False
+-    username: str = "admin_vietabank"
++    cooling_off_passed: Optional[bool] = None  # no longer has any effect; true is refused (Điều 12)
+ 
+ 
++class FollowUpRequest(BaseModel):
++    satisfied: bool
++    note: str
++
++
+ class RecommendationFeedbackRequest(BaseModel):
+     cif: str
+-    username: str = "admin_vietabank"
+     action_type: str = "REJECTED"  # ACCEPTED | REJECTED | FOLLOW_UP
+     product_code: str = ""
+     product_name: str = ""
+@@ -188,10 +180,8 @@
+ 
+ class AlertStatusUpdateRequest(BaseModel):
+     status: str = "HANDLED"  # READ | HANDLED
+-    username: str = "admin_vietabank"
+ 
+ 
+ class SimulateAlertRequest(BaseModel):
+-    username: str = "admin_vietabank"
+     event_type: str = "LOGIN_FAIL"  # LOGIN_FAIL | CARD_LOCKED | COMPLAINT | LARGE_INFLOW | CASA_DROP
+     cif: Optional[str] = None
+--- a/backend/schemas/responses.py
++++ b/backend/schemas/responses.py
+@@ -148,6 +148,9 @@
+     loan_count: int = 0
+     insurance_million: float = 0.0
+     sales_suppressed: int = 0
++    sales_block_kind: Optional[str] = None  # incident | cooling | card | followup
++    sales_block_reason: Optional[str] = None
++    cooling_off_until: Optional[str] = None
+     open_incident_count: int = 0
+     open_ticket_id: Optional[str] = None
+     propensity_score: float = 0.0
+--- a/backend/services/c360_enrichment.py
++++ b/backend/services/c360_enrichment.py
+@@ -13,7 +13,10 @@
+ from datetime import datetime
+ from typing import Any, Dict, List, Optional
+ 
++from app.modules.customers.product_rules import CREDIT_PRODUCTS, known_rating
++from app.modules.customers.sales_block import is_open_note
+ 
++
+ def _seed_float(key: str, low: float, high: float) -> float:
+     h = int(hashlib.md5(key.encode("utf-8")).hexdigest()[:8], 16)
+     ratio = (h % 10000) / 10000.0
+@@ -51,8 +54,6 @@
+     days_mat = row.get("days_to_next_maturity")
+     if days_mat is not None and 0 <= int(days_mat) <= 15:
+         score += 9.0
+-    if int(row.get("post_incident_ready") or 0) > 0:
+-        score += 4.0
+ 
+     jitter = _seed_float(f"prop:{row.get('cif')}:{code}", -4.5, 4.5)
+     return max(42, min(97, int(round(score + jitter))))
+@@ -85,7 +86,7 @@
+     is_sup = int(out.get("sales_suppressed") or 0) == 1
+     days_mat = out.get("days_to_next_maturity")
+     is_mat = days_mat is not None and 0 <= int(days_mat) <= 15
+-    post_ready = int(out.get("post_incident_ready") or 0) > 0
++    to_call = out.get("sales_block_kind") == "followup"  # blocked too, but only a friendly call is missing
+ 
+     out["propensity_score"] = propensity
+     # Insurance fee estimate in million VND (deterministic for Priority/Affluent/SME)
+@@ -98,7 +99,11 @@
+         out["insurance_million"] = 0.0
+ 
+     # Care status
+-    if is_sup:
++    if to_call:
++        out["care_status"] = "FOLLOW_UP"
++        out["care_label"] = "Hỏi thăm sau 48h"
++        out["care_tone"] = "blue"
++    elif is_sup:
+         out["care_status"] = "NEED_CARE"
+         out["care_label"] = "Cần xử lý gấp"
+         out["care_tone"] = "error"
+@@ -106,19 +111,19 @@
+         out["care_status"] = "NEED_CARE"
+         out["care_label"] = "Cần chăm sóc"
+         out["care_tone"] = "warning"
+-    elif post_ready:
+-        out["care_status"] = "FOLLOW_UP"
+-        out["care_label"] = "Hỏi thăm sau 48h"
+-        out["care_tone"] = "blue"
+     else:
+         out["care_status"] = "STABLE"
+         out["care_label"] = "Ổn định"
+         out["care_tone"] = "success"
+ 
+     # Event pill
+-    if is_sup:
++    ticket = str(out.get("open_ticket_id") or "")
++    if to_call:
++        out["event_label"] = "Chờ gọi hỏi thăm"
++        out["event_tone"] = "warning"
++    elif is_sup:
+         out["event_label"] = (
+-            f"Sự cố {out['open_ticket_id']}" if out.get("open_ticket_id")
++            f"{'Cần xác minh' if ticket.startswith('XM-') else 'Sự cố'} {ticket}" if ticket
+             else "Chờ 48 giờ sau sự cố" if out.get("cooling_off_until")
+             else out.get("sales_block_reason") or "Tạm dừng chào bán"
+         )
+@@ -126,11 +131,8 @@
+     elif is_mat:
+         out["event_label"] = f"Đáo hạn {days_mat} ngày"
+         out["event_tone"] = "warning"
+-    elif post_ready:
+-        out["event_label"] = "Qua 48h hạ nhiệt"
+-        out["event_tone"] = "success"
+     elif out.get("next_best_offer_code") == "VAB_VISA_PLATINUM":
+-        out["event_label"] = "Đủ ĐK Visa Platinum"
++        out["event_label"] = "Phù hợp Visa Platinum"  # not "đủ điều kiện": bad debt is not checked
+         out["event_tone"] = "blue"
+     elif assets >= 1_500_000_000:
+         out["event_label"] = "Tiềm năng tăng CASA"
+@@ -163,6 +165,9 @@
+     ins_val = float(profile.get("insurance_million") or 0) * 1e6
+     inv_val = round(assets * _seed_float(f"inv:{cif}", 0.05, 0.16), 0) if profile.get("segment") in ("Priority", "Affluent") else 0.0
+     is_sup = int(profile.get("sales_suppressed") or 0) == 1
++    to_call = profile.get("sales_block_kind") == "followup"
++    basis = profile.get("policy_basis") or {}
++    ticket = profile.get("open_ticket_id")
+     days_mat = profile.get("days_to_next_maturity")
+ 
+     # 1. Portfolio summary cards (2 big + 5 small)
+@@ -272,11 +277,18 @@
+ 
+     # 4. Customer Signals
+     signals: List[Dict[str, Any]] = []
+-    if is_sup:
++    if to_call:
++        signals.append({
++            "level": "Medium",
++            "code": "COOLING_OFF_DONE",
++            "title": f"{profile['sales_block_reason']} — Khách hài lòng thì mới nối lại tư vấn ({basis['article']})",
++            "time": "Cần gọi hôm nay",
++        })
++    elif is_sup:
+         signals.append({
+             "level": "High",
+             "code": "INCIDENT_OPEN",
+-            "title": f"{profile.get('sales_block_reason') or 'Có sự cố'} — Chặn bán hàng theo Điều 11",
++            "title": f"{profile['sales_block_reason']} — Tạm dừng chào bán theo {basis['article']}",
+             "time": profile.get("last_interaction_date") or "Hôm nay",
+         })
+     if days_mat is not None and 0 <= int(days_mat) <= 15:
+@@ -286,13 +298,6 @@
+             "title": f"Sổ tiết kiệm sắp đáo hạn sau {days_mat} ngày ({profile.get('next_maturity_date')})",
+             "time": "Cần gọi giữ chân",
+         })
+-    if int(profile.get("post_incident_ready") or 0) > 0:
+-        signals.append({
+-            "level": "Medium",
+-            "code": "COOLING_OFF_DONE",
+-            "title": "Đã qua 48 giờ hạ nhiệt sau sự cố — Đủ điều kiện hỏi thăm & mở lại NBO (Điều 12)",
+-            "time": "Sẵn sàng liên hệ",
+-        })
+     if profile.get("recon_status") != "OK":
+         signals.append({
+             "level": "Medium",
+@@ -402,9 +407,9 @@
+             "accent": "#1f9d6b",
+         },
+         {
+-            "title": "Trạng thái Guardrail Điều 11" if is_sup else "Sức khỏe tài sản & CASA",
++            "title": f"Trạng thái Guardrail {basis['article']}" if is_sup else "Sức khỏe tài sản & CASA",
+             "desc": (
+-                f"{profile.get('sales_block_reason') or 'Có sự cố'}. Bắt buộc dừng bán."
++                f"{profile['sales_block_reason']}. Bắt buộc dừng bán."
+                 if is_sup
+                 else f"Tổng tài sản đạt {round(assets/1e9, 2)} tỷ VND, hạng tín dụng {rating}, hồ sơ sạch sự cố."
+             ),
+@@ -443,10 +448,10 @@
+ 
+     if is_sup:
+         nbo_drivers = [
+-            profile.get("sales_block_reason") or "Có sự cố",
+-            "Áp dụng bắt buộc Điều 11 Quy định VAB-CSKH-C360-2026-01",
++            profile["sales_block_reason"],
++            f"Áp dụng bắt buộc {basis['article']} {basis['clause']}, quy định mẫu {basis['doc_code']}",
+             "Tạm khóa toàn bộ chiến dịch chào bán & tạo Lead tự động",
+-            "Chỉ mở lại NBO sau khi đóng sự cố và qua 48 giờ hạ nhiệt (Điều 12)",
++            "Chỉ mở lại NBO khi đã đóng phiếu, đủ 48 giờ và khách hài lòng sau cuộc gọi hỏi thăm (Điều 12)",
+         ]
+         loyalty_perks = [
+             {"title": "Miễn 100% phí cấp lại thẻ", "desc": "Áp dụng khi do lỗi kỹ thuật ATM (Điều 8)"},
+@@ -454,16 +459,23 @@
+             {"title": "Chăm sóc sau 48h", "desc": "Gọi hỏi thăm xác nhận hài lòng trước khi bán"},
+         ]
+         care_steps = [
+-            {"title": f"Gọi điện xin lỗi & xác nhận khóa thẻ an toàn (Phiếu {profile.get('open_ticket_id') or 'N/A'})", "timing": "Ngay hôm nay", "tone": "urgent"},
++            {"title": "Gọi hỏi thăm: thẻ và giao dịch đã bình thường chưa", "timing": "Hôm nay", "tone": "urgent"},
++            {"title": "Ghi kết quả cuộc gọi trên hồ sơ khách hàng", "timing": "Ngay sau cuộc gọi", "tone": "urgent"},
++            {"title": "Khách hài lòng: nối lại tư vấn sản phẩm phù hợp (Điều 12)", "timing": "Sau khi ghi kết quả", "tone": "primary"},
++            {"title": "Khách chưa hài lòng: xử lý tiếp và hẹn gọi lại", "timing": "Trong 24h", "tone": "primary"},
++        ] if to_call else [
++            {"title": f"Gọi điện xin lỗi & xác nhận khóa thẻ an toàn{f' (Phiếu {ticket})' if ticket else ''}", "timing": "Ngay hôm nay", "tone": "urgent"},
+             {"title": "Phối hợp Trung tâm Thẻ đẩy nhanh tiến độ trả/cấp lại thẻ miễn phí", "timing": "Trong 24h", "tone": "urgent"},
+             {"title": "Cập nhật trạng thái xử lý tra soát cho khách hàng qua SMS/Zalo", "timing": "Ngày 2–3", "tone": "primary"},
+             {"title": "Xác nhận khách đã nhận thẻ mới & đóng phiếu sự cố trên hệ thống", "timing": "Ngày 3–5", "tone": "primary"},
+             {"title": "Chờ đủ 48h hạ nhiệt rồi gọi hỏi thăm và nối lại tư vấn NBO (Điều 12)", "timing": "Sau +48h đóng phiếu", "tone": "neutral"},
+         ]
+     else:
++        rated = known_rating(profile.get("credit_rating"))
+         nbo_drivers = [
+             f"Phân khúc {profile.get('segment')} với tổng tài sản {round(assets/1e9, 2)} tỷ VND",
+-            f"Xếp hạng tín dụng {rating} — đáp ứng đủ điều kiện Điều 3 & Điều 4",
++            (f"Xếp hạng tín dụng {rated}" if rated else "Chưa có xếp hạng tín dụng")
++            + ("; nợ xấu chưa có dữ liệu nên phải kiểm tra trước khi nộp hồ sơ" if profile.get("next_best_offer_code") in CREDIT_PRODUCTS else ""),
+             f"Chi tiêu danh mục {categories[0]['name']} chiếm {categories[0]['percent']}% tổng chi tiêu 6T",
+             f"Điểm xác suất chuyển đổi MLflow đạt {profile.get('propensity_score', 85)}%",
+         ]
+@@ -485,7 +497,7 @@
+     for it in interactions:
+         dt = str(it.get("interaction_date") or "2026-11-25")
+         parts = dt.split("-")
+-        is_open = "STATUS:OPEN" in str(it.get("notes") or "")
++        is_open = is_open_note(it.get("notes"))
+         timeline.append({
+             "id": f"int-{it.get('interaction_id')}",
+             "sort_date": dt,
+--- a/backend/services/c360_service.py
++++ b/backend/services/c360_service.py
+@@ -62,6 +62,7 @@
+         self.save_smart_note = self.care.save_smart_note
+         self.list_smart_notes = self.care.list_smart_notes
+         self.close_incident = self.care.close_incident
++        self.record_followup = self.care.record_followup
+         self.create_care_plan = self.care.create_care_plan
+ 
+         self.list_leads = self.leads.list_leads
+--- a/backend/tests/support.py
++++ b/backend/tests/support.py
+@@ -0,0 +1,125 @@
++"""Helpers shared by the business-rule regression tests. Everything they create is removed afterwards."""
++
++from __future__ import annotations
++
++import itertools
++import time
++import uuid
++from datetime import date, timedelta
++
++import pytest
++from fastapi.testclient import TestClient
++
++import main
++from services.auth_service import JWT_AUDIENCE, JWT_ISSUER, _password_mark
++from services.db import pg_connect
++
++ADMIN = "admin_vietabank"
++RM = "rm_hn01"
++ANALYST = "analyst_c360"  # no write capability, no PII
++svc = main.data_svc
++
++_cifs = itertools.count(991001)
++_CIF_TABLES = (
++    "lead_events", "leads", "smart_notes", "recommendation_feedback", "rm_alerts", "rm_work_queue_status", "ai_proposals",
++    "ai_telemetry", "offer_history", "interaction_history", "product_holding", "card_account", "loan_account",
++    "deposit_account", "crm_customer", "core_customer", "customer_master",
++)
++
++
++def run_sql(sql, *args):
++    with pg_connect(bypass_rls=True) as db:
++        cur = db.execute(sql, args or None)
++        rows = cur.fetchall() if cur.description else []
++        db.commit()
++    return rows
++
++
++def last_audit(action, cif=None):
++    rows = run_sql(
++        "SELECT * FROM audit_log WHERE action = %s AND (%s::text IS NULL OR target_cif = %s) ORDER BY id DESC LIMIT 1",
++        action, cif, cif,
++    )
++    return rows[0] if rows else None
++
++
++def client_as(username):
++    """A client holding a real session token of this user."""
++    record = main.auth_svc.user_admin.get_auth_record(username)
++    now = int(time.time())
++    token = main.auth_svc._sign_jwt({
++        "iss": JWT_ISSUER, "aud": JWT_AUDIENCE, "sub": username, "jti": uuid.uuid4().hex,
++        "pwd": _password_mark(record["password_hash"]), "iat": now, "exp": now + 600,
++    })
++    return TestClient(main.app, headers={"Authorization": f"Bearer {token}"}, raise_server_exceptions=False)
++
++
++def remove_customer(cif):
++    for table in _CIF_TABLES:
++        run_sql(f"DELETE FROM {table} WHERE cif = %s", cif)
++    run_sql("DELETE FROM audit_log WHERE target_cif = %s", cif)
++
++
++@pytest.fixture
++def new_customer():
++    """Makes a customer of HN01; every field can be changed. rating=None means no core banking record."""
++    made = []
++
++    def make(segment="Affluent", assets=900_000_000, age=40, rating="A", branch="HN01", phone="0912345678",
++             email="khach.kiemthu@example.com", id_card="001088009999", dob=None):
++        cif = str(next(_cifs))
++        remove_customer(cif)
++        made.append(cif)
++        if dob is None and age is not None:
++            dob = date.today() - timedelta(days=int(age * 365.25) + 60)
++        run_sql(
++            """INSERT INTO customer_master (cif, full_name, age, dob, phone, id_card, branch_id, branch_name, segment, rm_name, total_assets)
++               VALUES (%s, 'Khách kiểm thử', %s, %s, %s, %s, %s, 'Chi nhánh kiểm thử', %s, 'Nguyễn Thu Hà', %s)""",
++            cif, age, dob, phone, id_card, branch, segment, assets,
++        )
++        run_sql("INSERT INTO crm_customer (cif, phone, email, id_card, branch_id) VALUES (%s, %s, %s, %s, %s)", cif, phone, email, id_card, branch)
++        if rating:
++            run_sql("INSERT INTO core_customer (cif, credit_rating, branch_id, total_balance) VALUES (%s, %s, %s, 0)", cif, rating, branch)
++        return cif
++
++    yield make
++    for cif in made:
++        remove_customer(cif)
++
++
++def add_card(cif, card_type="Thẻ tín dụng VietABank Visa Classic", status="ACTIVE", limit=50_000_000, used=0):
++    card_id = f"T{uuid.uuid4().hex[:10]}"
++    run_sql(
++        """INSERT INTO card_account (card_id, cif, card_type, card_number_masked, credit_limit, current_balance, status, issue_date, branch_id)
++           VALUES (%s, %s, %s, '4111 **** **** 1111', %s, %s, %s, CURRENT_DATE, 'HN01')""",
++        card_id, cif, card_type, limit, used, status,
++    )
++    return card_id
++
++
++def add_deposit(cif, days, balance=100_000_000):
++    run_sql(
++        """INSERT INTO deposit_account (account_id, cif, product_name, balance, maturity_date, status, branch_id)
++           VALUES (%s, %s, 'Tiết kiệm', %s, %s, 'ACTIVE', 'HN01')""",
++        f"T{uuid.uuid4().hex[:10]}", cif, balance, date.today() + timedelta(days=days),
++    )
++
++
++def add_interaction(cif, notes, days_ago=0, purpose="Nuốt thẻ"):
++    run_sql(
++        """INSERT INTO interaction_history (interaction_id, cif, interaction_date, channel, purpose, notes, branch_id)
++           SELECT COALESCE(MAX(interaction_id), 0) + 1, %s, CURRENT_DATE - %s::int, 'CRM', %s, %s, 'HN01' FROM interaction_history""",
++        cif, days_ago, purpose, notes,
++    )
++
++
++def lead_row(cif, product_code, status="NEW", **fields):
++    lead_id = f"LEAD-T-{uuid.uuid4().hex[:10]}"
++    values = {
++        "lead_id": lead_id, "cif": cif, "full_name": "Khách kiểm thử", "branch_id": "HN01", "rm_name": "Nguyễn Thu Hà",
++        "product_code": product_code, "product_name": product_code, "action_type": "CROSS_SELL_NBO", "status": status,
++        "notes": "", "created_by": ADMIN, **fields,
++    }
++    columns = ", ".join(values)
++    run_sql(f"INSERT INTO leads ({columns}, created_at) VALUES ({', '.join(['%s'] * len(values))}, now())", *values.values())
++    return lead_id
+--- a/backend/tests/test_agent_tools.py
++++ b/backend/tests/test_agent_tools.py
+@@ -7,6 +7,7 @@
+ import pytest
+ 
+ import main
++import support
+ from app.modules.customers.sales_block import evaluate
+ from routers import operations as operations_routes
+ from services import kbm_client, operations
+@@ -20,6 +21,7 @@
+     get_gemini_function_declarations,
+     resolve_product,
+ )
++from support import new_customer  # noqa: F401
+ 
+ ADMIN = "admin_vietabank"
+ AGENT = {"id": "general_rm", "agent_id": "general_rm", "short_name": "RM", "kb_scope": "ALL"}
+@@ -76,9 +78,9 @@
+     )
+ 
+ 
+-# --- 48 hours after an incident
++# --- 48 hours after an incident, then a call to the customer
+ 
+-def test_closed_incident_blocks_sales_for_48_hours(customer):
++def test_closed_incident_blocks_sales_until_the_customer_is_satisfied(customer):
+     add_incident("[TICKET:TS-1 | STATUS:OPEN] lỗi")
+     assert call("lead_create_propose", {"cif": CIF})["result"]["status"] == "BLOCKED_ARTICLE_11"
+ 
+@@ -95,16 +97,22 @@
+ 
+     past = (datetime.now() - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M")
+     run_sql("UPDATE interaction_history SET notes = regexp_replace(notes, 'UNTIL:.{16}', %s) WHERE cif = %s", f"UNTIL:{past}", CIF)
++    waiting = call("lead_create_propose", {"cif": CIF})  # 48 hours alone are not enough any more (decision 4)
++    assert waiting["result"]["status"] == "BLOCKED_ARTICLE_11" and "gọi hỏi thăm" in waiting["result"]["sales_block_reason"]
++    profile = call("customer_profile_search", {"cif": CIF})["result"]
++    assert (profile["sales_suppressed"], profile["post_incident_ready"]) == (1, 1)
++    assert svc.record_followup(CIF, True, "Khách hài lòng", ADMIN)[1] is None
+     assert call("lead_create_propose", {"cif": CIF})["ok"]
+     profile = call("customer_profile_search", {"cif": CIF})["result"]
+-    assert (profile["sales_suppressed"], profile["post_incident_ready"]) == (0, 1)
++    assert (profile["sales_suppressed"], profile["post_incident_ready"]) == (0, 0)
+ 
+ 
+-def test_skipping_the_wait_reopens_sales_at_once(customer):
++def test_the_wait_cannot_be_skipped(customer):
++    """Điều 12 has no exception (QA-02). Before, this reopened sales at once."""
+     add_incident("[TICKET:TS-1 | STATUS:OPEN] lỗi")
+-    done, _ = svc.close_incident(CIF, "TS-1", "đã xong", True, ADMIN)
+-    assert done["sla_resumed"] is True
+-    assert call("lead_create_propose", {"cif": CIF})["ok"]
++    done, err = svc.close_incident(CIF, "TS-1", "đã xong", True, ADMIN)
++    assert done is None and "48 giờ" in err
++    assert call("lead_create_propose", {"cif": CIF})["result"]["status"] == "BLOCKED_ARTICLE_11"
+ 
+ 
+ def test_open_lead_cannot_advance_while_waiting(customer):
+@@ -134,7 +142,7 @@
+     ]
+     assert evaluate(rows, False, now)["open_ticket_id"] == "B"
+     assert evaluate(rows[:1], False, now)["cooling_off_until"] == "2026-12-26 09:00"
+-    assert evaluate(rows[:1], False, now + timedelta(days=1))["sales_suppressed"] == 0
++    assert evaluate(rows[:1], False, now + timedelta(days=1))["sales_block_kind"] == "followup"
+     assert evaluate([], True, now)["sales_block_reason"] == "Thẻ còn bị giữ tại ATM"
+ 
+ 
+@@ -163,13 +171,16 @@
+ # --- lead proposal
+ 
+ @pytest.mark.parametrize("code", [p["code"] for p in PRODUCT_CATALOG])
+-def test_every_product_can_be_confirmed(customer, code):
++def test_every_product_can_be_confirmed(new_customer, code):  # noqa: F811
+     """The card, the stored proposal and the confirmation must carry the same product name."""
+-    card = call("lead_create_propose", {"cif": CIF, "product_code": code})["action_card"]
++    cif = new_customer(segment="Priority", assets=2_500_000_000, rating="AA")  # qualifies for the whole catalogue
++    support.add_card(cif, "VietABank Credit Nội địa Chuẩn")
++    support.add_deposit(cif, days=60)
++    card = call("lead_create_propose", {"cif": cif, "product_code": code})["action_card"]
+     agent = AgentRegistryService(svc).get_agent("general_rm")
+     operations.propose(card, agent, ADMIN)
+     chosen = next(p for p in card["products"] if p["code"] == card["suggested_product_code"])
+-    lead, err = svc.create_lead(CIF, ADMIN, chosen["code"], chosen["name"], "", request_id=card["request_id"])
++    lead, err = svc.create_lead(cif, ADMIN, chosen["code"], chosen["name"], "", request_id=card["request_id"])
+     assert not err and lead["product_code"] == code
+ 
+ 
+--- a/backend/tests/test_followup_call.py
++++ b/backend/tests/test_followup_call.py
+@@ -0,0 +1,219 @@
++"""After the 48 hours sales stay blocked until the customer was called and is satisfied (Điều 12 khoản 2, decision 4)."""
++
++from datetime import datetime, timedelta
++
++import pytest
++
++from app.modules.customers.sales_block import evaluate
++from services.tool_registry import TOOL_LABELS, ToolPolicyGate
++from support import (  # noqa: F401
++    ADMIN, ANALYST, RM, add_card, add_deposit, add_interaction, client_as, last_audit, lead_row, new_customer, run_sql, svc,
++)
++
++NOW = datetime(2026, 12, 25, 9)
++DONE = f"STATUS:CLOSED | COOLING_OFF_UNTIL:{datetime.now() - timedelta(hours=1):%Y-%m-%d %H:%M}"
++SOON = f"STATUS:CLOSED | COOLING_OFF_UNTIL:{datetime.now() + timedelta(hours=5):%Y-%m-%d %H:%M}"
++
++
++def call(cif, satisfied=True, note="Khách xác nhận thẻ mới giao dịch bình thường", user=RM, **body):
++    return client_as(user).post(f"/api/customers/{cif}/follow-up", json={"satisfied": satisfied, "note": note, **body})
++
++
++def state(cif):
++    return svc.tool_check_live_compliance(cif, ADMIN)[0]
++
++
++def notes(cif):
++    return [r["notes"] for r in run_sql("SELECT notes FROM interaction_history WHERE cif = %s ORDER BY interaction_id", cif)]
++
++
++def queue(cif):
++    items = client_as(RM).get("/api/rm-portfolio").json()["today"]["work_queue"]
++    return [i for i in items if i["cif"] == cif]
++
++
++# --- 48 hours are over, nobody has called yet
++
++def test_sales_stay_blocked_until_the_call(new_customer):
++    cif = new_customer(segment="Priority", assets=2_500_000_000, rating="AA")
++    add_interaction(cif, f"[TICKET:TS-1 | {DONE}] nuốt thẻ")
++    row = svc.gold.row(cif)
++    assert (row["sales_suppressed"], row["sales_block_kind"], row["post_incident_ready"]) == (1, "followup", 1)
++    assert row["sales_block_reason"] == "Chờ gọi hỏi thăm sau sự cố TS-1"
++    assert row["next_best_action"] == "POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO" and row["care_status"] == "FOLLOW_UP"
++    assert "VISA" not in row["next_best_offer_code"] and row["secondary_offer"] is None and row["propensity_score"] == 0
++    assert [(i["type"], i["reason"]) for i in queue(cif)] == [("followup", "Chờ gọi hỏi thăm sau sự cố TS-1")]
++
++    lead = client_as(RM).post("/api/leads", json={"cif": cif, "product_code": "VAB_VISA_PLATINUM"})
++    assert lead.status_code == 400
++    assert "Chờ gọi hỏi thăm" in lead.json()["detail"] and "Điều 12 khoản 2" in lead.json()["detail"]
++    chat = ToolPolicyGate(svc, None).execute(
++        "lead_create_propose", {"cif": cif}, RM, svc.get_grant(RM), set(TOOL_LABELS), set(), {"id": "general_rm"},
++    )
++    assert chat["blocked"] and "Chờ gọi hỏi thăm" in chat["result"]["message"]
++
++
++def test_an_open_lead_waits_for_the_call_too(new_customer):
++    cif = new_customer()
++    lead_id = lead_row(cif, "VAB_TD_ONLINE")
++    add_interaction(cif, f"[TICKET:TS-1 | {DONE}]")
++    client = client_as(RM)
++    moved = client.patch(f"/api/leads/{lead_id}/status", json={"status": "CONTACTED"})
++    assert moved.status_code == 409 and "Điều 12 khoản 2" in moved.json()["detail"]
++    assert call(cif).status_code == 200
++    assert client.patch(f"/api/leads/{lead_id}/status", json={"status": "CONTACTED"}).status_code == 200
++
++
++def test_old_tickets_marked_as_passed_need_the_call(new_customer):
++    cif = new_customer()
++    add_interaction(cif, "[TICKET:TS-OLD | STATUS:RESOLVED | COOLING_OFF_PASSED:TRUE] Đã qua hơn 48 giờ")
++    assert state(cif)["sales_block_kind"] == "followup"
++    assert call(cif).status_code == 200
++    assert state(cif)["sales_suppressed"] == 0
++
++
++def test_a_nightly_aidp_offer_does_not_reach_a_customer_waiting_for_the_call(new_customer, monkeypatch):
++    cif = new_customer(segment="Priority", assets=2_500_000_000, rating="AA")
++    add_interaction(cif, f"[TICKET:TS-1 | {DONE}]")
++    monkeypatch.setattr(svc.aidp, "recommendations", [
++        {"cif": cif, "sales_suppressed": 0, "next_best_offer_code": "VAB_VISA_PLATINUM", "next_best_offer": "Platinum từ AIDP"},
++    ])
++    assert "Platinum" not in str(svc.gold.row(cif)["next_best_offer"])
++
++
++# --- recording the call
++
++def test_a_satisfied_customer_can_be_sold_to_again(new_customer):
++    cif = new_customer(segment="Priority", assets=2_500_000_000, rating="AA")
++    before = svc.gold.row(cif)
++    add_interaction(cif, f"[TICKET:TS-1 | {DONE} | SEVERITY:HIGH] nuốt thẻ")
++    add_interaction(cif, f"[TICKET:TS-2 | {DONE}] trừ tiền")
++    res = call(cif)
++    assert res.status_code == 200, res.text
++    body = res.json()
++    assert (body["cif"], body["satisfied"], sorted(body["tickets"])) == (cif, True, ["TS-1", "TS-2"])
++    assert (body["sales_suppressed"], body["sales_block_kind"], body["policy_basis"], body["post_incident_ready"]) == (0, None, None, 0)
++
++    first, second, log = notes(cif)
++    stamp = f"FOLLOWUP_CONFIRMED:{datetime.now():%Y-%m-%d}"
++    assert stamp in first and stamp in second and first.endswith("] nuốt thẻ")
++    assert "Khách xác nhận thẻ mới" in log and "TS-1" in log and "TS-2" in log
++    assert last_audit("INCIDENT_FOLLOWUP", cif)["username"] == RM
++
++    after = svc.gold.row(cif)
++    assert after["next_best_offer_code"] == before["next_best_offer_code"] == "VAB_VISA_PLATINUM"
++    assert after["propensity_score"] == before["propensity_score"]  # an old incident adds no points
++    assert not [i for i in queue(cif) if i["type"] == "followup"]
++    assert call(cif).status_code == 400  # nothing is waiting any more
++
++
++def test_an_unsatisfied_customer_stays_blocked_and_can_be_called_again(new_customer):
++    cif = new_customer()
++    add_interaction(cif, f"[TICKET:TS-1 | {DONE}]")
++    res = call(cif, satisfied=False, note="Thẻ mới vẫn chưa rút được tiền")
++    assert res.status_code == 200 and (res.json()["satisfied"], res.json()["sales_block_kind"]) == (False, "followup")
++    assert "FOLLOWUP_CONFIRMED" not in "".join(notes(cif)) and "Thẻ mới vẫn chưa rút được tiền" in notes(cif)[-1]
++    assert "chưa hài lòng" in last_audit("INCIDENT_FOLLOWUP", cif)["details"]
++    assert call(cif).json()["sales_suppressed"] == 0
++
++
++@pytest.mark.parametrize("notes_,card,said", [
++    ([], False, "không có phiếu"),
++    (["[TICKET:TS-1 | STATUS:OPEN]"], False, "Sự cố đang mở TS-1"),
++    ([f"[TICKET:TS-1 | {SOON}]"], False, "48 giờ"),
++    ([f"[TICKET:TS-1 | {DONE}]"], True, "Thẻ còn bị giữ"),
++    ([f"[TICKET:TS-1 | {DONE}]", f"[TICKET:TS-2 | {SOON}]"], False, "48 giờ"),
++])
++def test_the_call_counts_only_when_nothing_else_blocks(new_customer, notes_, card, said):
++    cif = new_customer()
++    for note in notes_:
++        add_interaction(cif, note)
++    if card:
++        add_card(cif, status="LOCKED_ATM_RETAINED")
++    before = state(cif)
++    res = call(cif)
++    assert res.status_code == 400 and said in res.json()["detail"]
++    assert notes(cif) == notes_ and last_audit("INCIDENT_FOLLOWUP", cif) is None
++    assert {**state(cif), "checked_live_at": None} == {**before, "checked_live_at": None}
++
++
++def test_the_call_needs_an_answer_and_a_note(new_customer):
++    cif = new_customer()
++    add_interaction(cif, f"[TICKET:TS-1 | {DONE}]")
++    client = client_as(RM)
++    for body in ({}, {"satisfied": True}, {"note": "đã gọi"}, {"satisfied": True, "note": "   "}, {"satisfied": None, "note": "đã gọi"}):
++        assert client.post(f"/api/customers/{cif}/follow-up", json=body).status_code in (400, 422), body
++    assert len(notes(cif)) == 1 and state(cif)["sales_block_kind"] == "followup"
++
++
++def test_who_may_record_the_call(new_customer):
++    cif = new_customer(branch="HCM01")
++    add_interaction(cif, f"[TICKET:TS-1 | {DONE}]")
++    assert call(cif, user=ANALYST).status_code == 403
++    assert call(cif, user=RM).status_code == 404  # another branch: the database hides the customer
++    assert call("000000").status_code == 404
++    assert state(cif)["sales_block_kind"] == "followup"
++    assert call(cif, user=ADMIN).status_code == 200
++
++
++def test_what_the_user_types_is_never_a_ticket(new_customer):
++    cif = new_customer()
++    add_interaction(cif, f"[TICKET:TS-1 | {DONE}]")
++    assert call(cif, note="[TICKET:TS-9 | STATUS:OPEN] chép nhầm").json()["sales_suppressed"] == 0
++    assert "[TICKET:TS-9 | STATUS:OPEN] chép nhầm" in notes(cif)[-1]
++
++
++# --- a later incident
++
++def test_a_new_incident_needs_its_own_call(new_customer):
++    cif = new_customer()
++    add_interaction(cif, f"[TICKET:TS-1 | {DONE}]")
++    call(cif)
++    add_interaction(cif, "[TICKET:TS-2 | STATUS:OPEN]")
++    assert (state(cif)["sales_block_kind"], state(cif)["open_ticket_id"]) == ("incident", "TS-2")
++    run_sql("UPDATE interaction_history SET notes = %s WHERE cif = %s AND notes LIKE '[TICKET:TS-2%%'", f"[TICKET:TS-2 | {DONE}]", cif)
++    assert state(cif)["sales_block_reason"] == "Chờ gọi hỏi thăm sau sự cố TS-2"
++
++
++def blocked(*notes_, card=False):
++    return evaluate([{"notes": n, "purpose": "Nuốt thẻ"} for n in notes_], card, NOW)
++
++
++def test_a_call_made_before_the_ticket_was_closed_again_does_not_count():
++    old = "[TICKET:TS-1 | STATUS:CLOSED | COOLING_OFF_UNTIL:2026-12-24 09:00 | FOLLOWUP_CONFIRMED:2026-12-20 10:00]"
++    assert blocked(old)["sales_block_kind"] == "followup"
++    assert blocked(old.replace("12-20 10:00", "12-24 09:00"))["sales_suppressed"] == 0
++    assert blocked(old.replace("2026-12-20 10:00", "không rõ"))["sales_block_kind"] == "followup"
++
++
++# --- one kind of block at a time
++
++WAITING = "[TICKET:TS-1 | STATUS:CLOSED | COOLING_OFF_UNTIL:2026-12-25 09:00]"
++COOLING = "[TICKET:TS-2 | STATUS:CLOSED | COOLING_OFF_UNTIL:2026-12-26 09:00]"
++OPEN = "[TICKET:TS-3 | STATUS:OPEN]"
++
++
++@pytest.mark.parametrize("notes_,card,kind", [
++    ((OPEN, COOLING, WAITING), True, "incident"),
++    ((COOLING, WAITING), True, "cooling"),
++    ((WAITING,), True, "card"),
++    ((WAITING,), False, "followup"),
++    ((), True, "card"),
++    ((), False, None),
++])
++def test_the_most_urgent_kind_is_named(notes_, card, kind):
++    result = blocked(*notes_, card=card)
++    assert (result["sales_block_kind"], result["sales_suppressed"]) == (kind, int(kind is not None))
++    assert result["post_incident_ready"] == (WAITING in notes_)
++
++
++# --- a ticket that only asks to verify is not called an incident
++
++def test_a_ticket_to_verify_is_a_precaution():
++    opened = blocked("[TICKET:XM-20261225-ABC | STATUS:OPEN | SEVERITY:MEDIUM]")
++    assert opened["sales_block_kind"] == "incident"
++    assert "thận trọng" in opened["sales_block_reason"] and "xác minh" in opened["sales_block_reason"]
++    assert "Sự cố đang mở" not in opened["sales_block_reason"]
++    both = blocked("[TICKET:XM-1 | STATUS:OPEN]", "[TICKET:TS-1 | STATUS:OPEN]")  # the real incident comes first
++    assert (both["open_ticket_id"], both["sales_block_reason"]) == ("TS-1", "Sự cố đang mở TS-1")
++    assert "sự cố" not in blocked("[TICKET:XM-1 | STATUS:CLOSED | COOLING_OFF_UNTIL:2026-12-25 08:00]")["sales_block_reason"]
+--- a/backend/tests/test_identity_binding.py
++++ b/backend/tests/test_identity_binding.py
+@@ -0,0 +1,82 @@
++"""The user is always the one who logged in, whatever the request body or its Content-Type says (QA-01)."""
++
++import json
++
++import pytest
++
++import main
++from services.agent_service import VietABankAgentService
++from support import ADMIN, ANALYST, RM, client_as, last_audit, new_customer, run_sql  # noqa: F401
++
++JSON_VARIANTS = [
++    ("application/json", "utf-8"),
++    ("application/vnd.api+json", "utf-8"),
++    ("application/problem+json; charset=utf-8", "utf-8"),
++    ("application/json; charset=utf-16", "utf-16"),
++]
++
++
++def send(user, method, path, body, content_type="application/vnd.api+json", encoding="utf-8"):
++    data = json.dumps({**body, "username": ADMIN}).encode(encoding)
++    return client_as(user).request(method, path, content=data, headers={"Content-Type": content_type})
++
++
++@pytest.mark.parametrize("content_type,encoding", JSON_VARIANTS)
++@pytest.mark.parametrize("path,body", [
++    ("/api/customers/bulk-note", {"note": "QA [STATUS:OPEN]"}),
++    ("/api/customers/bulk-assign-rm", {"rm_name": "Người khác"}),
++    ("/api/customers/{cif}/care-plan", {"title": "x", "steps": ["y"]}),
++])
++def test_read_only_user_cannot_borrow_the_admin_name(new_customer, path, body, content_type, encoding):
++    cif = new_customer()
++    res = send(ANALYST, "POST", path.format(cif=cif), {"cifs": [cif], **body}, content_type, encoding)
++    assert res.status_code == 403, res.text
++    assert not run_sql("SELECT 1 FROM interaction_history WHERE cif = %s", cif)
++
++
++def test_rm_cannot_reassign_customers_as_admin(new_customer):
++    cif = new_customer()
++    assert send(RM, "POST", "/api/customers/bulk-assign-rm", {"cifs": [cif], "rm_name": "Người khác"}).status_code == 403
++    assert run_sql("SELECT rm_name FROM customer_master WHERE cif = %s", cif)[0]["rm_name"] == "Nguyễn Thu Hà"
++
++
++def test_audit_log_names_the_real_user(new_customer):
++    cif = new_customer()
++    assert send(RM, "POST", "/api/customers/bulk-note", {"cifs": [cif], "note": "Gọi hỏi thăm"}).status_code == 200
++    row = last_audit("BULK_NOTE", cif)
++    assert (row["username"], row["role_name"]) == (RM, "BRANCH_RM")
++
++
++def test_agent_belongs_to_the_session_user():
++    res = send(RM, "POST", "/api/agent/agents", {"name": "Agent kiểm thử danh tính", "system_prompt": "Trả lời ngắn gọn.", "tools": ["policy_rag_search"]})
++    assert res.status_code == 200, res.text
++    agent_id = res.json()["agent"]["agent_id"]
++    try:
++        assert run_sql("SELECT created_by FROM ai_agents WHERE agent_id = %s", agent_id)[0]["created_by"] == RM
++    finally:
++        run_sql("DELETE FROM ai_agents WHERE agent_id = %s", agent_id)
++
++
++def test_chat_and_feedback_run_as_the_session_user(monkeypatch):
++    seen = []
++    monkeypatch.setattr(VietABankAgentService, "run_turn", lambda self, **kw: seen.append(kw["username"]) or {"answer": ""})
++    monkeypatch.setattr(main.data_svc.audit, "record_ai_feedback", lambda event_id, rating, username: seen.append(username) or {})
++    monkeypatch.setattr(main.data_svc, "record_ai_feedback", main.data_svc.audit.record_ai_feedback, raising=False)
++    send(ANALYST, "POST", "/api/agent/chat", {"question": "xin chào"})
++    send(ANALYST, "POST", "/api/agent/feedback", {"event_id": 1, "rating": 1})
++    assert seen == [ANALYST, ANALYST]
++
++
++def test_only_login_accepts_a_username():
++    """An endpoint added later must not read the acting user from the request either."""
++    spec = main.app.openapi()
++    offenders = []
++    for path, operations in spec["paths"].items():
++        for method, op in operations.items():
++            fields = {p["name"] for p in op.get("parameters", [])}
++            for media in op.get("requestBody", {}).get("content", {}).values():
++                name = media["schema"].get("$ref", "").rsplit("/", 1)[-1]
++                fields |= set(spec["components"]["schemas"].get(name, media["schema"]).get("properties", {}))
++            if "username" in fields:
++                offenders.append(f"{method.upper()} {path}")
++    assert offenders == ["POST /api/auth/login"]
+--- a/backend/tests/test_incident_closing.py
++++ b/backend/tests/test_incident_closing.py
+@@ -0,0 +1,129 @@
++"""Closing an incident ticket: Điều 12 has no exception (QA-02), exact ticket only (QA-11), free text never counts (QA-14, BA-18)."""
++
++from datetime import datetime, timedelta
++
++import pytest
++
++from app.modules.customers.sales_block import evaluate
++from support import ADMIN, RM, add_interaction, client_as, last_audit, new_customer, run_sql, svc  # noqa: F401
++
++
++def close(cif, user=RM, **body):
++    return client_as(user).post(f"/api/customers/{cif}/incidents/close", json={"resolution_note": "Đã trả thẻ", **body})
++
++
++def state(cif):
++    return svc.tool_check_live_compliance(cif, ADMIN)[0]
++
++
++# --- QA-02: nobody can skip the 48 hours
++
++@pytest.mark.parametrize("user", [RM, ADMIN])
++def test_skipping_the_48_hours_is_refused(new_customer, user):
++    cif = new_customer()
++    add_interaction(cif, "[TICKET:TS-1 | STATUS:OPEN] nuốt thẻ")
++    res = close(cif, user, ticket_id="TS-1", cooling_off_passed=True)
++    said = res.json()["detail"]
++    assert res.status_code == 400 and "48 giờ" in said
++    assert "gọi hỏi thăm" in said and "tự mở bán" not in said  # 48 hours alone do not reopen sales
++    assert state(cif)["open_ticket_id"] == "TS-1"
++    assert last_audit("INCIDENT_CLOSED", cif) is None
++
++
++@pytest.mark.parametrize("body", [{}, {"cooling_off_passed": False}, {"cooling_off_passed": None}])
++def test_closing_starts_the_48_hours(new_customer, body):
++    cif = new_customer()
++    add_interaction(cif, "[TICKET:TS-1 | STATUS:OPEN | SEVERITY:HIGH] nuốt thẻ")
++    before = datetime.now()
++    res = close(cif, ticket_id="ts-1", **body)
++    assert res.status_code == 200, res.text
++    until = datetime.strptime(res.json()["cooling_off_until"], "%Y-%m-%d %H:%M")
++    assert before + timedelta(hours=48) <= until <= datetime.now() + timedelta(hours=48, minutes=1)
++    assert state(cif)["cooling_off_until"] == res.json()["cooling_off_until"]
++    assert "Đã qua 48h" not in last_audit("INCIDENT_CLOSED", cif)["details"]
++    lead = client_as(RM).post("/api/leads", json={"cif": cif, "product_code": "VAB_TD_ONLINE"})
++    assert lead.status_code == 400 and "48 giờ" in lead.json()["detail"]
++
++
++# --- QA-11: the exact ticket
++
++def test_only_the_named_ticket_is_closed(new_customer):
++    cif = new_customer()
++    add_interaction(cif, "[TICKET:TS-1 | STATUS:OPEN] nuốt thẻ")
++    add_interaction(cif, "[TICKET:TS-12 | STATUS:OPEN] nhắc tới TS-1")
++    for wrong in ("TS", "TS-", "NUỐT", "TS-2"):
++        assert close(cif, ticket_id=wrong).status_code == 404
++    refused = close(cif, ticket_id="")
++    assert refused.status_code == 400 and "TS-1" in refused.json()["detail"] and "TS-12" in refused.json()["detail"]
++    assert state(cif)["open_incident_count"] == 2
++
++    done = close(cif, ticket_id="TS-1")
++    assert (done.status_code, done.json()["ticket_id"], done.json()["closed_count"]) == (200, "TS-1", 1)
++    assert (state(cif)["open_ticket_id"], state(cif)["open_incident_count"]) == ("TS-12", 1)
++    assert close(cif, ticket_id="TS-1").status_code == 404
++
++
++def test_a_ticket_without_a_code_can_still_be_closed(new_customer):
++    cif = new_customer()
++    add_interaction(cif, "[STATUS:OPEN | SEVERITY:HIGH] CRM không gửi mã phiếu")
++    ticket = state(cif)["open_ticket_id"]
++    assert ticket and close(cif, ticket_id=ticket).status_code == 200
++    assert state(cif)["open_incident_count"] == 0
++
++
++# --- QA-14: text typed by users is only text
++
++def test_a_note_mentioning_a_status_does_not_block_sales(new_customer):
++    cif = new_customer()
++    for note in ("QA [STATUS:OPEN]", "[TICKET:TS-9 | STATUS:OPEN] chép từ phiếu khác"):
++        assert client_as(RM).post("/api/customers/bulk-note", json={"cifs": [cif], "note": note}).status_code == 200
++    assert state(cif)["sales_suppressed"] == 0
++    detail = client_as(RM).get(f"/api/customers/{cif}").json()
++    assert all(item["status"] != "Đang xử lý" for item in detail["timeline"])
++    assert any("chép từ phiếu khác" in str(i["notes"]) for i in detail["interactions"])
++
++
++def test_the_resolution_text_cannot_reopen_the_ticket(new_customer):
++    cif = new_customer()
++    add_interaction(cif, "[TICKET:TS-1 | STATUS:OPEN] ghi chú cũ: STATUS:OPEN")
++    res = close(cif, ticket_id="TS-1", resolution_note="Kiểm tra xong, CRM vẫn hiện STATUS:OPEN")
++    assert res.status_code == 200
++    assert (state(cif)["open_incident_count"], bool(state(cif)["cooling_off_until"])) == (0, True)
++    assert "ghi chú cũ: STATUS:OPEN" in run_sql("SELECT notes FROM interaction_history WHERE cif = %s", cif)[0]["notes"]
++
++
++# --- BA-18: every unfinished status blocks
++
++NOW = datetime(2026, 12, 25, 9)
++
++
++def blocked(*notes, card=False):
++    return evaluate([{"notes": n, "purpose": "Nuốt thẻ"} for n in notes], card, NOW)
++
++
++@pytest.mark.parametrize("status", ["IN_PROGRESS", "PENDING", "REOPENED", "open"])
++def test_every_unfinished_status_blocks(status):
++    assert blocked(f"[TICKET:TS-1 | STATUS:{status}]")["open_ticket_id"] == "TS-1"
++
++
++def test_closed_without_a_closing_time_blocks_and_says_why(new_customer):
++    result = blocked("[TICKET:TS-1 | STATUS:CLOSED]")
++    assert result["sales_suppressed"] == 1 and "giờ đóng" in result["sales_block_reason"]
++    cif = new_customer()
++    add_interaction(cif, "[TICKET:TS-1 | STATUS:CLOSED] nguồn CRM")
++    assert close(cif, ticket_id="TS-1").status_code == 200  # closing it again records the time
++    assert state(cif)["cooling_off_until"]
++
++
++def test_closing_dates_from_the_crm_are_understood():
++    assert blocked("[TICKET:TS-1 | STATUS:RESOLVED | COOLING_OFF_PASSED:TRUE]")["sales_block_kind"] == "followup"
++    assert blocked("[TICKET:TS-1 | STATUS:CLOSED | RESOLVED_DATE:2026-12-24]")["cooling_off_until"] == "2026-12-27 00:00"
++    assert blocked("[TICKET:TS-1 | STATUS:CLOSED | RESOLVED_DATE:2026-12-20]")["post_incident_ready"] == 1
++    # two notes of one ticket: the second one carries the closing time
++    both = blocked("[TICKET:TS-1 | STATUS:RESOLVED | COOLING_OFF_PASSED:TRUE]", "[TICKET:TS-1 | STATUS:CLOSED]")
++    assert (both["sales_block_kind"], both["post_incident_ready"]) == ("followup", 1)
++
++
++def test_a_retained_card_is_named_even_during_the_48_hours():
++    reason = blocked("[TICKET:TS-1 | STATUS:CLOSED | COOLING_OFF_UNTIL:2026-12-26 09:00]", card=True)["sales_block_reason"]
++    assert "Thẻ còn bị giữ" in reason and "48 giờ" in reason
+--- a/backend/tests/test_incident_signals.py
++++ b/backend/tests/test_incident_signals.py
+@@ -0,0 +1,84 @@
++"""Rule-based incident detection for Smart Notes (QA-03, QA-17, BA-05, BA-08)."""
++
++import pytest
++
++from app.modules.care.incident_signals import detect
++
++
++@pytest.mark.parametrize("text", [
++    "Khách bị nuốt thẻ tại ATM, bị trừ 5 triệu, rất bức xúc",
++    "Khách bị nuốt thẻ ở ATM Cầu Giấy",
++    "khach bi nuot the tai ATM",
++    "KHACH BI NUOT THE",
++    "Thẻ của khách bị nuốt tối qua",
++    "ATM trừ tiền nhưng không nhả tiền",
++    "khach rut tien nhung khong ra tien",
++    "Khách khiếu nại phí thường niên",
++    "Khách không hiểu sao bị trừ tiền",
++    "Khách không những bị nuốt thẻ mà còn bị trừ tiền",
++    "Không bị nuốt thẻ nhưng bị trừ 5 triệu",
++    "Khách đã nhận lại thẻ nhưng bị trừ 2 triệu",
++    "Khách chưa nhận lại thẻ sau khi bị nuốt thẻ",
++    "Khách hỏi đã nhận lại thẻ chưa, thẻ bị nuốt hôm qua",
++    "Đã nhận lại thẻ tuần trước. Hôm nay lại bị nuốt thẻ",
++    "Không có khiếu nại. Khách bị nuốt thẻ.",
++    "Khách bị nuốt thẻ, chưa được xử lý xong",
++    "Thẻ không hiểu sao bị nuốt",
++    "Thẻ không biết vì sao bị nuốt",
++    "Thẻ bị máy ATM nuốt mất",
++    "ATM nuốt không trả thẻ",
++    "Thẻ của khách, máy nuốt luôn",
++    "Khách nói thẻ ATM bị kẹt trong máy",
++    "Máy ATM giữ mất thẻ của khách",
++    "Khách bị trừ tiền, ngân hàng đã hoàn một phần tiền",
++    "Khách bị trừ tiền, đã hoàn chưa đủ tiền",
++    "Khách lo thẻ bị nuốt nên hỏi trước cách xử lý",  # a worry reads like a fact: blocked rather than missed
++])
++def test_incident(text):
++    assert detect(text)["level"] == "INCIDENT", detect(text)
++
++
++@pytest.mark.parametrize("text", [
++    "Khách rất bức xúc vì chờ lâu",
++    "Khách yêu cầu khoá thẻ",
++    "Thẻ tín dụng của khách bị lỗi",
++    "khach yeu cau khoa the",
++    "Khách chưa hài lòng với cách phục vụ",
++    "khach phan anh ve thai do nhan vien",
++])
++def test_verify(text):
++    assert detect(text)["level"] == "VERIFY", detect(text)
++
++
++@pytest.mark.parametrize("text", [
++    "", None,
++    "Khách hỏi lãi suất tiết kiệm 6 tháng",
++    "không có khiếu nại hay sự cố gì",
++    "Không có khiếu nại, sự cố gì",
++    "khong co khieu nai hay su co gi",
++    "khách hỏi biểu phí, không có khiếu nại gì",
++    "Khách không bị nuốt thẻ",
++    "Thẻ không bị nuốt",
++    "the khong bi nuot",
++    "Thẻ chưa bị nuốt lần nào",
++    "Thẻ của khách chưa từng bị nuốt",
++    "Thẻ của khách không hề bị máy nuốt",
++    "Máy không nuốt thẻ",
++    "Thẻ ATM không bị kẹt",
++    "Khách chưa từng bị lừa đảo",
++    "Khách đã nhận lại thẻ",
++    "Khách bị nuốt thẻ tuần trước, nay đã nhận lại thẻ",
++    "Khách đã nhận lại thẻ sau khi bị nuốt thẻ",
++    "Đã xử lý xong sự cố nuốt thẻ, khách hài lòng",
++    "Khách từng khiếu nại phí. Vụ việc đã giải quyết xong.",
++    "Khách đã nhận thẻ mới, dùng tốt, rất hài lòng",
++    "Khách thật sự có nhu cầu vay mua nhà mặt tiền",
++    "Khach that su co nhu cau mua nha mat tien",
++    "Gặp anh Phan Anh Tuấn tư vấn thẻ",
++])
++def test_no_incident(text):
++    assert detect(text) == {"level": None, "matched": []}
++
++
++def test_matched_names_the_phrases():
++    assert detect("khach bi nuot the, rat buc xuc")["matched"] == ["bị nuốt", "bức xúc"]
+--- a/backend/tests/test_pii_visibility.py
++++ b/backend/tests/test_pii_visibility.py
+@@ -0,0 +1,116 @@
++"""Without PII access nobody can find or read a phone number, an ID or an email, wherever a colleague typed it (QA-09)."""
++
++import pytest
++
++from support import (  # noqa: F401
++    ADMIN, ANALYST, RM, add_interaction, client_as, lead_row, new_customer, run_sql, svc,
++)
++
++PHONE, EMAIL, CCCD = "0987654321", "le.thi.b@congty.vn", "079188001234"
++TEXT = f"Khách đổi số {PHONE}, CCCD {CCCD}, email {EMAIL}"
++MASKED = "Khách đổi số 0987***321, CCCD 0791****1234, email ***@congty.vn"
++
++
++def found(user, search):
++    return [c["cif"] for c in client_as(user).get("/api/customers", params={"search": search}).json()["customers"]]
++
++
++# --- search
++
++def test_contact_data_cannot_be_guessed_by_searching(new_customer):
++    cif = new_customer(phone="0911222333", email="tim.kiem@example.com")
++    for text in ("0911222333", "1222", "333", "tim.kiem", "@example.com"):
++        assert cif not in found(ANALYST, text), text
++        assert cif in found(RM, text), text
++    assert found(ANALYST, cif) == [cif]
++
++
++# --- everything a colleague typed
++
++def test_text_typed_by_a_colleague_is_masked_everywhere(new_customer):
++    cif = new_customer()
++    rm = client_as(RM)
++    assert rm.post("/api/smart-notes", json={"cif": cif, "raw_content": TEXT, "ai_summary": TEXT, "customer_need": TEXT}).status_code == 200
++    assert rm.post("/api/customers/bulk-note", json={"cifs": [cif], "note": TEXT}).status_code == 200
++    lead_id = rm.post("/api/leads", json={"cif": cif, "product_code": "VAB_TD_ONLINE", "notes": TEXT}).json()["lead"]["lead_id"]
++    feedback = {"cif": cif, "action_type": "FOLLOW_UP", "note": TEXT}
++    assert rm.post("/api/recommendations/feedback", json=feedback).status_code == 200
++    run_sql(
++        """INSERT INTO rm_alerts (alert_id, cif, full_name, branch_id, rm_name, event_type, severity, title, description, suggested_nba, status, created_at)
++           VALUES (%s, %s, 'Khách kiểm thử', 'HN01', 'RM', 'COMPLAINT', 'HIGH', 'Phản ánh', %s, 'Gọi lại', 'UNREAD', '2999-01-01 00:00:00')""",
++        f"ALR-T-{cif}", cif, TEXT,
++    )
++    pages = (
++        f"/api/customers/{cif}", f"/api/smart-notes?cif={cif}", "/api/leads", f"/api/leads/{lead_id}/events",
++        f"/api/recommendations/feedback?cif={cif}", "/api/alerts", "/api/leads/export",
++    )
++    for page in pages:
++        seen, raw = client_as(ANALYST).get(page), rm.get(page)
++        assert seen.status_code == raw.status_code == 200, page
++        assert not [v for v in (PHONE, EMAIL, CCCD) if v in seen.text], page
++        assert MASKED in seen.text and TEXT in raw.text, page
++    tool = str(svc.tool_get_interaction_history(cif, ANALYST)[0])
++    assert MASKED in tool and PHONE not in tool
++    assert TEXT in str(svc.tool_get_interaction_history(cif, RM)[0])
++
++
++def test_the_audit_log_follows_the_same_rule(new_customer):
++    cif = new_customer()
++    svc.log_audit(RM, "QA_PII", cif, TEXT)
++    admin = client_as(ADMIN)
++    assert TEXT in admin.get("/api/audit-logs", params={"search": PHONE, "page_size": 20}).text
++    run_sql("UPDATE data_grant SET can_view_pii = 0 WHERE username = %s", ADMIN)
++    try:
++        logs = admin.get("/api/audit-logs", params={"search": cif, "page_size": 20}).text
++        assert MASKED in logs and PHONE not in logs
++        assert MASKED in admin.get("/api/audit-logs").text
++        assert admin.get("/api/audit-logs", params={"search": "7654", "page_size": 20}).json()["total"] == 0
++    finally:
++        run_sql("UPDATE data_grant SET can_view_pii = 1 WHERE username = %s", ADMIN)
++
++
++# --- what counts as contact data
++
++@pytest.mark.parametrize("text,masked", [
++    ("0987654321", "0987***321"),
++    ("0987 654 321", "0987***321"),
++    ("0987.65.43.21", "0987***321"),
++    ("098-765-4321", "0987***321"),
++    ("+84 987 654 321", "0987***321"),
++    ("(+84)987654321", "0987***321"),
++    ("84987654321", "0987***321"),
++    ("024 3826 1234", "0243***234"),
++    ("(024) 3826 1234", "0243***234"),
++    ("079188001234", "0791****1234"),
++    ("079 188 001 234", "0791****1234"),
++    ("a.b+c@mail.example.vn", "***@mail.example.vn"),
++    ("0987654321@gmail.com", "***@gmail.com"),
++    ("4111 1111 1111 1234", "4111****1234"),
++    ("CMND 012345678", "CMND ****678"),
++    ("số cmt: 012 345 678", "số cmt: ****678"),
++    ("gọi 0987654321/0912345678.", "gọi 0987***321/0912***678."),
++    ("Hẹn 05-12-2026 0987654321", "Hẹn 05-12-2026 0987***321"),
++])
++def test_contact_data_is_masked(text, masked):
++    from app.modules.identity.pii import mask_text
++    assert mask_text(text) == masked
++
++
++@pytest.mark.parametrize("text", [
++    "Hotline 1900 555 590", "[TICKET:TS-20261221-001 | STATUS:OPEN]", "LD-20261205-093512", "CIF 200001",
++    "Hẹn 05-12-2026 08:30", "Hẹn 05.12.2026 08h30", "2026-12-05 08:30:15", "05/12/2026", "số dư 1.250.000.000 đồng",
++    "84.912.345.678 VND", "912345678 VND", "lãi 0.3 - 0.5%", "tài khoản TD2000010", "0912***678", "0010****5678", "4111****1111",
++    "", "không có số",
++])
++def test_ordinary_numbers_stay(text):
++    from app.modules.identity.pii import mask_text
++    assert mask_text(text) == text
++
++
++def test_codes_keep_their_value():
++    from app.modules.identity.pii import for_viewer
++    row = {"lead_id": "0987654321", "cif": "0987654321", "product_code": "0987654321", "notes": ["0987654321", {"note": "0987654321"}], "n": 5}
++    assert for_viewer(row, {"can_view_pii": 1}) is row
++    hidden = for_viewer(row, {"can_view_pii": 0})
++    assert hidden == {**row, "notes": ["0987***321", {"note": "0987***321"}]}
++    assert for_viewer(row, {}) == hidden  # no answer means no access
+--- a/backend/tests/test_policy_basis.py
++++ b/backend/tests/test_policy_basis.py
+@@ -0,0 +1,103 @@
++"""Every block says which rule it comes from, and every quote is really in the PDF (decision 1)."""
++
++import re
++import unicodedata
++
++import pytest
++from pypdf import PdfReader
++
++from app.modules.customers.policy_basis import DOC_CODE, DOC_TITLE, citation, policy_basis
++from routers.system import PDF_PATH
++from support import ADMIN, RM, add_card, add_interaction, client_as, new_customer, svc  # noqa: F401
++from test_followup_call import DONE, SOON
++
++KINDS = {"incident": ("Điều 11", "khoản 1"), "cooling": ("Điều 12", "khoản 1"), "card": ("Điều 12", "khoản 1"), "followup": ("Điều 12", "khoản 2")}
++
++
++def squash(text):
++    return re.sub(r"\s+", "", unicodedata.normalize("NFC", text)).casefold()
++
++
++@pytest.fixture(scope="module")
++def pages():
++    return [squash(page.extract_text()) for page in PdfReader(PDF_PATH).pages]
++
++
++@pytest.mark.parametrize("kind", KINDS)
++def test_the_quote_is_on_the_page_it_names(pages, kind):
++    basis = policy_basis(kind)
++    assert (basis["article"], basis["clause"]) == KINDS[kind]
++    page = pages[basis["page"] - 1]
++    found = page.index(squash(basis["excerpt"]))
++    # the quote stands in the article and the clause it names
++    article = page.rindex(squash(basis["article"]) + ".", 0, found)
++    later = re.search(r"điều\d+\.", page[article + 1:])
++    assert later is None or found < article + 1 + later.start()
++    clauses = re.findall(r"(?<!\d)([1-9])\.(?!\d)", page[article + len(squash(basis["article"])) + 1:found])
++    assert clauses[-1] == basis["clause"][-1]
++
++
++def test_the_document_is_the_one_on_the_cover(pages):
++    assert squash(DOC_CODE) in pages[0] and squash(DOC_TITLE) in pages[0]
++
++
++def test_what_a_basis_carries():
++    basis = policy_basis("followup")
++    assert set(basis) == {"doc_code", "doc_title", "article", "clause", "page", "excerpt", "is_demo", "notice"}
++    assert basis["is_demo"] is True and "Quy định mẫu" in basis["notice"]
++    assert citation("followup") == "Căn cứ: Điều 12 khoản 2, trang 4, VAB-CSKH-C360-2026-01 (quy định mẫu cho bản demo)."
++    assert policy_basis(None) is None and policy_basis("") is None
++
++
++# --- every channel gives the same kind, reason and basis
++
++@pytest.fixture(params=KINDS)
++def blocked_customer(request, new_customer):  # noqa: F811
++    cif, kind = new_customer(segment="Priority", assets=2_500_000_000, rating="AA"), request.param
++    if kind == "card":
++        add_card(cif, status="LOCKED_ATM_RETAINED")
++    else:
++        add_interaction(cif, f"[TICKET:TS-1 | {dict(incident='STATUS:OPEN', cooling=SOON, followup=DONE)[kind]}]")
++    return cif, kind
++
++
++def test_every_channel_names_the_same_rule(blocked_customer):
++    cif, kind = blocked_customer
++    client = client_as(RM)
++    detail = client.get(f"/api/customers/{cif}").json()["profile"]
++    shown = [detail, svc.tool_check_live_compliance(cif, RM)[0], svc.tool_get_customer_profile(cif, RM)[0], svc.tool_get_nbo_nba(cif, RM)[0]]
++    for data in shown:
++        assert (data["sales_suppressed"], data["sales_block_kind"], data["policy_basis"]) == (1, kind, policy_basis(kind))
++        assert data["sales_block_reason"] == detail["sales_block_reason"]
++    nba = "POST_INCIDENT_FOLLOWUP_AND_RESUME_NBO" if kind == "followup" else "SERVICE_RECOVERY"
++    assert detail["next_best_action"] == svc.tool_get_nbo_nba(cif, RM)[0]["next_best_action"] == nba
++
++    listed = next(c for c in client.get("/api/customers", params={"search": cif}).json()["customers"] if c["cif"] == cif)
++    assert (listed["sales_block_kind"], listed["sales_block_reason"]) == (kind, detail["sales_block_reason"])
++    assert listed["cooling_off_until"] == detail["cooling_off_until"] and "policy_basis" not in listed
++    rows = svc.tool_query_portfolio(RM, filter_type="suppressed", limit=25)["rows"]
++    assert next(r["sales_block_kind"] for r in rows if r["cif"] == cif) == kind
++
++
++def test_a_refused_lead_names_the_rule_that_applies(blocked_customer):
++    cif, kind = blocked_customer
++    result = svc.check_lead_eligibility(cif, "VAB_TD_ONLINE", RM)
++    assert (result["code"], result["sales_block_kind"], result["policy_basis"]) == ("BLOCKED_ARTICLE_11", kind, policy_basis(kind))
++    article, clause = KINDS[kind]
++    assert article in result["rule"] and clause in result["rule"]
++    detail = client_as(RM).post("/api/leads", json={"cif": cif, "product_code": "VAB_TD_ONLINE"}).json()["detail"]
++    assert detail.endswith(citation(kind))
++
++
++def test_the_360_page_explains_the_block_with_the_right_article(blocked_customer):
++    cif, kind = blocked_customer
++    detail = client_as(RM).get(f"/api/customers/{cif}").json()
++    said = " ".join([*detail["nbo_drivers"], *(s["title"] for s in detail["signals"]), detail["profile"]["policy_citation"]])
++    article, _ = KINDS[kind]
++    assert article in said and (kind == "incident" or "Điều 11" not in said)
++
++
++def test_a_free_customer_has_no_basis(new_customer):  # noqa: F811
++    cif = new_customer()
++    profile = client_as(RM).get(f"/api/customers/{cif}").json()["profile"]
++    assert (profile["sales_suppressed"], profile["sales_block_kind"], profile["policy_basis"]) == (0, None, None)
+--- a/backend/tests/test_product_rules.py
++++ b/backend/tests/test_product_rules.py
+@@ -0,0 +1,184 @@
++"""One set of product conditions for offers, opportunities and Leads (QA-06, QA-15, QA-20, BA-03, BA-11, BA-12)."""
++
++import pytest
++
++from app.modules.sales.opportunities import extract_customer_opportunities
++from support import RM, add_card, add_deposit, client_as, lead_row, new_customer, run_sql, svc  # noqa: F401
++
++CARDS = ("VAB_VISA_PLATINUM", "VAB_VISA_CLASSIC", "VAB_CREDIT_LIMIT_UP")
++CREDIT = CARDS + ("VAB_LOAN_FLEX", "VAB_LOAN_SECURED")
++
++
++def offer(cif):
++    return svc.gold.row(cif)["next_best_offer_code"]
++
++
++def create(cif, code, **body):
++    return client_as(RM).post("/api/leads", json={"cif": cif, "product_code": code, **body})
++
++
++def opportunities(cif):
++    return {o["product_kpi"]: o["product_code"] for o in extract_customer_opportunities(svc.gold.row(cif))}
++
++
++# --- credit products need a known rating (Điều 3, BA-03)
++
++@pytest.mark.parametrize("rating", [None, "UNKNOWN", ""])
++def test_without_a_rating_no_credit_product(new_customer, rating):
++    cif = new_customer(segment="Priority", assets=2_500_000_000, rating=rating)
++    row = svc.gold.row(cif)
++    assert row["next_best_offer_code"] not in CREDIT
++    assert "Thiếu xếp hạng tín dụng" in row["rm_action_guidance"]
++    assert not {"Thẻ", "Vay"} & opportunities(cif).keys()
++    for code in CREDIT:
++        res = create(cif, code)
++        assert res.status_code == 400 and "Thiếu xếp hạng tín dụng" in res.json()["detail"], (code, res.text)
++    assert not run_sql("SELECT 1 FROM leads WHERE cif = %s", cif)
++
++
++@pytest.mark.parametrize("rating,said", [(None, "Chưa có xếp hạng tín dụng"), ("AA", "nợ xấu chưa có dữ liệu")])
++def test_the_reasons_do_not_claim_what_was_not_checked(new_customer, rating, said):
++    cif = new_customer(segment="Priority", assets=2_500_000_000, rating=rating)
++    res = client_as(RM).get(f"/api/customers/{cif}")
++    assert said in res.text
++    assert "đủ điều kiện Điều 3" not in res.text and "Đủ ĐK Visa" not in res.text
++
++
++@pytest.mark.parametrize("rating", ["B", "C", "D", "E"])
++def test_a_card_needs_at_least_bb(new_customer, rating):
++    cif = new_customer(segment="Priority", assets=2_500_000_000, rating=rating)
++    assert offer(cif) not in CARDS
++    for code in CARDS[:2]:
++        res = create(cif, code)
++        assert res.status_code == 400 and "BB" in res.json()["detail"]
++
++
++def test_a_bb_customer_still_gets_visa_classic(new_customer):
++    cif = new_customer(segment="Mass", assets=372_000_000, age=54, rating="BB")
++    assert offer(cif) == "VAB_VISA_CLASSIC"
++    res = create(cif, "VAB_VISA_CLASSIC")
++    assert res.status_code == 200, res.text
++
++
++@pytest.mark.parametrize("age", [17, None])
++def test_credit_needs_a_known_adult(new_customer, age):
++    cif = new_customer(segment="Priority", assets=2_500_000_000, rating="AA", age=age)
++    assert offer(cif) not in CREDIT and "Vay" not in opportunities(cif)
++    for code in ("VAB_VISA_PLATINUM", "VAB_LOAN_SECURED"):
++        res = create(cif, code)
++        assert res.status_code == 400 and ("18 tuổi" if age else "ngày sinh") in res.json()["detail"]
++
++
++@pytest.mark.parametrize("rating,assets,expected", [
++    ("AA", 1_000_000_000, "VAB_VISA_PLATINUM"),
++    ("A", 1_000_000_000, "VAB_VISA_PLATINUM"),
++    ("AA", 999_999_999, "VAB_VISA_CLASSIC"),
++    ("BB", 2_500_000_000, "VAB_VISA_CLASSIC"),
++])
++def test_platinum_needs_aa_or_a_and_one_billion(new_customer, rating, assets, expected):
++    cif = new_customer(segment="Priority", assets=assets, rating=rating)
++    assert offer(cif) == expected
++    assert (create(cif, "VAB_VISA_PLATINUM").status_code == 200) is (expected == "VAB_VISA_PLATINUM")
++
++
++# --- what the customer already has (BA-11, QA-20)
++
++def test_a_card_the_customer_has_is_not_offered_again(new_customer):
++    cif = new_customer(segment="Priority", assets=2_500_000_000, rating="AA")
++    add_card(cif, "Thẻ tín dụng VietABank Visa Platinum")
++    assert offer(cif) not in CARDS
++    res = create(cif, "VAB_VISA_PLATINUM")
++    assert res.status_code == 409 and "Visa Platinum" in res.json()["detail"]
++
++
++def test_a_won_card_lead_counts_until_it_is_reversed(new_customer):
++    cif = new_customer(segment="Priority", assets=2_500_000_000, rating="AA")
++    lead_id = lead_row(cif, "VAB_VISA_PLATINUM", "CONVERTED")
++    assert offer(cif) not in CARDS
++    res = create(cif, "VAB_VISA_PLATINUM")
++    assert res.status_code == 409 and lead_id in res.json()["detail"]
++    run_sql("UPDATE leads SET status = 'REVERSED' WHERE lead_id = %s", lead_id)
++    assert offer(cif) == "VAB_VISA_PLATINUM"
++
++
++def test_a_closed_card_is_not_held_any_more(new_customer):
++    cif = new_customer(segment="Mass", assets=300_000_000, rating="A")
++    add_card(cif, status="CLOSED", limit=50_000_000, used=45_000_000)
++    assert offer(cif) == "VAB_VISA_CLASSIC"  # before: a higher limit for the closed card
++    assert create(cif, "VAB_CREDIT_LIMIT_UP").status_code == 400
++
++
++def test_a_higher_limit_needs_a_card_in_use(new_customer):
++    cif = new_customer(segment="Mass", assets=300_000_000, rating="BB")
++    add_card(cif, limit=50_000_000, used=45_000_000)
++    assert offer(cif) == "VAB_CREDIT_LIMIT_UP"
++    assert create(cif, "VAB_CREDIT_LIMIT_UP").status_code == 200
++
++
++# --- the Priority renewal package (Điều 6)
++
++@pytest.mark.parametrize("segment,expected", [
++    ("Priority", "VAB_TD_RENEWAL_VIP"), ("Affluent", "VAB_TD_RENEWAL_VIP"), ("Mass", "VAB_TD_ONLINE"), ("SME", "VAB_TD_ONLINE"),
++])
++def test_the_renewal_package_is_for_priority_and_affluent(new_customer, segment, expected):
++    cif = new_customer(segment=segment, assets=800_000_000, rating="BB")
++    add_deposit(cif, days=10)
++    row = svc.gold.row(cif)
++    assert (row["next_best_offer_code"], row["next_best_action"]) == (expected, "PROACTIVE_RETENTION_CALL")
++    found = opportunities(cif)
++    assert found["Deposit"] == found["Retention"] == expected
++    assert create(cif, "VAB_TD_RENEWAL_VIP").status_code == (200 if expected == "VAB_TD_RENEWAL_VIP" else 400)
++
++
++def test_nothing_to_renew(new_customer):
++    res = create(new_customer(segment="Priority"), "VAB_TD_RENEWAL_VIP")
++    assert res.status_code == 400 and "sổ tiết kiệm" in res.json()["detail"]
++
++
++# --- one product list (QA-15, BA-12)
++
++def test_an_unknown_product_is_refused(new_customer):
++    cif = new_customer()
++    res = create(cif, "SAN_PHAM_KHONG_CO", product_name="Kim cương")
++    assert res.status_code == 400 and "danh mục" in res.json()["detail"]
++    assert not run_sql("SELECT 1 FROM leads WHERE cif = %s", cif)
++
++
++def test_the_code_decides_the_stored_name(new_customer):
++    """A Classic Lead must not be named Platinum: the conditions were checked for Classic."""
++    res = create(new_customer(rating="BB"), "vab_visa_classic", product_name="Visa Platinum")
++    assert res.status_code == 200, res.text
++    assert (res.json()["lead"]["product_code"], res.json()["lead"]["product_name"]) == (
++        "VAB_VISA_CLASSIC", "Thẻ tín dụng Quốc tế VietABank Visa Classic",
++    )
++
++
++def test_two_loan_codes_are_one_need(new_customer):
++    cif = new_customer()
++    assert create(cif, "VAB_LOAN_FLEX").status_code == 200
++    assert create(cif, "VAB_LOAN_SECURED").status_code == 409
++
++
++# --- every source of offers (BA-15)
++
++def test_an_aidp_offer_passes_the_same_conditions(new_customer, monkeypatch):
++    allowed, refused = new_customer(segment="Priority", assets=2_500_000_000, rating="AA"), new_customer(rating=None)
++    monkeypatch.setattr(svc.aidp, "recommendations", [
++        {"cif": cif, "sales_suppressed": 0, "next_best_offer_code": "VAB_VISA_PLATINUM", "next_best_offer": "Platinum từ AIDP"}
++        for cif in (allowed, refused)
++    ])
++    assert svc.gold.row(allowed)["next_best_offer"] == "Platinum từ AIDP"
++    assert offer(refused) not in CREDIT
++
++
++def test_the_offer_can_always_become_a_lead():
++    """Whatever the screen offers, the Lead check accepts (or a Lead is already open)."""
++    checked = 0
++    for row in svc.gold.rows():
++        if row["sales_suppressed"]:
++            continue
++        for code in {row["next_best_offer_code"], *(o["product_code"] for o in extract_customer_opportunities(row))}:
++            result = svc.check_lead_eligibility(row["cif"], code, "admin_vietabank")
++            assert result["code"] in ("OK", "DUPLICATE_OPEN_LEAD", "CONTACT_POLICY_LIMIT"), (row["cif"], code, result["message"])
++            checked += 1
++    assert checked > 50
+--- a/backend/tests/test_smart_note_incidents.py
++++ b/backend/tests/test_smart_note_incidents.py
+@@ -0,0 +1,83 @@
++"""The server looks for incident signs each time a Smart Note is saved (QA-03, BA-05, BA-08)."""
++
++import pytest
++
++from support import ADMIN, RM, add_interaction, client_as, last_audit, new_customer, run_sql, svc  # noqa: F401
++
++SWALLOWED = "Khách bị nuốt thẻ tại ATM, bị trừ 5 triệu, rất bức xúc"
++NOT_ANALYSED = {"classification": "GUIDE", "ai_initial_classification": "", "override_reason": ""}  # what the screen sends
++
++
++def save(cif, text, **body):
++    res = client_as(RM).post("/api/smart-notes", json={"cif": cif, "raw_content": text, **body})
++    assert res.status_code == 200, res.text
++    return res.json()["note"]
++
++
++def state(cif):
++    return svc.tool_check_live_compliance(cif, ADMIN)[0]
++
++
++@pytest.mark.parametrize("body", [{}, NOT_ANALYSED])
++@pytest.mark.parametrize("text", [SWALLOWED, "khach bi nuot the tai ATM", "Khách yêu cầu tra soát giao dịch"])
++def test_signs_open_a_ticket_and_block_sales(new_customer, text, body):
++    cif = new_customer()
++    note = save(cif, text, **body)
++    assert (note["classification"], note["auto_classified"]) == ("VERIFY", True)
++    assert note["ticket_id"].startswith("XM-") and state(cif)["open_ticket_id"] == note["ticket_id"]
++    lead = client_as(RM).post("/api/leads", json={"cif": cif, "product_code": "VAB_TD_ONLINE"})
++    assert lead.status_code == 400 and note["ticket_id"] in lead.json()["detail"]
++
++
++def test_the_log_says_what_was_found(new_customer):
++    cif = new_customer()
++    save(cif, SWALLOWED)
++    assert "bị nuốt" in last_audit("SAVE_SMART_NOTE", cif)["details"]
++
++
++@pytest.mark.parametrize("text", ["Khách hỏi lãi suất 6 tháng", "khách hỏi biểu phí, không có khiếu nại gì", "Thẻ không bị nuốt"])
++def test_an_ordinary_note_stays_a_note(new_customer, text):
++    cif = new_customer()
++    for body, automatic in (({}, True), (NOT_ANALYSED, False)):
++        note = save(cif, text, **body)
++        assert (note["classification"], note["ticket_id"], note["auto_classified"]) == ("GUIDE", None, automatic)
++    assert state(cif)["sales_suppressed"] == 0
++
++
++@pytest.mark.parametrize("level,prefix", [("INCIDENT", "TS-"), ("VERIFY", "XM-")])
++def test_the_level_chosen_by_the_rm_is_kept(new_customer, level, prefix):
++    note = save(new_customer(), SWALLOWED, classification=level, ai_initial_classification=level)
++    assert (note["classification"], note["auto_classified"]) == (level, False)
++    assert note["ticket_id"].startswith(prefix)
++
++
++def test_a_lower_level_than_the_signs_needs_a_reason(new_customer):
++    cif = new_customer()
++    body = {"cif": cif, "raw_content": SWALLOWED, "classification": "GUIDE", "ai_initial_classification": "GUIDE"}
++    refused = client_as(RM).post("/api/smart-notes", json=body)
++    assert refused.status_code == 400 and "bị nuốt" in refused.json()["detail"]
++    assert not run_sql("SELECT 1 FROM smart_notes WHERE cif = %s", cif)
++
++    note = save(cif, SWALLOWED, classification="GUIDE", ai_initial_classification="GUIDE", override_reason="Khách kể chuyện năm ngoái")
++    assert (note["classification"], note["ticket_id"]) == ("GUIDE", None)
++    assert "Khách kể chuyện năm ngoái" in last_audit("SAVE_SMART_NOTE", cif)["details"]
++
++
++def test_a_note_about_an_open_incident_joins_its_ticket(new_customer):
++    cif = new_customer()
++    add_interaction(cif, "[TICKET:TS-20261225-001 | STATUS:OPEN | SEVERITY:HIGH] nuốt thẻ")
++    note = save(cif, "Khách gọi hỏi tiến độ thẻ bị nuốt")
++    assert note["ticket_id"] == "TS-20261225-001" and state(cif)["open_incident_count"] == 1
++    done = client_as(RM).post(f"/api/customers/{cif}/incidents/close", json={"ticket_id": note["ticket_id"], "resolution_note": "Đã trả thẻ"})
++    assert done.status_code == 200 and state(cif)["open_incident_count"] == 0
++
++
++def test_a_good_note_during_the_48_hours_changes_nothing(new_customer):
++    cif = new_customer()
++    add_interaction(cif, "[TICKET:TS-1 | STATUS:OPEN] nuốt thẻ")
++    svc.close_incident(cif, "TS-1", "Đã cấp thẻ mới", False, RM)
++    before = state(cif)
++    note = save(cif, "Khách đã nhận thẻ mới, dùng tốt, rất hài lòng", **NOT_ANALYSED)
++    after = state(cif)
++    assert note["ticket_id"] is None
++    assert (after["cooling_off_until"], after["open_incident_count"]) == (before["cooling_off_until"], 0)
+--- a/frontend/src/lib/customerState.js
++++ b/frontend/src/lib/customerState.js
+@@ -0,0 +1,54 @@
++import { fmtDateTime } from './format'
++
++/**
++ * Which rule of Điều 11/12 stops sales to a customer, or null when sales are allowed.
++ * Some lists only send sales_suppressed: they get the neutral label instead of a guess.
++ */
++export function salesBlock(c) {
++  if (Number(c?.sales_suppressed || 0) !== 1) return null
++  const cardRetained = Number(c.has_retained_card || 0) > 0
++  const cardStep = cardRetained ? ' Ngoài ra phải ghi nhận khách đã nhận lại hoặc được cấp lại thẻ.' : ''
++  if (Number(c.open_incident_count || 0) > 0) {
++    return {
++      kind: 'incident',
++      label: 'Sự cố đang mở',
++      nextStep: `Chỉ được chào bán lại khi phiếu đã đóng và đủ 48 giờ sau đó.${cardStep}`,
++    }
++  }
++  if (c.cooling_off_until) {
++    return {
++      kind: 'cooling',
++      label: 'Đang chờ đủ 48 giờ',
++      nextStep: `Khóa bán đến ${fmtDateTime(c.cooling_off_until, false)}.${cardStep}`,
++    }
++  }
++  if (cardRetained) {
++    return {
++      kind: 'card',
++      label: 'Thẻ còn bị giữ',
++      nextStep: 'Chỉ được chào bán lại sau khi ghi nhận khách đã nhận lại hoặc được cấp lại thẻ.',
++    }
++  }
++  return { kind: 'other', label: 'Đang tạm dừng bán', nextStep: 'Chỉ chăm sóc, chưa chào bán.' }
++}
++
++export const RETAINED_CARD = 'LOCKED_ATM_RETAINED'
++
++/** When the 48 hours would end if the ticket were closed at `from`. */
++export function coolingEnd(from = new Date()) {
++  const d = new Date(from.getTime() + 48 * 3600 * 1000)
++  const pad = (n) => String(n).padStart(2, '0')
++  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`
++}
++
++/** Customers missing from the core system come back as UNKNOWN: that is "no rating", not a rating. */
++export function creditRating(profile) {
++  const rating = String(profile?.credit_rating || '').trim()
++  return rating.toUpperCase() === 'UNKNOWN' ? '' : rating
++}
++
++/** Whether the server lists this part of the customer file, e.g. "risk_snapshot.cic", as demo figures. */
++export function isIllustrative(detail, path) {
++  const fields = detail?.illustrative_fields || detail?.profile?.illustrative_fields || []
++  return fields.some((f) => f === path || path.startsWith(`${f}.`) || f.startsWith(`${path}.`))
++}

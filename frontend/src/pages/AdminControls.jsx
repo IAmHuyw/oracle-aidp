@@ -3,6 +3,7 @@ import { ROLE_LABELS } from '../lib/theme'
 import { ShieldCheck, Lock, Save, FileText } from 'lucide-react'
 import React, { useState } from 'react'
 import { Table, Panel, useResource, date } from '../components/Operations'
+import { Select } from '../components/VabSelect'
 export function Reconciliation({ onOpenCustomer }) {
   const [q, search] = useState(''),
     [branch, filter] = useState(''),
@@ -28,12 +29,12 @@ export function Reconciliation({ onOpenCustomer }) {
             onChange={(e) => search(e.target.value)}
           />
           <input placeholder="Mã chi nhánh" value={branch} onChange={(e) => filter(e.target.value)} />
-          <select value={status} onChange={(e) => set(e.target.value)}>
+          <Select value={status} onChange={(e) => set(e.target.value)}>
             <option value="">Tất cả trường</option>
             {['Số dư', 'Họ tên', 'Chi nhánh', 'Thiếu Core', 'Thiếu CRM'].map((x) => (
               <option key={x}>{x}</option>
             ))}
-          </select>
+          </Select>
           <label className="cursor-pointer">
             <input type="checkbox" checked={diff} onChange={(e) => toggle(e.target.checked)} />
             Chỉ sai lệch

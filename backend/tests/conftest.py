@@ -4,13 +4,15 @@ import os
 from pathlib import Path
 
 import psycopg
+import pytest
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from services import db as database
 from services.db import get_database_url
 
 
-BASE_SQL = Path(__file__).resolve().parents[2] / "data" / "vietabank_c360_postgres.sql"
+BASE_SQL = Path(__file__).resolve().parents[3] / "data" / "vietabank_c360_postgres.sql"
 
 
 def _use_test_database() -> None:
@@ -34,3 +36,12 @@ def _use_test_database() -> None:
 _use_test_database()
 
 import main  # noqa: E402,F401  adds the remaining tables to the test database
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _fresh_connections():
+    """Some tests shadow real tables with temporary ones, which breaks statements prepared by earlier files."""
+    yield
+    if database._pool:
+        database._pool.close()
+        database._pool = None

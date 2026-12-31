@@ -1,3 +1,4 @@
+import { creditRating } from '../lib/customerState'
 import React, { useState } from 'react'
 import {
   Activity,
@@ -90,15 +91,76 @@ export default function Customer360View({
   const [feedbackTarget, setFeedbackTarget] = useState(null)
   const [showCloseIncident, setShowCloseIncident] = useState(false)
   const [resolutionNote, setResolutionNote] = useState('')
-  const [skipCooling, setSkipCooling] = useState(false)
-  const [skipCoolingReason, setSkipCoolingReason] = useState('')
+  const [followup, setFollowup] = useState(null)
+  const [savingFollowup, setSavingFollowup] = useState(false)
   const [closingIncident, setClosingIncident] = useState(false)
+  const [replayingId, setReplayingId] = useState(null)
+  const [replayData, setReplayData] = useState({})
+  const [updatingConsent, setUpdatingConsent] = useState(false)
+
+  const handleToggleConsent = async (cif, nextStatus) => {
+    if (!canCreateSmartNote || updatingConsent) return
+    setUpdatingConsent(true)
+    try {
+      await api.updateCustomerConsent(cif, {
+        purpose: 'MARKETING',
+        channel: 'ALL',
+        status: nextStatus,
+        source: 'CRM_CONSENT',
+      })
+      showToast?.(
+        nextStatus === 'GRANTED'
+          ? 'Đã ghi nhận đồng ý tiếp thị cho khách hàng.'
+          : 'Đã thu hồi quyền tiếp thị (ngừng chào bán chủ động).',
+      )
+      await onRefreshCustomer?.()
+    } catch (err) {
+      showToast?.(err.message || 'Không thể cập nhật quyền liên hệ.', 'error')
+    } finally {
+      setUpdatingConsent(false)
+    }
+  }
+
+  const handleReplay = async (cif, decisionId) => {
+    if (replayData[decisionId]) {
+      setReplayingId((prev) => (prev === decisionId ? null : decisionId))
+      return
+    }
+    setReplayingId(decisionId)
+    try {
+      const data = await api.replayCustomerDecision(cif, decisionId)
+      setReplayData((prev) => ({ ...prev, [decisionId]: data }))
+    } catch (err) {
+      showToast?.(err.message || 'Không tải được bản tái hiện quyết định.', 'error')
+      setReplayingId(null)
+    }
+  }
 
   const closeIncidentDialog = () => {
     setShowCloseIncident(false)
     setResolutionNote('')
-    setSkipCooling(false)
-    setSkipCoolingReason('')
+  }
+
+  const saveFollowup = async () => {
+    const profile = customerDetail?.profile
+    if (!canCloseIncident || profile?.sales_block_kind !== 'followup' || followup?.cif !== profile.cif ||
+        followup.satisfied === null || !followup.note.trim() || savingFollowup) return
+    setSavingFollowup(true)
+    try {
+      const result = await api.recordIncidentFollowup(profile.cif, {
+        satisfied: followup.satisfied,
+        note: followup.note.trim(),
+      })
+      setFollowup(null)
+      showToast?.(result.sales_suppressed
+        ? 'Đã ghi nhận cuộc gọi. Vẫn tạm dừng chào bán.'
+        : 'Đã ghi nhận khách hàng hài lòng. Hệ thống sẽ đánh giá lại đề xuất.')
+      await onRefreshCustomer?.()
+    } catch (err) {
+      showToast?.(err.message || 'Không thể cập nhật hồ sơ.', 'error')
+    } finally {
+      setSavingFollowup(false)
+    }
   }
 
   const handleCloseIncident = async () => {
@@ -106,27 +168,14 @@ export default function Customer360View({
       showToast?.('Vui lòng nhập kết quả xử lý sự cố.', 'error')
       return
     }
-    if (skipCooling && !skipCoolingReason.trim()) {
-      showToast?.('Vui lòng nhập lý do bỏ qua 48 giờ chờ.', 'error')
-      return
-    }
     setClosingIncident(true)
     try {
       const p = customerDetail.profile
       await api.closeIncident(String(p.cif), {
         ticket_id: p.open_ticket_id || '',
-        // The bypass reason goes first so that it is kept in the audit log
-        resolution_note: skipCooling
-          ? `Bỏ qua 48 giờ chờ: ${skipCoolingReason.trim()}. ${resolutionNote.trim()}`
-          : resolutionNote.trim(),
-        cooling_off_passed: skipCooling,
-        username,
+        resolution_note: resolutionNote.trim(),
       })
-      showToast?.(
-        skipCooling
-          ? `Đã đóng phiếu ${p.open_ticket_id || ''} & mở lại tư vấn cho ${p.full_name}`
-          : `Đã đóng phiếu ${p.open_ticket_id || ''} — tư vấn mở lại sau 48 giờ`,
-      )
+      showToast?.(`Đã đóng phiếu ${p.open_ticket_id || ''}. Sau thời gian hạ nhiệt, cần kiểm tra điều kiện và gọi hỏi thăm.`)
       closeIncidentDialog()
       await onRefreshCustomer?.()
     } catch (err) {
@@ -148,7 +197,7 @@ export default function Customer360View({
         steps,
       })
       setSavedPlanCifs((prev) => ({ ...prev, [String(p.cif)]: true }))
-      showToast?.(`Đã lưu kế hoạch 5 bước cho ${p.full_name} vào Lịch sử`)
+      showToast?.(`Đã lưu kế hoạch ${steps.length} bước cho ${p.full_name} vào Lịch sử`)
       await onRefreshCustomer?.()
       setC360Tab('timeline')
     } catch (err) {
@@ -257,6 +306,14 @@ export default function Customer360View({
         (() => {
           const p = customerDetail.profile
           const isSuppressed = p.sales_suppressed === 1
+          const verifyPolicy = p.next_best_action === "VERIFY_POLICY"
+          const followingLead = p.next_best_action === 'FOLLOW_EXISTING_LEAD'
+          const noOfferAction =
+            p.has_offer === false ||
+            p.next_best_offer_code === 'NO_OFFER' ||
+            p.next_best_offer_code === 'SUPPRESSED_NO_OFFER' ||
+            ['NO_ACTION', 'COLLECT_INFORMATION', 'CUSTOMER_CARE', 'RESPECT_CONTACT_POLICY', 'DISCOVERY_CONSULTATION'].includes(p.next_best_action)
+          const hasSalesOffer = !isSuppressed && !verifyPolicy && !followingLead && !noOfferAction
           const ps = customerDetail.portfolio_summary || {}
           const recon = customerDetail.reconciliation || null
           const prof = customerDetail.profitability || {}
@@ -349,10 +406,10 @@ export default function Customer360View({
                   {/* Governance Attributes: clean soft surface strip without 4 nested bordered tiles (3 cols) */}
                   <div className="xl:col-span-3 grid grid-cols-2 gap-x-4 gap-y-2.5 px-4 py-3 rounded-xl" style={{ backgroundColor: T.warmBg }}>
                     {[
-                      { label: 'Rà soát KYC', value: fmtDate(kycReview?.val) },
+                      { label: 'Rà soát KYC', value: risk.is_demo ? 'Chưa xác minh' : fmtDate(kycReview?.val) },
                       { label: 'Phân khúc', value: p.segment },
-                      { label: 'Trạng thái AML', value: humanizeBankingText(amlStatus?.val || '—'), tone: amlStatus?.tone },
-                      { label: 'Xếp hạng TD', value: p.credit_rating ? `Hạng ${p.credit_rating}` : '—' },
+                      { label: 'Trạng thái AML', value: risk.is_demo ? 'Chưa xác minh' : humanizeBankingText(amlStatus?.val || '—'), tone: risk.is_demo ? undefined : amlStatus?.tone },
+                      { label: 'Xếp hạng TD', value: creditRating(p) ? `Hạng ${creditRating(p)}` : '—' },
                     ].map((b) => (
                       <div key={b.label} className="min-w-0">
                         <div className="text-[12px] font-medium whitespace-nowrap" style={{ color: T.textMuted }}>
@@ -446,7 +503,7 @@ export default function Customer360View({
               {c360Tab === 'overview' && (
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
                   {/* Portfolio Summary (8 cols) — flattened with hairline dividers instead of 9 nested cards */}
-                  <SectionCard className="xl:col-span-8" title="Tổng quan tài sản" bodyClassName="px-5 pb-5 pt-2 space-y-4">
+                  <SectionCard className="xl:col-span-8" title="Tổng quan tài sản" action={<span className="text-xs" style={{ color: T.textMuted }}>Biến động mô phỏng</span>} bodyClassName="px-5 pb-5 pt-2 space-y-4">
                     <div
                       className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x rounded-xl"
                       style={{ backgroundColor: T.warmBg, borderColor: T.divider }}
@@ -468,7 +525,7 @@ export default function Customer360View({
 
                       <div className="px-4 py-3.5" style={{ borderColor: T.divider }}>
                         <div className="text-[12.5px] font-medium" style={{ color: T.textMuted }}>
-                          CASA (không kỳ hạn)
+                          CASA (ước tính)
                         </div>
                         <div className="text-[24px] font-bold tabular-nums mt-1 leading-tight" style={{ color: T.textHeading }}>
                           {fmtVnd(ps.casa_value)}
@@ -527,8 +584,8 @@ export default function Customer360View({
                         { label: 'Tiền gửi', val: fmtVnd(ps.deposit_value), sub: String(ps.deposit_delta || '').replace('.', ',') },
                         { label: 'Cho vay', val: fmtVnd(ps.loan_value), sub: `${ps.loan_count || 0} HĐ vay` },
                         { label: 'Dư nợ thẻ', val: fmtVnd(ps.card_outstanding), sub: `${ps.card_count || 0} thẻ` },
-                        { label: 'Bảo hiểm', val: fmtVnd(ps.insurance_value), sub: ps.insurance_value > 0 ? 'Đang hiệu lực' : 'Chưa tham gia' },
-                        { label: 'Đầu tư', val: fmtVnd(ps.investment_value), sub: ps.investment_value > 0 ? 'Quỹ mở' : 'Cơ hội mở mới' },
+                        { label: 'Bảo hiểm', val: ps.insurance_value == null ? '—' : fmtVnd(ps.insurance_value), sub: ps.insurance_value == null ? 'Chưa có dữ liệu' : 'Theo hồ sơ' },
+                        { label: 'Đầu tư', val: fmtVnd(ps.investment_value), sub: 'Giá trị mô phỏng' },
                       ].map((m, idx) => (
                         <div key={m.label} className={`py-2.5 ${idx > 0 ? 'sm:pl-3.5' : ''} pr-3 space-y-0.5`} style={{ borderColor: T.divider }}>
                           <div className="text-[12px] font-medium truncate" style={{ color: T.textMuted }}>{m.label}</div>
@@ -542,7 +599,7 @@ export default function Customer360View({
                   {/* Customer Profitability TOI / NII / NFI (4 cols) */}
                   <SectionCard
                     className="xl:col-span-4"
-                    title="Hiệu quả sinh lời"
+                    title="Sinh lời ước tính"
                     action={<span className="text-[12px] font-medium" style={{ color: T.textMuted }}>{prof.unit || 'triệu VND'}</span>}
                     bodyClassName="px-5 pb-4 pt-1"
                   >
@@ -639,7 +696,7 @@ export default function Customer360View({
                                   <td className="py-3 pr-3 font-semibold" style={{ color: T.textHeading }}>
                                     {pr.name}
                                     <span className="ml-2 text-[12px] font-medium px-2 py-0.5 rounded-md" style={{ backgroundColor: T.warmBg, color: T.textMuted }}>
-                                      {pr.category_label}
+                                      {pr.category_label}{pr.category === 'investment' ? ' · Demo' : ''}
                                     </span>
                                   </td>
                                   <td className="py-3 px-3 tabular-nums text-[13px] whitespace-nowrap" style={{ color: T.textSecondary }}>{pr.code}</td>
@@ -737,18 +794,12 @@ export default function Customer360View({
               {c360Tab === 'ai' && (
                 <div className="space-y-4">
                   <div className="space-y-4">
-                    {/* 4 AI Insight Cards — clean banking terminology (no MLflow / Propensity Score / Guardrail / BLOCK jargon) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       {(customerDetail.ai_insights || []).map((ins, i) => {
                         const cleanTitle = String(ins.title || '')
-                          .replace(/Trạng thái Guardrail Điều 11/gi, 'Kiểm soát tuân thủ Điều\u00A011')
-                          .replace(/Xác suất chốt đơn\s*\(MLflow\)/gi, 'Khả năng chuyển đổi')
                         const cleanDesc = String(ins.desc || '')
-                          .replace(/Mô hình Propensity Score huấn luyện từ lịch sử chào bán dự báo mức độ phản hồi tích cực\./gi, 'Đánh giá dựa trên lịch sử giao dịch và mức độ quan tâm của nhóm khách hàng tương đồng.')
-                          .replace(/Propensity Score/gi, 'độ phù hợp sản phẩm')
                         const cleanMetric = String(ins.metric || '') === 'BLOCK' ? 'Tạm chặn' : String(ins.metric || '').replace('.', ',')
                         const cleanMetricLbl = String(ins.metric_label || '')
-                          .replace(/PROPENSITY SCORE/gi, 'Độ phù hợp')
                           .replace(/TĂNG CHI TIÊU 6T/gi, 'Tăng chi tiêu 6T')
                           .replace(/TUÂN THỦ CSKH/gi, 'Tuân thủ CSKH')
                           .replace(/ĐỘ SÂU QUAN HỆ/gi, 'Độ sâu quan hệ')
@@ -771,9 +822,11 @@ export default function Customer360View({
                             <div className="mt-3 pt-2.5 border-t flex items-center gap-2.5" style={{ borderColor: T.divider }}>
                               <span className="text-[16px] font-bold tabular-nums whitespace-nowrap" style={{ color: ins.severity === 'high' ? T.errorDark : T.textHeading }}>{cleanMetric}</span>
                               <div className="flex-1 min-w-0">
-                                <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: T.divider }}>
-                                  <div className="h-full rounded-full" style={{ width: `${ins.bar_width}%`, backgroundColor: ins.severity === 'high' ? T.error : T.primary }} />
-                                </div>
+                                {ins.bar_width != null && (
+                                  <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: T.divider }}>
+                                    <div className="h-full rounded-full" style={{ width: `${ins.bar_width}%`, backgroundColor: ins.severity === 'high' ? T.error : T.primary }} />
+                                  </div>
+                                )}
                                 <div className="text-[12px] mt-0.5 font-medium truncate" style={{ color: T.textMuted }}>{cleanMetricLbl}</div>
                               </div>
                             </div>
@@ -782,7 +835,7 @@ export default function Customer360View({
                       })}
                     </div>
 
-                    {/* NBO Card (Full Drivers + Loyalty Perks) + 5-Step RM Care Roadmap */}
+                    {/* NBO Card (Full Drivers + Loyalty Perks) + RM Care Roadmap */}
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
                       {/* NBO Decision Card (7 cols) */}
                       <div
@@ -795,12 +848,35 @@ export default function Customer360View({
                               {isSuppressed ? <ShieldAlert className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
                             </span>
                             <span className="text-[15px] font-bold" style={{ color: T.textHeading }}>
-                              {isSuppressed ? 'Tạm dừng chào bán (Có sự cố đang mở)' : 'Gợi ý sản phẩm phù hợp (NBO)'}
+                              {isSuppressed
+                                ? 'Ưu tiên chăm sóc khách hàng'
+                                : verifyPolicy
+                                  ? 'Kiểm tra quy định'
+                                  : followingLead
+                                    ? 'Theo dõi Lead hiện có'
+                                    : hasSalesOffer
+                                      ? 'Gợi ý sản phẩm phù hợp (NBO)'
+                                      : NBA_LABELS[p.next_best_action] || 'Hành động tiếp theo (NBA)'}
                             </span>
                           </div>
-                          <span className="text-[12px] font-semibold px-2.5 py-0.5 rounded-md" style={{ backgroundColor: isSuppressed ? T.errorBg : T.warmBg, color: isSuppressed ? T.errorDark : T.textSecondary }}>
-                            {isSuppressed ? 'Đang tạm chặn' : 'Đề xuất NBO'}
-                          </span>
+                          <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                            {p.contact_policy_status && (
+                              <span
+                                className="text-[11.5px] font-semibold px-2 py-0.5 rounded-md"
+                                style={{
+                                  backgroundColor:
+                                    p.contact_policy_status === 'ALLOWED' ? T.successBg : T.warningBg,
+                                  color:
+                                    p.contact_policy_status === 'ALLOWED' ? T.successDark : T.warning,
+                                }}
+                              >
+                                Liên hệ: {p.contact_policy_status === 'ALLOWED' ? 'Được phép' : p.contact_policy_status === 'REVOKED' ? 'Ngừng tiếp thị' : p.contact_policy_status === 'UNKNOWN' ? 'Chưa xác minh' : 'Đạt giới hạn'}
+                              </span>
+                            )}
+                            <span className="text-[12px] font-semibold px-2.5 py-0.5 rounded-md" style={{ backgroundColor: isSuppressed ? T.errorBg : T.warmBg, color: isSuppressed ? T.errorDark : T.textSecondary }}>
+                              {isSuppressed ? 'Đang tạm chặn' : verifyPolicy ? 'Tạm dừng tư vấn' : followingLead ? 'Đã có Lead' : hasSalesOffer ? 'Đề xuất NBO' : 'Không chào bán'}
+                            </span>
+                          </div>
                         </div>
 
                         <div className="flex items-start gap-4">
@@ -808,6 +884,13 @@ export default function Customer360View({
                             <div className="text-[15px] font-bold" style={{ color: isSuppressed ? T.errorDark : T.textHeading }}>
                               {isSuppressed ? 'Tạm dừng chào bán sản phẩm' : p.next_best_offer}
                             </div>
+                            {hasSalesOffer && p.offer_details && (
+                              <div className="text-[12px] flex flex-wrap gap-x-3 gap-y-1 px-2.5 py-1.5 rounded-lg" style={{ backgroundColor: T.warmBg, color: T.textSecondary }}>
+                                <span>Mã CT: <strong style={{ color: T.textHeading }}>{p.offer_details.offer_id}</strong></span>
+                                {p.offer_details.effective_to && <span>Hiệu lực đến: <strong>{fmtDate(p.offer_details.effective_to)}</strong></span>}
+                                {p.offer_details.fee_policy && <span>{p.offer_details.fee_policy}</span>}
+                              </div>
+                            )}
                             <p className="text-[13.5px] leading-relaxed" style={{ color: T.textBody }}>{p.rm_action_guidance}</p>
 
                             <div className="pt-1">
@@ -821,42 +904,67 @@ export default function Customer360View({
                                 ))}
                               </div>
                             </div>
+
+                            {p.eligibility_summary && (
+                              <div className="pt-2 border-t" style={{ borderColor: T.divider }}>
+                                <div className="text-[12px] font-bold mb-1.5" style={{ color: T.textSecondary }}>
+                                  Đánh giá điều kiện 3 trạng thái
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {['VAB_TD_RENEWAL_VIP', 'VAB_VISA_PLATINUM', 'VAB_VISA_CLASSIC', 'VAB_CREDIT_LIMIT_UP', 'VAB_LOAN_FLEX'].map((code) => {
+                                    const st = p.eligibility_summary[code]
+                                    if (!st) return null
+                                    const bg = st.status === 'ELIGIBLE' ? T.successBg : st.status === 'UNKNOWN' ? T.warningBg : T.errorBg
+                                    const fg = st.status === 'ELIGIBLE' ? T.successDark : st.status === 'UNKNOWN' ? T.warning : T.errorDark
+                                    const lbl = st.status === 'ELIGIBLE' ? 'Đủ ĐK sơ bộ' : st.status === 'UNKNOWN' ? 'Thiếu dữ liệu' : 'Không đạt'
+                                    return (
+                                      <span key={code} title={st.reason} className="text-[11px] font-semibold px-2 py-0.5 rounded-md" style={{ backgroundColor: bg, color: fg }}>
+                                        {code.replace('VAB_', '')}: {lbl}
+                                      </span>
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            )}
                           </div>
 
-                          {!isSuppressed && (
+                          {hasSalesOffer && p.propensity_score != null && (
                             <AiMatchRing
                               score={p.propensity_score || 0}
                               color={T.primaryDark}
                               trackColor={T.primaryLight}
-                              label="PHÙ HỢP"
+                              label="ĐIỂM ƯU TIÊN"
                             />
                           )}
                         </div>
 
                         {/* Ưu đãi đi kèm */}
-                        <div className="pt-3 border-t" style={{ borderColor: T.divider }}>
-                          <div className="text-[13px] font-bold mb-2" style={{ color: T.textHeading }}>
-                            Ưu đãi đi kèm
+                        {hasSalesOffer && customerDetail.loyalty_perks?.length > 0 && (
+                          <div className="pt-3 border-t" style={{ borderColor: T.divider }}>
+                            <div className="text-[13px] font-bold mb-2" style={{ color: T.textHeading }}>
+                              Ưu đãi đi kèm
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              {(customerDetail.loyalty_perks || []).map((lk, i) => (
+                                <div key={i} className="p-3 rounded-lg text-[13px]" style={{ backgroundColor: T.warmBg }}>
+                                  <div className="font-semibold" style={{ color: T.textHeading }}>{lk.title}</div>
+                                  <div className="text-[12.5px] mt-0.5 leading-snug" style={{ color: T.textSecondary }}>{lk.desc}</div>
+                                </div>
+                              ))}
+                            </div>
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                            {(customerDetail.loyalty_perks || []).map((lk, i) => (
-                              <div key={i} className="p-3 rounded-lg text-[13px]" style={{ backgroundColor: T.warmBg }}>
-                                <div className="font-semibold" style={{ color: T.textHeading }}>{lk.title}</div>
-                                <div className="text-[12.5px] mt-0.5 leading-snug" style={{ color: T.textSecondary }}>{lk.desc}</div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
+                        )}
 
-                        {!isSuppressed ? (
+                        {followingLead || verifyPolicy ? null : !isSuppressed ? (
                           <div className="flex flex-wrap items-center gap-2">
-                            {canCreateLead && (
+                            {hasSalesOffer && canCreateLead && (
                               <button
                                 type="button"
                                 onClick={() =>
                                   onOpenLeadModal?.({
                                     cif: p.cif,
                                     full_name: p.full_name,
+                                    decision_id: customerDetail.decision_id,
                                     product_code: p.next_best_offer_code,
                                     product_name: p.next_best_offer,
                                     notes: p.rm_action_guidance,
@@ -868,7 +976,7 @@ export default function Customer360View({
                                 <PlusCircle className="w-4 h-4" /> Tạo Lead ngay
                               </button>
                             )}
-                            {canCreateSmartNote && (
+                            {hasSalesOffer && canCreateSmartNote && (
                               <>
                                 <button
                                   type="button"
@@ -876,6 +984,7 @@ export default function Customer360View({
                                     setFeedbackTarget({
                                       cif: p.cif,
                                       full_name: p.full_name,
+                                      decision_id: customerDetail.decision_id,
                                       product_code: p.next_best_offer_code,
                                       product_name: p.next_best_offer,
                                       initialMode: 'FOLLOW_UP',
@@ -892,6 +1001,7 @@ export default function Customer360View({
                                     setFeedbackTarget({
                                       cif: p.cif,
                                       full_name: p.full_name,
+                                      decision_id: customerDetail.decision_id,
                                       product_code: p.next_best_offer_code,
                                       product_name: p.next_best_offer,
                                       initialMode: 'REJECTED',
@@ -904,13 +1014,39 @@ export default function Customer360View({
                                 </button>
                               </>
                             )}
+                            {canCreateSmartNote && p.contact_policy_status && (
+                              <button
+                                type="button"
+                                disabled={updatingConsent}
+                                onClick={() =>
+                                  handleToggleConsent(
+                                    p.cif,
+                                    p.contact_policy_status === 'ALLOWED' ? 'REVOKED' : 'GRANTED',
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold bg-white hover:bg-[#f5f8fd] cursor-pointer disabled:opacity-50"
+                                style={{ borderColor: T.cardBorder, color: T.textSecondary }}
+                              >
+                                {p.contact_policy_status === 'ALLOWED' ? 'Ghi nhận ngừng tiếp thị' : 'Cập nhật đồng ý tiếp thị'}
+                              </button>
+                            )}
                           </div>
                         ) : (
                           <div className="flex items-center justify-between gap-2 flex-wrap">
                             <div className="inline-flex items-center gap-1.5 text-xs font-bold" style={{ color: T.errorDark }}>
-                              <Lock className="w-3.5 h-3.5" /> Khóa tạo Lead · Sự cố {p.open_ticket_id}
+                              <Lock className="w-3.5 h-3.5" /> Khóa tạo Lead · {p.sales_block_reason || 'Có sự cố chưa xử lý xong'}
                             </div>
-                            {canCloseIncident && (
+                            {canCloseIncident && p.sales_block_kind === 'followup' && (
+                              <button
+                                type="button"
+                                onClick={() => setFollowup({ cif: p.cif, satisfied: null, note: '' })}
+                                className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer"
+                                style={{ backgroundColor: T.primary }}
+                              >
+                                Ghi nhận cuộc gọi hỏi thăm
+                              </button>
+                            )}
+                            {canCloseIncident && Number(p.open_incident_count || 0) > 0 && (
                               <button
                                 type="button"
                                 onClick={() => setShowCloseIncident(true)}
@@ -922,9 +1058,73 @@ export default function Customer360View({
                             )}
                           </div>
                         )}
+                        {customerDetail.decision_history?.length > 0 && (
+                          <details className="mt-4 border-t pt-3 text-sm">
+                            <summary className="cursor-pointer font-semibold">Lịch sử quyết định ({customerDetail.decision_history.length})</summary>
+                            {customerDetail.decision_history.map((item) => {
+                              const rep = replayData[item.decision_id]
+                              const expanded = replayingId === item.decision_id && rep
+                              return (
+                                <div key={item.decision_id} className="py-3 border-b space-y-1 text-xs">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="font-semibold" style={{ color: T.textHeading }}>
+                                      {item.decided_at} · {item.offer_name || 'Không chào bán'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleReplay(p.cif, item.decision_id)}
+                                      className="px-2 py-0.5 rounded-md border text-[11px] font-semibold cursor-pointer"
+                                      style={{ borderColor: T.cardBorder, color: T.primary }}
+                                    >
+                                      {expanded ? 'Ẩn chi tiết' : 'Tái hiện quyết định'}
+                                    </button>
+                                  </div>
+                                  <div style={{ color: T.textSecondary }}>
+                                    {NBA_LABELS[item.action_code] || item.action_code} · Luật {item.release_id || '—'} · Snapshot {item.snapshot_version || 'v1'}
+                                  </div>
+                                  {item.signal_codes?.length > 0 && (
+                                    <div style={{ color: T.textMuted }}>{item.signal_codes.join(' · ')}</div>
+                                  )}
+                                  {expanded && (
+                                    <div className="mt-2 p-2.5 rounded-lg space-y-1.5" style={{ backgroundColor: T.warmBg }}>
+                                      {!rep.replayable ? (
+                                        <p style={{ color: T.warning }}>{(rep.limitations || []).join(' ')}</p>
+                                      ) : (
+                                        <>
+                                          <div>
+                                            <strong>{rep.comparison?.matches ? 'Chạy lại khớp quyết định đã lưu' : 'Sai khác khi chạy lại'}</strong>
+                                            {rep.comparison?.changed_fields?.join(', ')}
+                                          </div>
+                                          <div>
+                                            <strong>Dữ kiện đầu vào:</strong> Phân khúc {rep.input_facts?.segment || '—'} · Hạng {rep.input_facts?.credit_rating || 'Chưa có'} · Liên hệ {rep.contact_policy_status || '—'}
+                                          </div>
+                                          {rep.evaluated_candidates?.length > 0 && (
+                                            <div className="space-y-0.5">
+                                              <strong>Phương án đã đánh giá ({rep.evaluated_candidates.length}):</strong>
+                                              {rep.evaluated_candidates.map((c, idx) => (
+                                                <div key={idx} className="text-[11px]" style={{ color: T.textSecondary }}>
+                                                  • {c.product_code || c.action_code} [{c.status}] · ĐK: {c.eligibility_status} · {(c.reason_codes || []).join(', ')}
+                                                </div>
+                                              ))}
+                                            </div>
+                                          )}
+                                        </>
+                                      )}
+                                    </div>
+                                  )}
+                                  {(item.events || []).map((event) => (
+                                    <div key={event.event_type + event.reference_id} style={{ color: T.textMuted }}>
+                                      {event.occurred_at} · {event.event_type}
+                                    </div>
+                                  ))}
+                                </div>
+                              )
+                            })}
+                          </details>
+                        )}
                       </div>
 
-                      {/* Hành động cho RM — Lộ trình 5 bước (5 cols) */}
+                      {/* Hành động cho RM */}
                       <div className="lg:col-span-5 bg-white rounded-2xl border p-4.5 flex flex-col justify-between" style={{ borderColor: T.cardBorder }}>
                         <div>
                           <div className="flex items-center justify-between gap-2 mb-3">
@@ -932,7 +1132,7 @@ export default function Customer360View({
                               <div className="text-[15px] font-extrabold" style={{ color: T.textHeading }}>Hành động cho RM</div>
                             </div>
                             <span className="px-2.5 py-0.5 rounded-full text-xs font-bold border" style={{ backgroundColor: T.warmBg, borderColor: T.cardBorder, color: T.textSecondary }}>
-                              5 bước
+                              {customerDetail.care_steps?.length || 0} bước
                             </span>
                           </div>
 
@@ -1001,6 +1201,12 @@ export default function Customer360View({
               {/* ================= TAB 3: SPENDING, RISK & RELATIONSHIPS ================= */}
               {c360Tab === 'risk' && (
                 <div className="space-y-4">
+                  {(risk.is_demo || spending.is_demo || rel.is_demo) && (
+                    <p className="rounded-xl px-4 py-3 text-[13px]" style={{ backgroundColor: T.warningBg, color: T.textHeading }}>
+                      <strong>Dữ liệu demo.</strong> Chi tiêu, mối quan hệ và rủi ro trên trang này chỉ để minh họa.
+                      Cần xác minh từ hệ thống nguồn trước khi tư vấn hoặc đánh giá tín dụng.
+                    </p>
+                  )}
                   {/* Spending Analysis (3 Cards) */}
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <SectionCard title="Chi tiêu theo danh mục" bodyClassName="px-4 pb-4 pt-1">
@@ -1096,22 +1302,22 @@ export default function Customer360View({
                       </div>
                     </SectionCard>
 
-                    <SectionCard className="lg:col-span-8" title="Đánh giá rủi ro (CIC · AML · Gian lận)" bodyClassName="px-5 pb-5 pt-2">
+                    <SectionCard className="lg:col-span-8" title={risk.is_demo ? 'Rủi ro mô phỏng · CIC, AML và gian lận' : 'Đánh giá rủi ro (CIC · AML · Gian lận)'} bodyClassName="px-5 pb-5 pt-2">
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-[13px]">
                         <div className="p-3.5 rounded-xl space-y-2.5" style={{ backgroundColor: T.warmBg }}>
                           <div className="font-bold flex items-center gap-1.5" style={{ color: T.textHeading }}>
-                            <ShieldCheck className="w-4 h-4" style={{ color: T.success }} /> Điểm tín dụng (CIC)
+                            <ShieldCheck className="w-4 h-4" style={{ color: T.textHeading }} /> Điểm tín dụng (CIC)
                           </div>
                           <div>
                             <div className="text-[12px] font-medium" style={{ color: T.textMuted }}>Điểm xếp hạng</div>
-                            <div className="text-[24px] font-bold tabular-nums leading-tight mt-0.5" style={{ color: T.success }}>
-                              {risk.cic?.score || 720}
+                            <div className="text-[24px] font-bold tabular-nums leading-tight mt-0.5" style={{ color: T.textHeading }}>
+                              {risk.cic?.score ?? '—'}
                             </div>
-                            <div className="text-[12.5px] font-semibold mt-0.5" style={{ color: T.successDark }}>{risk.cic?.group}</div>
+                            <div className="text-[12.5px] font-semibold mt-0.5" style={{ color: T.textHeading }}>{risk.cic?.group}</div>
                           </div>
                           <div className="pt-2 border-t" style={{ borderColor: T.divider }}>
                             <div className="text-[12px]" style={{ color: T.textMuted }}>Dư nợ TCTD khác</div>
-                            <div className="font-bold tabular-nums mt-0.5" style={{ color: T.textHeading }}>{fmtVnd(risk.cic?.other_bank_debt)}</div>
+                            <div className="font-bold tabular-nums mt-0.5" style={{ color: T.textHeading }}>{risk.cic?.other_bank_debt == null ? '—' : fmtVnd(risk.cic.other_bank_debt)}</div>
                           </div>
                         </div>
 
@@ -1133,7 +1339,7 @@ export default function Customer360View({
 
                         <div className="p-3.5 rounded-xl space-y-2" style={{ backgroundColor: T.warmBg }}>
                           <div className="font-bold flex items-center gap-1.5" style={{ color: T.textHeading }}>
-                            <ShieldAlert className="w-4 h-4" style={{ color: isSuppressed ? T.error : T.success }} /> Gian lận & Bảo mật
+                            <ShieldAlert className="w-4 h-4" style={{ color: T.textHeading }} /> Gian lận & Bảo mật
                           </div>
                           <div className="divide-y" style={{ borderColor: T.divider }}>
                             {(risk.fraud || []).map((r, i) => (
@@ -1142,7 +1348,7 @@ export default function Customer360View({
                                 <div
                                   className="font-semibold mt-0.5"
                                   style={{
-                                    color: r.tone === 'error' ? T.errorDark : r.tone === 'warning' ? T.warning : T.successDark,
+                                    color: r.tone === 'error' ? T.errorDark : r.tone === 'warning' ? T.warning : T.textHeading,
                                   }}
                                 >
                                   {r.val}
@@ -1291,6 +1497,45 @@ export default function Customer360View({
         showToast={showToast}
       />
 
+      {canCloseIncident && followup && customerDetail?.profile?.cif === followup.cif &&
+        customerDetail.profile.sales_block_kind === 'followup' && (
+          <Modal
+            open
+            onClose={() => !savingFollowup && setFollowup(null)}
+            title="Ghi nhận cuộc gọi hỏi thăm"
+            maxWidthClass="max-w-md"
+            contentClassName="px-5 pb-5 space-y-3.5 text-[13px]"
+          >
+            <p>{customerDetail.profile.full_name} · {customerDetail.profile.sales_block_reason}</p>
+            <fieldset className="space-y-2">
+              <legend className="font-semibold">Khách hàng phản hồi thế nào về tất cả phiếu đang chờ hỏi thăm?</legend>
+              {[true, false].map((value) => (
+                <label key={String(value)} className="flex gap-2 items-center">
+                  <input type="radio" name="satisfaction" checked={followup.satisfied === value}
+                    disabled={savingFollowup} onChange={() => setFollowup({ ...followup, satisfied: value })} />
+                  {value ? 'Xác nhận hài lòng với tất cả phiếu' : 'Chưa hài lòng, tiếp tục tạm dừng chào bán'}
+                </label>
+              ))}
+            </fieldset>
+            <label className="block font-semibold">Nội dung cuộc gọi *
+              <textarea rows={3} value={followup.note} disabled={savingFollowup}
+                onChange={(e) => setFollowup({ ...followup, note: e.target.value })}
+                className="mt-1 w-full rounded-xl p-3 border font-normal" style={{ borderColor: T.cardBorder }} />
+            </label>
+            {followup.satisfied === true && (
+              <p>Xác nhận kết quả này có thể mở lại tư vấn nếu không còn điều kiện chặn bán.</p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={savingFollowup} onClick={() => setFollowup(null)} className="px-3 py-2">Hủy</button>
+              <button type="button" onClick={saveFollowup}
+                disabled={savingFollowup || followup.satisfied === null || !followup.note.trim()}
+                className="px-4 py-2 rounded-xl font-bold text-white disabled:opacity-40" style={{ backgroundColor: T.primary }}>
+                {savingFollowup ? 'Đang lưu...' : 'Xác nhận và lưu kết quả'}
+              </button>
+            </div>
+          </Modal>
+        )}
+
       <Modal
         open={showCloseIncident}
         onClose={closeIncidentDialog}
@@ -1314,28 +1559,10 @@ export default function Customer360View({
               style={{ borderColor: T.cardBorder, color: T.textBody }}
             />
           </div>
-          {!skipCooling && (
-            <p style={{ color: T.textSecondary }}>Khách hàng được tư vấn trở lại sau 48 giờ kể từ khi đóng phiếu.</p>
-          )}
-          <label className="flex items-center gap-2 cursor-pointer" style={{ color: T.textBody }}>
-            <input type="checkbox" checked={skipCooling} onChange={(e) => setSkipCooling(e.target.checked)} />
-            Bỏ qua 48 giờ chờ, mở lại tư vấn ngay
-          </label>
-          {skipCooling && (
-            <div className="rounded-xl border p-3 space-y-2" style={{ backgroundColor: T.errorBg, borderColor: T.error }}>
-              <label htmlFor="incident-skip-reason" className="block text-[12.5px] font-semibold" style={{ color: T.errorDark }}>
-                Lý do bỏ qua quy định 48 giờ *
-              </label>
-              <input
-                id="incident-skip-reason"
-                value={skipCoolingReason}
-                onChange={(e) => setSkipCoolingReason(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border focus:outline-none"
-                style={{ backgroundColor: T.cardBg, borderColor: T.cardBorder, color: T.textBody }}
-              />
-              <p className="text-xs" style={{ color: T.errorDark }}>Lý do này được ghi vào nhật ký kiểm toán.</p>
-            </div>
-          )}
+          <p style={{ color: T.textSecondary }}>
+            Sau khi đóng phiếu, chờ hết thời gian hạ nhiệt và kiểm tra tình trạng thẻ trước khi gọi hỏi thăm.
+            Chỉ tiếp tục tư vấn khi khách hàng xác nhận hài lòng và không còn điều kiện chặn bán.
+          </p>
         </div>
         <div className="flex justify-end gap-2">
           <button
@@ -1348,12 +1575,12 @@ export default function Customer360View({
           </button>
           <button
             type="button"
-            disabled={closingIncident || !resolutionNote.trim() || (skipCooling && !skipCoolingReason.trim())}
+            disabled={closingIncident || !resolutionNote.trim()}
             onClick={handleCloseIncident}
             className="px-4 py-2 text-[13px] font-bold rounded-xl text-white cursor-pointer disabled:opacity-40"
-            style={{ backgroundColor: skipCooling ? T.error : T.primary }}
+            style={{ backgroundColor: T.primary }}
           >
-            {closingIncident ? 'Đang đóng...' : skipCooling ? 'Đóng phiếu và mở tư vấn ngay' : 'Đóng phiếu'}
+            {closingIncident ? 'Đang đóng...' : 'Đóng phiếu'}
           </button>
         </div>
       </Modal>

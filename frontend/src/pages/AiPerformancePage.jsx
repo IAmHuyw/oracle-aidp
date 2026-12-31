@@ -30,12 +30,13 @@ import {
   YAxis,
 } from 'recharts'
 import { api } from '../lib/api'
-import { fmtDate, friendlyError } from '../lib/format'
+import { fmtDate, friendlyError, branchLabel } from '../lib/format'
 import VabSelect from '../components/VabSelect'
 import { Drawer } from '../components/OverlayPrimitives'
 import LeadDetailDrawer from '../components/LeadDetailDrawer'
 import { DashboardSkeleton, ErrorState } from '../components/StatePrimitives'
 import { avatarColor, fmtVnd, getInitials, LEAD_STATUS_LABELS, SectionCard, SvgDonut, T, seriesColor } from '../lib/theme'
+import { useRefresh } from '../lib/refresh'
 
 const KPI_ICONS = {
   recs: Zap,
@@ -64,6 +65,7 @@ export default function AiPerformanceView({ username, canFilterBranch = true, on
   const [drillPage, setDrillPage] = useState(1)
   const [activeLeadId, setActiveLeadId] = useState(null)
 
+  useRefresh(() => load())
   const load = async () => {
     setError(null)
     try {
@@ -218,7 +220,7 @@ export default function AiPerformanceView({ username, canFilterBranch = true, on
               { value: 'ALL', label: 'Tất cả chi nhánh' },
               ...(data.branches || []).map((b) => ({
                 value: b.id,
-                label: `${b.id} · ${b.name}`,
+                label: branchLabel(b),
               })),
             ]}
           />
@@ -359,7 +361,7 @@ export default function AiPerformanceView({ username, canFilterBranch = true, on
               Tỷ lệ chuyển đổi tổng thể:{' '}
               <strong style={{ color: T.successDark }}>{funnel[funnel.length - 1]?.percent || 0}%</strong>
             </span>
-            <span className="text-xs">MLflow + Offer History</span>
+            <span className="text-xs">Lịch sử chào bán</span>
           </div>
         </SectionCard>
 

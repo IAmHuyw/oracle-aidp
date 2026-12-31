@@ -1,165 +1,194 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { Children, isValidElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, Search, X } from 'lucide-react'
-import { T, useTheme } from '../lib/theme'
+import { Check, ChevronDown, Search } from 'lucide-react'
+import './select.css'
+
+const GAP = 6
+const EDGE = 10
+const MAX_HEIGHT = 340
+const SEARCH_FROM = 11 // longer lists get a search box
+
+/** "Hà Nội" is found by "ha noi" too. */
+const plain = (text) =>
+  String(text ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+
+const SIZES = {
+  pill: 'px-3 py-1.5 rounded-full text-xs font-bold',
+  sm: 'px-2.5 py-1.5 rounded-lg text-xs font-semibold',
+  md: 'px-3 py-2 rounded-xl text-xs font-semibold',
+  field: 'vsel-field',
+}
 
 /**
- * Custom VietABank Enterprise Select Dropdown.
- * - Renders via React Portal with fixed viewport positioning so it is never clipped by overflow containers.
- * - Supports live search (`searchable`), rich sublabel/badge metadata, keyboard navigation, and Light/Dark themes.
+ * The app's dropdown. The list is drawn on top of the page, so no container can clip it, and is as wide as its
+ * longest option. Options: strings, or { value, label, displayLabel, sublabel, badge, searchText, group, disabled }.
  */
 export default function VabSelect({
   value,
   onChange,
   options = [],
   placeholder = 'Chọn...',
-  searchable = false,
+  searchable,
   searchPlaceholder = 'Tìm kiếm...',
   icon: LeadingIcon = null,
   className = '',
-  menuMinWidth = 220,
-  menuMaxWidth = 380,
+  style,
+  menuMinWidth = 0,
+  menuMaxWidth = 440,
   align = 'left', // 'left' | 'right'
-  size = 'md', // 'sm' | 'md' | 'pill'
+  size = 'md', // 'sm' | 'md' | 'pill' | 'field'
   disabled = false,
   ariaLabel,
 }) {
-  const { isDark } = useTheme()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [activeIdx, setActiveIdx] = useState(0)
-  const [pos, setPos] = useState(null)
-
+  const [active, setActive] = useState(0)
   const triggerRef = useRef(null)
   const menuRef = useRef(null)
-  const searchRef = useRef(null)
+  const typed = useRef({ text: '', at: 0 })
+  const listId = useId()
 
-  const normalizedOptions = useMemo(
+  const items = useMemo(
     () =>
-      options.map((opt) =>
-        typeof opt === 'string' || typeof opt === 'number'
-          ? { value: String(opt), label: String(opt) }
-          : { ...opt, value: String(opt.value) }
+      options.map((o) =>
+        typeof o === 'object' && o !== null ? { ...o, value: String(o.value ?? '') } : { value: String(o), label: String(o) },
       ),
-    [options]
+    [options],
   )
+  const current = String(value ?? '')
+  const selected = items.find((o) => o.value === current)
+  const withSearch = searchable ?? items.length >= SEARCH_FROM
 
-  const selected = useMemo(
-    () => normalizedOptions.find((o) => o.value === String(value ?? '')),
-    [normalizedOptions, value]
-  )
+  const shown = useMemo(() => {
+    const words = plain(query).split(/\s+/).filter(Boolean)
+    if (!words.length) return items
+    return items.filter((o) => {
+      const text = plain([o.label, o.sublabel, o.badge, o.searchText, o.value].join(' '))
+      return words.every((w) => text.includes(w))
+    })
+  }, [items, query])
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return normalizedOptions
-    return normalizedOptions.filter(
-      (o) =>
-        (o.label || '').toLowerCase().includes(q) ||
-        (o.sublabel || '').toLowerCase().includes(q) ||
-        (o.badge || '').toLowerCase().includes(q) ||
-        (o.searchText || '').toLowerCase().includes(q) ||
-        o.value.toLowerCase().includes(q)
-    )
-  }, [normalizedOptions, query])
+  const show = () => {
+    if (disabled) return
+    setQuery('')
+    setActive(Math.max(0, items.findIndex((o) => o.value === current)))
+    setOpen(true)
+  }
+  const close = (refocus = true) => {
+    setOpen(false)
+    if (refocus) triggerRef.current?.focus({ preventScroll: true })
+  }
+  const choose = (option) => {
+    if (!option || option.disabled) return
+    close()
+    if (option.value !== current) onChange?.(option.value)
+  }
 
-  const computePosition = () => {
-    const el = triggerRef.current
-    if (!el) return
-    const rect = el.getBoundingClientRect()
-    const vw = window.innerWidth
+  // Placed from its real size, after every render that can change it
+  const place = () => {
+    const menu = menuRef.current
+    const box = triggerRef.current?.getBoundingClientRect()
+    if (!menu || !box) return
+    const vw = document.documentElement.clientWidth
     const vh = window.innerHeight
-    const width = Math.min(Math.max(rect.width, menuMinWidth), Math.min(menuMaxWidth, vw - 20))
-    let left = align === 'right' ? rect.right - width : rect.left
-    left = Math.max(10, Math.min(left, vw - width - 10))
-
-    const spaceBelow = vh - rect.bottom - 12
-    const spaceAbove = rect.top - 12
-    const estHeight = Math.min(340, (filtered.length || 1) * 40 + (searchable ? 56 : 16))
-    const openUp = spaceBelow < Math.min(220, estHeight) && spaceAbove > spaceBelow
-
-    setPos({
-      left,
-      width,
-      top: openUp ? undefined : rect.bottom + 6,
-      bottom: openUp ? vh - rect.top + 6 : undefined,
-      maxHeight: Math.max(150, Math.min(320, openUp ? spaceAbove - 12 : spaceBelow - 12)),
+    // The page was scrolled and the button is gone: a list on its own makes no sense
+    if (box.bottom < 0 || box.top > vh || !box.width) return close(false)
+    const widest = Math.max(box.width, Math.min(menuMaxWidth, vw - 2 * EDGE))
+    Object.assign(menu.style, {
+      width: 'max-content',
+      minWidth: `${Math.min(Math.max(box.width, menuMinWidth), vw - 2 * EDGE)}px`,
+      maxWidth: `${Math.min(widest, vw - 2 * EDGE)}px`,
+      maxHeight: `${MAX_HEIGHT}px`,
+    })
+    const below = vh - box.bottom - GAP - EDGE
+    const above = box.top - GAP - EDGE
+    const up = menu.offsetHeight > below && above > below
+    const left = align === 'right' ? box.right - menu.offsetWidth : box.left
+    Object.assign(menu.style, {
+      maxHeight: `${Math.min(MAX_HEIGHT, up ? above : below)}px`,
+      left: `${Math.max(EDGE, Math.min(left, vw - menu.offsetWidth - EDGE))}px`,
+      top: up ? 'auto' : `${box.bottom + GAP}px`,
+      bottom: up ? `${vh - box.top + GAP}px` : 'auto',
     })
   }
+  const placeRef = useRef(place)
+  placeRef.current = place
+  useLayoutEffect(() => {
+    if (open) place()
+  }, [open, shown, menuMinWidth, menuMaxWidth])
+
+  useLayoutEffect(() => {
+    if (open) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' })
+  }, [open, active, shown])
 
   useEffect(() => {
     if (!open) return
-    computePosition()
-    const idx = filtered.findIndex((o) => o.value === String(value ?? ''))
-    setActiveIdx(idx >= 0 ? idx : 0)
-    if (searchable) {
-      setTimeout(() => searchRef.current?.focus(), 20)
+    menuRef.current?.querySelector('input')?.focus({ preventScroll: true })
+    const onDown = (e) => {
+      const trigger = triggerRef.current
+      // A click on the field's label presses the button again, which closes the list
+      const own = trigger?.closest('label') || trigger
+      if (!own?.contains(e.target) && !menuRef.current?.contains(e.target)) close(false)
     }
-
-    const onDocDown = (e) => {
-      if (triggerRef.current?.contains(e.target) || menuRef.current?.contains(e.target)) return
-      setOpen(false)
-    }
+    // Runs before the page's own handlers: Escape closes the list, not the dialog around it
     const onKey = (e) => {
-      if (e.key === 'Escape') {
-        setOpen(false)
-        triggerRef.current?.focus()
-      }
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      close()
     }
-    const onScrollOrResize = () => computePosition()
-
-    document.addEventListener('mousedown', onDocDown)
-    document.addEventListener('keydown', onKey)
-    window.addEventListener('resize', onScrollOrResize)
-    window.addEventListener('scroll', onScrollOrResize, true)
+    const onMove = (e) => {
+      if (!menuRef.current?.contains(e.target)) placeRef.current()
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('resize', onMove)
+    window.addEventListener('scroll', onMove, true)
     return () => {
-      document.removeEventListener('mousedown', onDocDown)
-      document.removeEventListener('keydown', onKey)
-      window.removeEventListener('resize', onScrollOrResize)
-      window.removeEventListener('scroll', onScrollOrResize, true)
+      document.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('resize', onMove)
+      window.removeEventListener('scroll', onMove, true)
     }
   }, [open])
 
-  useEffect(() => {
-    if (!open) setQuery('')
-  }, [open])
-
-  const handleSelect = (val) => {
-    onChange?.(val)
-    setOpen(false)
-    triggerRef.current?.focus()
+  const move = (from, step) => {
+    for (let i = from; i >= 0 && i < shown.length; i += step) if (!shown[i].disabled) return setActive(i)
   }
 
-  const handleKeyDown = (e) => {
+  const onKeyDown = (e) => {
+    const { key } = e
+    const typing = e.target.tagName === 'INPUT'
+    if (e.nativeEvent.isComposing) return // a Vietnamese keyboard is still building the letter
     if (!open) {
-      if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+      if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(key)) {
         e.preventDefault()
-        setOpen(true)
+        show()
       }
       return
     }
-    if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      setActiveIdx((i) => Math.min(filtered.length - 1, i + 1))
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      setActiveIdx((i) => Math.max(0, i - 1))
-    } else if (e.key === 'Enter' && filtered[activeIdx]) {
-      e.preventDefault()
-      handleSelect(filtered[activeIdx].value)
+    if (key === 'Tab') return close()
+    e.stopPropagation()
+    if (key === 'ArrowDown') move(active + 1, 1)
+    else if (key === 'ArrowUp') move(active - 1, -1)
+    else if (key === 'Home' && !typing) move(0, 1)
+    else if (key === 'End' && !typing) move(shown.length - 1, -1)
+    else if (key === 'Enter' || (key === ' ' && !typing)) choose(shown[active])
+    else {
+      if (!typing && key.length === 1 && !e.ctrlKey && !e.metaKey) {
+        const now = Date.now()
+        typed.current = { text: (now - typed.current.at < 700 ? typed.current.text : '') + plain(key), at: now }
+        const hit = shown.findIndex((o) => !o.disabled && plain(o.label).startsWith(typed.current.text))
+        if (hit >= 0) setActive(hit)
+      }
+      return
     }
+    e.preventDefault()
   }
-
-  const sizeClasses =
-    size === 'pill'
-      ? 'px-3 py-1.5 rounded-full text-xs font-bold'
-      : size === 'sm'
-      ? 'px-2.5 py-1.5 rounded-lg text-xs font-semibold'
-      : 'px-3 py-2 rounded-xl text-xs font-semibold'
-
-  const menuSurface = isDark ? '#0f1c33' : '#ffffff'
-  const menuBorder = isDark ? '#253b61' : '#d5e0f0'
-  const hoverBg = isDark ? '#172947' : '#f2f6fd'
-  const activeBg = isDark ? 'rgba(59, 130, 246, 0.18)' : '#e8effa'
 
   return (
     <>
@@ -169,163 +198,149 @@ export default function VabSelect({
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && !withSearch ? `${listId}-${active}` : undefined}
         aria-label={ariaLabel}
-        onClick={() => !disabled && setOpen((o) => !o)}
-        onKeyDown={handleKeyDown}
-        className={`inline-flex items-center justify-between gap-2 border whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${sizeClasses} ${className}`}
-        style={{
-          backgroundColor: isDark ? '#0d182d' : '#ffffff',
-          borderColor: open ? T.primary : T.cardBorder,
-          color: T.textHeading,
-          boxShadow: open
-            ? isDark
-              ? '0 0 0 3px rgba(59, 130, 246, 0.22)'
-              : '0 0 0 3px rgba(30, 68, 133, 0.12)'
-            : undefined,
-        }}
+        title={selected?.label}
+        onClick={() => (open ? close() : show())}
+        onKeyDown={onKeyDown}
+        className={`vsel ${SIZES[size]} ${className}`}
+        style={style}
       >
-        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-          {LeadingIcon && <LeadingIcon className="w-3.5 h-3.5 shrink-0" style={{ color: T.primary }} />}
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          {LeadingIcon && <LeadingIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vab-primary)' }} />}
           <span className="truncate">{selected ? selected.displayLabel || selected.label : placeholder}</span>
           {selected?.badge && (
-            <span
-              className="hidden sm:inline-flex text-xs font-bold px-1.5 py-0.5 rounded-md shrink-0"
-              style={{ backgroundColor: T.primaryLight, color: isDark ? '#93c5fd' : T.primary }}
-            >
+            <span className="hidden sm:inline shrink-0" style={{ color: 'var(--vab-text-muted)', fontWeight: 400 }}>
               {selected.badge}
             </span>
           )}
         </span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
-          style={{ color: T.textMuted }}
-        />
+        <ChevronDown size={14} />
       </button>
 
       {open &&
-        pos &&
         createPortal(
-          <div
-            ref={menuRef}
-            role="listbox"
-            onKeyDown={handleKeyDown}
-            className="fixed z-[120] rounded-2xl border overflow-hidden fade-up"
-            style={{
-              left: pos.left,
-              top: pos.top,
-              bottom: pos.bottom,
-              width: pos.width,
-              backgroundColor: menuSurface,
-              borderColor: menuBorder,
-              boxShadow: isDark
-                ? '0 20px 50px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(148,163,184,0.08)'
-                : '0 20px 45px -12px rgba(14, 34, 72, 0.20), 0 4px 14px -4px rgba(14, 34, 72, 0.08)',
-            }}
-          >
-            {searchable && (
-              <div
-                className="p-2 border-b"
-                style={{ borderColor: isDark ? '#1d3152' : '#e8eef6' }}
-              >
-                <div className="relative flex items-center">
-                  <Search className="w-3.5 h-3.5 absolute left-2.5 pointer-events-none" style={{ color: T.textLight }} />
-                  <input
-                    ref={searchRef}
-                    type="text"
-                    value={query}
-                    onChange={(e) => {
-                      setQuery(e.target.value)
-                      setActiveIdx(0)
-                    }}
-                    placeholder={searchPlaceholder}
-                    className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl border focus:outline-none transition"
-                    style={{
-                      backgroundColor: isDark ? '#081224' : '#f6f9fd',
-                      borderColor: isDark ? '#213659' : '#dce4f0',
-                      color: T.textHeading,
-                    }}
-                  />
-                  {query && (
-                    <button
-                      type="button"
-                      onClick={() => setQuery('')}
-                      className="absolute right-2 p-0.5 rounded hover:opacity-80 cursor-pointer"
-                      style={{ color: T.textMuted }}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
+          <div ref={menuRef} className="vsel-menu" onKeyDown={onKeyDown} onClick={(e) => e.stopPropagation()}>
+            {withSearch && (
+              <div className="vsel-search">
+                <Search size={14} />
+                <input
+                  type="text"
+                  role="combobox"
+                  aria-expanded="true"
+                  aria-controls={listId}
+                  aria-activedescendant={shown.length ? `${listId}-${active}` : undefined}
+                  aria-label={searchPlaceholder}
+                  placeholder={searchPlaceholder}
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value)
+                    setActive(0)
+                  }}
+                />
               </div>
             )}
-
-            <div
-              className="overflow-y-auto p-1.5 space-y-0.5"
-              style={{ maxHeight: pos.maxHeight }}
-            >
-              {filtered.length === 0 ? (
-                <div className="px-3 py-5 text-center text-xs" style={{ color: T.textMuted }}>
-                  Không tìm thấy kết quả phù hợp
-                </div>
-              ) : (
-                filtered.map((opt, idx) => {
-                  const isSel = opt.value === String(value ?? '')
-                  const isActive = idx === activeIdx
-                  return (
-                    <button
-                      key={`${opt.value}-${idx}`}
-                      type="button"
-                      role="option"
-                      aria-selected={isSel}
-                      onMouseEnter={() => setActiveIdx(idx)}
-                      onClick={() => handleSelect(opt.value)}
-                      className="w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 transition cursor-pointer"
-                      style={{
-                        backgroundColor: isSel ? activeBg : isActive ? hoverBg : 'transparent',
-                        color: isSel ? (isDark ? '#93c5fd' : T.primary) : T.textHeading,
-                      }}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className={`text-xs truncate ${isSel ? 'font-bold' : 'font-medium'}`}>
-                          {opt.label}
-                        </div>
-                        {opt.sublabel && (
-                          <div className="text-xs truncate mt-0.5" style={{ color: T.textMuted }}>
-                            {opt.sublabel}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {opt.badge && (
-                          <span
-                            className="text-xs font-bold px-1.5 py-0.5 rounded-md"
-                            style={{
-                              backgroundColor: isSel
-                                ? isDark
-                                  ? 'rgba(147,197,253,0.18)'
-                                  : 'rgba(30,68,133,0.12)'
-                                : T.warmBg,
-                              color: isSel ? (isDark ? '#bfdbfe' : T.primary) : T.textSecondary,
-                            }}
-                          >
-                            {opt.badge}
-                          </span>
-                        )}
-                        {isSel && (
-                          <Check
-                            className="w-3.5 h-3.5 shrink-0"
-                            style={{ color: isDark ? '#60a5fa' : T.primary }}
-                          />
-                        )}
-                      </div>
-                    </button>
-                  )
-                })
-              )}
+            <div className="vsel-list" role="listbox" id={listId} aria-label={ariaLabel}>
+              {!shown.length && <div className="vsel-none">Không có kết quả</div>}
+              {shown.map((o, i) => (
+                <React.Fragment key={`${o.value}-${i}`}>
+                  {o.group && o.group !== shown[i - 1]?.group && <div className="vsel-group">{o.group}</div>}
+                  <div
+                    id={`${listId}-${i}`}
+                    role="option"
+                    aria-selected={o.value === current}
+                    aria-disabled={o.disabled || undefined}
+                    className={`vsel-opt ${i === active ? 'on' : ''}`}
+                    onMouseMove={() => i !== active && !o.disabled && setActive(i)}
+                    // Keeps the focus where it is, so the keyboard still works after a click on a disabled option
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => choose(o)}
+                  >
+                    <div>
+                      {o.label}
+                      {o.sublabel && <small>{o.sublabel}</small>}
+                    </div>
+                    {o.badge && <em>{o.badge}</em>}
+                    {o.value === current && <Check size={14} />}
+                  </div>
+                </React.Fragment>
+              ))}
             </div>
           </div>,
-          document.body
+          document.body,
         )}
     </>
+  )
+}
+
+const textOf = (node) =>
+  Children.toArray(node)
+    .map((x) => (isValidElement(x) ? textOf(x.props.children) : String(x)))
+    .join('')
+
+/** Turns <option>, <optgroup> and small components returning them into a list of options. */
+function readOptions(children, group) {
+  return Children.toArray(children).flatMap((child) => {
+    if (!isValidElement(child)) return []
+    const { type, props } = child
+    if (type === 'option') {
+      const label = textOf(props.children)
+      return [{ value: String(props.value ?? label), label, group, disabled: !!props.disabled }]
+    }
+    if (type === 'optgroup') return readOptions(props.children, props.label)
+    return readOptions(typeof type === 'function' ? type(props) : props.children, group)
+  })
+}
+
+/** Write it like a <select>; it looks and works like every other dropdown of the app. */
+export function Select({
+  children,
+  value,
+  defaultValue,
+  onChange,
+  name,
+  required = false,
+  disabled = false,
+  style,
+  'aria-label': ariaLabel,
+  placeholder,
+}) {
+  const options = readOptions(children)
+  const controlled = value !== undefined
+  const [own, setOwn] = useState(defaultValue)
+  const known = (v) => options.some((o) => o.value === String(v ?? ''))
+  // Like a browser: without a usable default the first option is taken
+  const picked = controlled ? String(value ?? '') : known(own) ? String(own ?? '') : options.find((o) => !o.disabled)?.value || ''
+  const full = style?.width === '100%' || style?.flex !== undefined
+  const { width, flex, minWidth, flexShrink, ...look } = style || {}
+
+  return (
+    <span className={`vsel-wrap ${full ? 'full' : ''}`} style={{ flex, minWidth, flexShrink, width: full ? undefined : width }}>
+      <VabSelect
+        size="field"
+        value={picked}
+        options={options.filter((o) => o.value !== '' || !o.disabled)}
+        placeholder={placeholder || options.find((o) => o.value === '')?.label || 'Chọn...'}
+        disabled={disabled}
+        ariaLabel={ariaLabel}
+        className={full ? 'vsel-full' : ''}
+        style={look}
+        onChange={(next) => {
+          if (!controlled) setOwn(next)
+          onChange?.({ target: { value: next, name }, currentTarget: { value: next, name } })
+        }}
+      />
+      {(name || required) && (
+        <select name={name} required={required} disabled={disabled} value={picked} onChange={() => {}} tabIndex={-1} aria-hidden="true">
+          {!known(picked) && <option value={picked} />}
+          {options.map((o, i) => (
+            <option key={i} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      )}
+    </span>
   )
 }

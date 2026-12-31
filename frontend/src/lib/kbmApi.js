@@ -189,7 +189,9 @@ export const kbmApi = {
     const res = await fetch(url, { credentials: 'include' })
     if (!res.ok) throw new Error(`Không thể tải tệp xem trước (HTTP ${res.status})`)
     const blob = await res.blob()
+    const filename = res.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
     return {
+      fileName: filename ? decodeURIComponent(filename) : '',
       blobUrl: URL.createObjectURL(blob),
       contentType: res.headers.get('content-type') || blob.type || '',
     }
